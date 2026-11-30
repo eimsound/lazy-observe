@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # 发版前对嵌入的 Victoria 二进制做漏洞扫描：对 .cache/storage-bin/<platform> 里将被嵌入 lazy-observe 的
-# 四个二进制跑 `trivy rootfs`，CRITICAL/HIGH 且已有修复版本的命中只警告，不阻塞发版（ADR 0016）。
+# 四个二进制跑 `trivy rootfs`，CRITICAL/HIGH 且已有修复版本的命中只警告，不阻塞发版（ADR 0014）。
 #
 # 为什么镜像扫描（scripts/check-image-vulns.sh）覆盖不到：这些二进制在 lazy-observe 里是 gzip 后
 # go:embed 的 payload，镜像与归档里没有独立的可执行文件，Trivy 读不到它们的 Go buildinfo。

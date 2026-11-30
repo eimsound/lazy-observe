@@ -24,6 +24,6 @@ status: accepted
 ## 闭合与边界守卫
 
 - 已彻底移除 `internal/meta/entities.go` 中的全部 Ent 实体类型别名与 `profilemeta.Type` 别名，替换为纯值 DTO（`Project`、`ProfileMeta`、`ProfileType`、`ReplaySegment`、`ReplaySession`、`SourceMapArtifact`），并在 `internal/meta` 内部完成 `ent -> DTO` 转换。
-- 由自动化边界测试（`internal/meta/adr0004_boundary_test.go`）持续守护两条不变量：
+- 由自动化边界测试（`internal/meta/ent_boundary_test.go`）持续守护两条不变量：
   1. `internal/meta` 的任何导出符号（类型、字段、函数、方法、变量、常量）签名不得引用 `internal/db/ent` 及其子包类型；
   2. 仓库内除 `internal/db/...` 与 `internal/meta/...` 外的任何 Go 包（含测试文件）不得导入 `internal/db/ent`。

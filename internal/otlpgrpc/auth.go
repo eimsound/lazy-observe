@@ -50,8 +50,8 @@ func authenticateContext(
 		return meta.ProjectInfo{}, status.Error(codes.Unauthenticated, "missing or invalid authorization metadata")
 	}
 
-	// Enforce ADR 0010 (project ingest tokens only) and ADR 0018 (upload tokens
-	// cannot ingest telemetry) before consulting the project token store.
+	// Enforce ADR 0009 (project ingest tokens only; upload tokens cannot ingest
+	// telemetry) before consulting the project token store.
 	switch {
 	case strings.HasPrefix(token, userTokenPrefix):
 		return meta.ProjectInfo{}, status.Error(

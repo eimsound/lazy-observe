@@ -6,7 +6,7 @@ import (
 	"entgo.io/ent/schema/field"
 )
 
-// ProjectAPIToken authenticates telemetry ingest for one project (ADR 0010).
+// ProjectAPIToken authenticates telemetry ingest for one project (ADR 0009).
 type ProjectAPIToken struct {
 	ent.Schema
 }

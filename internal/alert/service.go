@@ -1382,7 +1382,7 @@ func (s *Service) PutProjectAlertConfig(
 // durably enqueues matching platform notifications into notification_outbox
 // before returning nil. Returning only after the outbox write commits
 // eliminates the crash window where an in-memory GroupWait timer could be lost
-// after issue_lifecycle_events was marked dispatched (ADR 0007).
+// after issue_lifecycle_events was marked dispatched (ADR 0006).
 func (s *Service) HandleIssueChange(ctx context.Context, change errortrack.IssueChange) error {
 	cfg, p, err := s.cachedPlatformConfig(ctx, change.ProjectID)
 	if err != nil {
@@ -1574,7 +1574,7 @@ func (s *Service) platformTransitionTTL() time.Duration {
 // notification_outbox entries under the claim fence.
 //
 // Because ClaimPlatformAlertTransitions leases each stream's head row using
-// the shared database millisecond clock (ADR 0011), at most one caller holds a
+// the shared database millisecond clock (ADR 0010), at most one caller holds a
 // given stream's head row at a time without cross-replica clock skew, and
 // successors stay blocked behind it until CommitPlatformAlertTransition deletes
 // the head row under claim_token. Consequently, two concurrent replicas cannot

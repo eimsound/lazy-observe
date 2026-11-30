@@ -50,7 +50,7 @@ async function waitForSignal(
   return signal!;
 }
 
-// Project API tokens are ingest-only (ADR 0010): the token only builds the DSN,
+// Project API tokens are ingest-only (ADR 0009): the token only builds the DSN,
 // and every read rides on this session cookie plus X-LO-Project.
 async function login(request: APIRequestContext): Promise<void> {
   const response = await request.post(`${platformURL}/api/auth/login`, {

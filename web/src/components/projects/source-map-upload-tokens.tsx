@@ -27,7 +27,7 @@ import { queryViewState } from "@/routes/query-view-state";
 const fmt = (iso: string) => (iso ? formatDateTime(dayjs(iso).valueOf()) : "—");
 
 /**
- * ADR 0018: the confidential, upload-only credential for the build pipeline.
+ * ADR 0009: the confidential, upload-only credential for the build pipeline.
  * Admin-only (the list endpoint is admin-only too); the value is shown once.
  */
 export function SourceMapUploadTokens({ project }: { project: Project }) {

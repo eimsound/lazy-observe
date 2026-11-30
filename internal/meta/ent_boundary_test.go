@@ -13,10 +13,10 @@ import (
 
 const entImportPrefix = "github.com/eimsound/lazy-observe/internal/db/ent"
 
-// TestADR0004MetaPublicAPIDoesNotLeakEntTypes enforces ADR 0004: no exported
+// TestMetaPublicAPIDoesNotLeakEntTypes enforces ADR 0003: no exported
 // declaration in internal/meta may reference any type, constant, or alias from
 // internal/db/ent (or its subpackages).
-func TestADR0004MetaPublicAPIDoesNotLeakEntTypes(t *testing.T) {
+func TestMetaPublicAPIDoesNotLeakEntTypes(t *testing.T) {
 	fset := token.NewFileSet()
 	entries, err := filepath.Glob("*.go")
 	if err != nil {
@@ -105,15 +105,15 @@ func TestADR0004MetaPublicAPIDoesNotLeakEntTypes(t *testing.T) {
 	}
 	if len(violations) > 0 {
 		t.Fatalf(
-			"ADR 0004 violation: internal/meta public API leaks internal/db/ent:\n%s",
+			"ADR 0003 violation: internal/meta public API leaks internal/db/ent:\n%s",
 			strings.Join(violations, "\n"),
 		)
 	}
 }
 
-// TestADR0004NoExternalPackageImportsEnt ensures internal/db/ent stays strictly
+// TestNoExternalPackageImportsEnt ensures internal/db/ent stays strictly
 // encapsulated behind internal/meta across the entire repository (including tests).
-func TestADR0004NoExternalPackageImportsEnt(t *testing.T) {
+func TestNoExternalPackageImportsEnt(t *testing.T) {
 	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
@@ -163,7 +163,7 @@ func TestADR0004NoExternalPackageImportsEnt(t *testing.T) {
 	}
 	if len(violations) > 0 {
 		t.Fatalf(
-			"ADR 0004 violation: packages outside internal/meta import internal/db/ent:\n%s",
+			"ADR 0003 violation: packages outside internal/meta import internal/db/ent:\n%s",
 			strings.Join(violations, "\n"),
 		)
 	}

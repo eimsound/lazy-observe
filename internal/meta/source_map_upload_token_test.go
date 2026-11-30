@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// Upload tokens are confidential credentials stored only as digests (ADR 0018), are
+// Upload tokens are confidential credentials stored only as digests (ADR 0009), are
 // project-scoped, and go away with their project.
 func TestSourceMapUploadTokenLifecycle(t *testing.T) {
 	forEachDialect(t, func(t *testing.T, store *Store) {

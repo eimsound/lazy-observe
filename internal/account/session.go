@@ -168,7 +168,7 @@ func (s *stateSessions) RevokeOthers(ctx context.Context, userID int, keepToken 
 }
 
 // SessionTokenPrefix starts every newly issued browser session token. It is
-// deliberately distinct from SourceMapUploadTokenPrefix ("los_", ADR 0018),
+// deliberately distinct from SourceMapUploadTokenPrefix ("los_", ADR 0009),
 // project API tokens ("lo_"), and user API tokens ("lou_"). Pre-existing
 // sessions stored as SHA-256 digests continue to authenticate until expiry.
 const SessionTokenPrefix = "lss_"

@@ -474,7 +474,7 @@ func TestLoadReadCredentialRequiresUserTokenAndProject(t *testing.T) {
 	}
 }
 
-// ADR 0010: perf-gate query only reads, so by default it must take the user API
+// ADR 0009: perf-gate query only reads, so by default it must take the user API
 // token from LO_PERF_QUERY_TOKEN, the same variable scale uses for reads.
 // LO_PERF_TOKEN holds the project ingest token and must not be consulted.
 func TestRunQueryGateDefaultsToQueryTokenEnv(t *testing.T) {

@@ -223,7 +223,7 @@ func (g *Gateway) logout(c fiber.Ctx) error {
 	u, _ := c.Locals(userLocal).(meta.UserInfo)
 	facts, err := g.account.Logout(c.Context(), c.Cookies("lo_session"), accountUser(u))
 	if err != nil {
-		// The server-side session still exists (ADR 0006): report the failure
+		// The server-side session still exists (ADR 0005): report the failure
 		// and keep the cookie so the client can retry the logout.
 		g.auditAccountFacts(c, facts)
 		return accountAPIError(c, err)

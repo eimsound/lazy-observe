@@ -36,7 +36,7 @@ function requiredEnv(name: string): string {
   return value;
 }
 
-// Project API tokens are ingest-only (ADR 0010); every read below rides on
+// Project API tokens are ingest-only (ADR 0009); every read below rides on
 // this session cookie plus X-LO-Project.
 async function loginAPI(request: APIRequestContext): Promise<void> {
   const response = await request.post(`${platformURL}/api/auth/login`, {

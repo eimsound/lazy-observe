@@ -33,7 +33,7 @@ func runMCPCommand(args ...string) (string, error) {
 	return out.String(), err
 }
 
-// ADR 0010: project API tokens are ingest-only, so an MCP DSN carrying one must
+// ADR 0009: project API tokens are ingest-only, so an MCP DSN carrying one must
 // fail at startup instead of on the first tool call with 403 ingest_only_token.
 func TestMCPRejectsProjectTokenDSNAtStartup(t *testing.T) {
 	served := stubServeMCP(t)

@@ -38,7 +38,7 @@ linters:
           msg: gateway handlers read requestBody(c); Fiber v3 Body() re-decodes Content-Encoding
     depguard:
       rules:
-        # ADR 0004: the generated Ent client and schema packages stay behind
+        # ADR 0003: the generated Ent client and schema packages stay behind
         # the metadata persistence seam.
         ent-behind-metadata-seam:
           files:
@@ -48,7 +48,7 @@ linters:
             - "!$test"
           deny:
             - pkg: github.com/eimsound/lazy-observe/internal/db/ent
-              desc: use internal/meta behavior; Ent stays behind the metadata seam (ADR 0004)
+              desc: use internal/meta behavior; Ent stays behind the metadata seam (ADR 0003)
   exclusions:
     paths:
       # Generated Ent client code and gitignored throwaway PoC spikes.

@@ -1570,7 +1570,7 @@ func (s *Store) tryAcquireSessionAdvisoryLock(
 // admin password never reaches the logs: it comes from admin.PasswordFile, or
 // is generated and written to admin.GeneratedPasswordFile (mode 0600). An
 // existing admin is left untouched. The default project API token is
-// ingest-only (ADR 0010) and is still logged once so first ingest works.
+// ingest-only (ADR 0009) and is still logged once so first ingest works.
 func (s *Store) Bootstrap(
 	ctx context.Context,
 	logger *slog.Logger,

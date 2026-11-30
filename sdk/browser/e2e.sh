@@ -27,8 +27,8 @@ ERROR_JOURNEY_RELEASE=browser-error-journey-v1
 #   LO_E2E_PLATFORM_URL    平台地址
 #   LO_E2E_TOKEN           默认项目的项目 API Token（lo_…），只用来拼 DSN 做摄取
 #   LO_E2E_ADMIN_PASSWORD  admin 密码；所有读请求都用登录得到的会话 Cookie 加
-#                          X-LO-Project: default（ADR 0010：项目 Token 只能摄取，读路由返回 403）。
-#                          上传 Source Map 用的 los_ Token 也由脚本用这个会话通过管理 API 创建（ADR 0018）
+#                          X-LO-Project: default（ADR 0009：项目 Token 只能摄取，读路由返回 403）。
+#                          上传 Source Map 用的 los_ Token 也由脚本用这个会话通过管理 API 创建（ADR 0009）
 if [ -z "${LO_E2E_PLATFORM_URL:-}" ] || [ -z "${LO_E2E_TOKEN:-}" ] || [ -z "${LO_E2E_ADMIN_PASSWORD:-}" ]; then
 	printf 'SDK e2e 需要 LO_E2E_PLATFORM_URL、LO_E2E_TOKEN（lo_ 摄取 Token）与 LO_E2E_ADMIN_PASSWORD（读请求用 admin 会话）指向运行中的 lazy-observe 平台\n' >&2
 	exit 1
@@ -210,7 +210,7 @@ done
 test "$(curl -sS -o /dev/null -w '%{http_code}' "$GO_URL/performance/error")" = 503
 test "$(curl -sS -o /dev/null -w '%{http_code}' "$NODE_URL/performance/error")" = 503
 
-# ADR 0018: 上传 Source Map 要用项目级的 los_ 上传 Token，项目 API Token（lo_）会得到 403。
+# ADR 0009: 上传 Source Map 要用项目级的 los_ 上传 Token，项目 API Token（lo_）会得到 403。
 # 登录 admin，通过管理 API 为默认项目创建上传 Token；值只在创建响应里出现一次。
 printf 'creating a source map upload token through the management API...\n'
 JAR="$WORK/admin-cookies"

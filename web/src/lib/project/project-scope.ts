@@ -63,7 +63,7 @@ export function projectQueryKey<const TQueryKey extends readonly [string, ...unk
 /**
  * Query roots that must survive a project switch: global data, and roots whose
  * keys already carry the project (the logs workspace owns those executions and
- * their cancellation itself, see ADR 0008).
+ * their cancellation itself, see ADR 0007).
  */
 const UNAFFECTED_ROOTS = new Set(["auth", "projects", "logs-workspace", "logs-explorer"]);
 

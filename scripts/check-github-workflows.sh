@@ -1290,7 +1290,7 @@ for job in "${ci_jobs[@]}"; do
 done
 
 # continue-on-error 能让 ci-ok 对失败的 job 视而不见，所以 ci.yml 里只许 sdk-python 矩阵这一处用，
-# 且只能写成 `${{ matrix.experimental }}`，矩阵里只有 3.16 预发布一格可以是 experimental: true（ADR 0014）。
+# 且只能写成 `${{ matrix.experimental }}`，矩阵里只有 3.16 预发布一格可以是 experimental: true（ADR 0013）。
 mapfile -t ci_continue_on_error < <(grep -nE '^[[:space:]]*continue-on-error:' "$ci" || true)
 ((${#ci_continue_on_error[@]} == 1)) ||
   fail "$ci: continue-on-error may appear exactly once (the sdk-python matrix job), found ${#ci_continue_on_error[@]}"

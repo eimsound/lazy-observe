@@ -30,7 +30,7 @@ export interface IssuedProjectAPIToken extends ProjectAPIToken {
   value: string;
 }
 
-/** ADR 0018: confidential, upload-only credential (`los_…`); same non-secret shape. */
+/** ADR 0009: confidential, upload-only credential (`los_…`); same non-secret shape. */
 export type SourceMapUploadToken = ProjectAPIToken;
 export type IssuedSourceMapUploadToken = IssuedProjectAPIToken;
 

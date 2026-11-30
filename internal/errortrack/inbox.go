@@ -31,10 +31,10 @@ var (
 
 const (
 	// MaxFutureClockSkew is the maximum amount a client-reported occurred_at
-	// may lead server accepted_at before being clamped (ADR 0007).
+	// may lead server accepted_at before being clamped (ADR 0006).
 	MaxFutureClockSkew = 5 * time.Minute
 	// MaxPastClockSkew is the maximum age a client-reported occurred_at may lag
-	// behind server accepted_at before being clamped (ADR 0007).
+	// behind server accepted_at before being clamped (ADR 0006).
 	MaxPastClockSkew = 30 * 24 * time.Hour
 
 	defaultClaimTTL            = 60 * time.Second
@@ -48,7 +48,7 @@ const (
 	MaxClusteredWorkers     = 4
 )
 
-// ClampOccurredAt enforces ADR 0007 clock-skew bounds on client-reported error
+// ClampOccurredAt enforces ADR 0006 clock-skew bounds on client-reported error
 // timestamps so forged or broken clocks cannot pin issue last_seen in the far
 // future, bypass retention, or pollute sliding alert windows.
 func ClampOccurredAt(occurredAt, acceptedAt time.Time) time.Time {
@@ -194,7 +194,7 @@ type InboxStore interface {
 
 // LifecycleStore is optionally implemented by InboxStore backends that durably
 // persist committed Issue lifecycle events in the same transaction as
-// CompleteErrorEvent (ADR 0007).
+// CompleteErrorEvent (ADR 0006).
 type LifecycleStore interface {
 	ClaimIssueLifecycleEvents(context.Context, string, int, time.Time, time.Duration) ([]LifecycleEvent, error)
 	CompleteIssueLifecycleEvent(context.Context, int64, string, int64, time.Time) error

@@ -10,7 +10,7 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/sourcemapuploadtoken"
 )
 
-// SourceMapUploadTokenPrefix starts every source map upload token (ADR 0018). The
+// SourceMapUploadTokenPrefix starts every source map upload token (ADR 0009). The
 // gateway uses it to tell the credential kinds apart before any lookup.
 const SourceMapUploadTokenPrefix = "los_"
 

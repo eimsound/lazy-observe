@@ -98,7 +98,7 @@ type TokenStore interface {
 	Revision() uint64
 }
 
-// UploadTokenStore resolves source map upload tokens (ADR 0018). It is separate
+// UploadTokenStore resolves source map upload tokens (ADR 0009). It is separate
 // from TokenStore so ingest authentication can never resolve an upload token.
 type UploadTokenStore interface {
 	AuthenticateSourceMapUploadToken(context.Context, string) (meta.ProjectInfo, error)
@@ -328,7 +328,7 @@ type Gateway struct {
 	metricsEndpoint metricsEndpointState
 	remoteWriteSem  chan struct{}
 
-	// Process-local endpoint anti-abuse limiters (ADR 0020); never Redis-backed.
+	// Process-local endpoint anti-abuse limiters (ADR 0017); never Redis-backed.
 	replayGuard        *publicIngestGuard
 	replaySessionLimit *ingestlimit.Window
 	profileGuard       *publicIngestGuard

@@ -73,7 +73,7 @@ func responseCode(t *testing.T, body string) string {
 	return payload.Code
 }
 
-// ADR 0018: the project API token is public, so it must not upload source maps; a
+// ADR 0009: the project API token is public, so it must not upload source maps; a
 // user API token is not an upload credential either.
 func TestSourceMapUploadRejectsProjectAndUserTokens(t *testing.T) {
 	gw, store := newUploadTokenGateway(t)
