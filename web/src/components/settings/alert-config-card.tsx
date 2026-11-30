@@ -8,7 +8,7 @@ import {
   type AlertConfig,
 } from "@/lib/api/alert-config";
 import { listChannels } from "@/lib/api/alerts";
-import { useAuth } from "@/lib/auth/auth-provider";
+import { useEffectiveRole } from "@/lib/auth/use-effective-role";
 import { hasCapability } from "@/lib/auth/permissions";
 import { useProject } from "@/lib/project/project-provider";
 import { isForbiddenError } from "@/lib/api/errors";
@@ -72,7 +72,7 @@ export function AlertConfigCard() {
 
 function AlertConfigForm({ projectId }: { projectId: string }) {
   const { t } = useTranslation();
-  const { role } = useAuth();
+  const role = useEffectiveRole();
   const canRead = hasCapability(role, "alerts:read");
   const canManage = hasCapability(role, "alerts:write");
   const canReadChannels = hasCapability(role, "channels:read");

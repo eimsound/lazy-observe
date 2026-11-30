@@ -8,7 +8,7 @@ import {
   type IssueAiAnalysis,
 } from "@/lib/api/ai";
 import { ApiError } from "@/lib/api/client";
-import { useAuth } from "@/lib/auth/auth-provider";
+import { useEffectiveRole } from "@/lib/auth/use-effective-role";
 import { hasCapability } from "@/lib/auth/permissions";
 import { useProject } from "@/lib/project/project-provider";
 import { projectQueryKey } from "@/lib/project/project-scope";
@@ -35,7 +35,7 @@ import { queryViewState } from "@/routes/query-view-state";
  */
 export function IssueAiAnalysisCard({ issueId }: { issueId: string }) {
   const { t } = useTranslation();
-  const { role } = useAuth();
+  const role = useEffectiveRole();
   const { currentSlug: project } = useProject();
   const queryClient = useQueryClient();
 

@@ -5,7 +5,10 @@ async function openAs(
   role: "admin" | "member" | "viewer",
   path: string,
 ): Promise<void> {
-  const session = JSON.stringify({ username: role, role });
+  const session = JSON.stringify({
+    username: role,
+    role: role === "admin" ? "admin" : "user",
+  });
   await page.addInitScript(
     ({ raw }) => {
       window.localStorage.setItem("lo-language", "zh");

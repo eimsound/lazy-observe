@@ -25,7 +25,7 @@ import {
 } from "@/lib/api/issues";
 import { IS_MOCK } from "@/lib/settings";
 import { ApiError } from "@/lib/api/client";
-import { useAuth } from "@/lib/auth/auth-provider";
+import { useEffectiveRole } from "@/lib/auth/use-effective-role";
 import { hasCapability } from "@/lib/auth/permissions";
 import { useProject } from "@/lib/project/project-provider";
 import { projectQueryKey } from "@/lib/project/project-scope";
@@ -62,7 +62,7 @@ const STATUS_TAB_KEY: Record<IssueStatus, string> = {
 
 export function IssuesPage() {
   const { t } = useTranslation();
-  const { role } = useAuth();
+  const role = useEffectiveRole();
   const { currentSlug } = useProject();
   const canManage = hasCapability(role, "issues:write");
 

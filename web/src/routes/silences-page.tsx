@@ -11,7 +11,7 @@ import {
   type SilenceInput,
   type Matcher,
 } from "@/lib/api/alerts";
-import { useAuth } from "@/lib/auth/auth-provider";
+import { useEffectiveRole } from "@/lib/auth/use-effective-role";
 import { hasCapability } from "@/lib/auth/permissions";
 import { useProject } from "@/lib/project/project-provider";
 import { projectQueryKey } from "@/lib/project/project-scope";
@@ -59,7 +59,7 @@ const isActive = (s: Silence) => dayjs(s.ends_at).isAfter(dayjs());
 
 export function SilencesPage() {
   const { t } = useTranslation();
-  const { role } = useAuth();
+  const role = useEffectiveRole();
   const { currentSlug: project } = useProject();
   const canRead = hasCapability(role, "alerts:read");
   const canWrite = hasCapability(role, "alerts:write");

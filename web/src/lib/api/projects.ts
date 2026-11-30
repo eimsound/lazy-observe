@@ -1,19 +1,26 @@
 import { apiGet, apiSend, IS_MOCK, API_ROOT } from "./client";
+import type { ProjectRole } from "./auth";
+import {
+  buildUpsertProjectMemberPayload,
+  filterAddableProjectUsers,
+  normalizeProject,
+  normalizeProjectList,
+  normalizeProjectMember,
+  normalizeProjectMemberList,
+  type Project,
+  type ProjectMember,
+} from "./projects-contract";
 
 // Mock data is only for VITE_MOCK builds; load it lazily so it never ships with real chunks.
 const loadMockAdmin = () => import("./mock-admin");
+
+export { filterAddableProjectUsers };
+export type { Project, ProjectMember };
 
 /**
  * Project & API-token management API (B1). Endpoints live under /api (not
  * /api/v1). A token's secret value is returned exactly once, on creation.
  */
-
-export interface Project {
-  id: string;
-  name: string;
-  slug: string;
-  created_at: string;
-}
 
 export interface ProjectAPIToken {
   id: string;
@@ -39,13 +46,15 @@ function delay<T>(value: T, ms = 200): Promise<T> {
 }
 
 export async function listProjects(signal?: AbortSignal): Promise<Project[]> {
-  if (IS_MOCK) return delay([...(await loadMockAdmin()).mockProjects]);
-  return apiGet<Project[]>("/projects", { base: API_ROOT, signal });
+  if (IS_MOCK) return delay((await loadMockAdmin()).listMockProjectsForSession());
+  return normalizeProjectList(await apiGet<unknown>("/projects", { base: API_ROOT, signal }));
 }
 
 export async function createProject(name: string, slug: string): Promise<Project> {
   if (IS_MOCK) return delay((await loadMockAdmin()).createMockProject(name, slug), 250);
-  return apiSend<Project>("POST", "/projects", { name, slug }, { base: API_ROOT });
+  return normalizeProject(
+    await apiSend<unknown>("POST", "/projects", { name, slug }, { base: API_ROOT }),
+  );
 }
 
 export async function updateProject(
@@ -54,7 +63,9 @@ export async function updateProject(
   slug: string,
 ): Promise<Project> {
   if (IS_MOCK) return delay((await loadMockAdmin()).updateMockProject(projectId, name, slug), 250);
-  return apiSend<Project>("PATCH", `/projects/${projectId}`, { name, slug }, { base: API_ROOT });
+  return normalizeProject(
+    await apiSend<unknown>("PATCH", `/projects/${projectId}`, { name, slug }, { base: API_ROOT }),
+  );
 }
 
 export async function deleteProject(projectId: string): Promise<void> {
@@ -63,6 +74,48 @@ export async function deleteProject(projectId: string): Promise<void> {
     return delay(undefined, 200);
   }
   await apiSend<void>("DELETE", `/projects/${projectId}`, undefined, { base: API_ROOT });
+}
+
+export async function listProjectMembers(
+  projectId: string,
+  signal?: AbortSignal,
+): Promise<ProjectMember[]> {
+  if (IS_MOCK) return delay((await loadMockAdmin()).listMockProjectMembers(projectId));
+  return normalizeProjectMemberList(
+    await apiGet<unknown>(`/projects/${projectId}/members`, { base: API_ROOT, signal }),
+  );
+}
+
+export async function upsertProjectMember(
+  projectId: string,
+  userId: string,
+  role: ProjectRole,
+): Promise<ProjectMember> {
+  const payload = buildUpsertProjectMemberPayload(role);
+  if (IS_MOCK) {
+    return delay((await loadMockAdmin()).upsertMockProjectMember(projectId, userId, payload.role), 200);
+  }
+  return normalizeProjectMember(
+    await apiSend<unknown>(
+      "PUT",
+      `/projects/${projectId}/members/${encodeURIComponent(userId)}`,
+      payload,
+      { base: API_ROOT },
+    ),
+  );
+}
+
+export async function removeProjectMember(projectId: string, userId: string): Promise<void> {
+  if (IS_MOCK) {
+    (await loadMockAdmin()).removeMockProjectMember(projectId, userId);
+    return delay(undefined, 200);
+  }
+  await apiSend<void>(
+    "DELETE",
+    `/projects/${projectId}/members/${encodeURIComponent(userId)}`,
+    undefined,
+    { base: API_ROOT },
+  );
 }
 
 export async function listProjectAPITokens(

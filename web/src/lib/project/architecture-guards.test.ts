@@ -117,6 +117,7 @@ test("sensitive and entity-edit dialogs are always conditionally mounted (never 
     { file: "routes/projects-page.tsx", component: "CreateProjectDialog", requireKey: false },
     { file: "routes/projects-page.tsx", component: "UpdateProjectDialog", requireKey: true },
     { file: "routes/projects-page.tsx", component: "TokensDialog", requireKey: true },
+    { file: "routes/projects-page.tsx", component: "ProjectMembersDialog", requireKey: true },
     { file: "routes/channels-page.tsx", component: "ChannelFormDialog", requireKey: true },
     { file: "routes/alert-rules-page.tsx", component: "RuleFormDialog", requireKey: true },
     { file: "routes/silences-page.tsx", component: "SilenceFormDialog", requireKey: true },
@@ -155,10 +156,11 @@ test("form-backing queries disable window-focus refetches so dirty drafts cannot
   }
 });
 
-test("authenticated layout enforces RouteAccessGuard and project-scoped outlet keying", () => {
+test("authenticated layout enforces RouteAccessGuard, replay masking, and project-scoped outlet keying", () => {
   const content = stripComments(
     readFileSync(join(SRC_ROOT, "components/layout/authenticated-app-layout.tsx"), "utf8"),
   );
   assert.match(content, /<RouteAccessGuard>/);
   assert.match(content, /routeProjectScopeKey\(/);
+  assert.match(content, /canAccessRoute\(pathname,\s*"viewer"\)/);
 });

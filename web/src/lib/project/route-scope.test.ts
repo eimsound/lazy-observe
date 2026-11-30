@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "vitest";
 
 import {
+  isGlobalProjectRoute,
   routeProjectScopeKey,
   shouldRemountOnProjectChange,
 } from "./route-scope.ts";
@@ -58,5 +59,44 @@ test("global management pages and URL-synced workspaces keep a stable layout key
     assert.equal(shouldRemountOnProjectChange(path), false, `${path} should keep stable layout key`);
     assert.equal(routeProjectScopeKey(path, "prod"), "global");
     assert.equal(routeProjectScopeKey(path, "staging"), "global");
+  }
+});
+
+test("isGlobalProjectRoute permits account and instance settings without an active project", () => {
+  for (const path of [
+    "/account",
+    "/account/",
+    "/settings/projects",
+    "/settings/users",
+    "/settings/audit",
+    "/settings/diagnostics",
+    "/settings/ai",
+    "/alerts/channels",
+  ]) {
+    assert.equal(isGlobalProjectRoute(path), true, `${path} should be accessible with 0 projects`);
+  }
+
+  for (const path of [
+    "/",
+    "/logs",
+    "/metrics",
+    "/traces",
+    "/traces/0123456789abcdef",
+    "/profiling",
+    "/issues",
+    "/replays",
+    "/performance",
+    "/llm",
+    "/infrastructure/hosts",
+    "/infrastructure/scrape-targets",
+    "/alerts",
+    "/alerts/rules",
+    "/alerts/silences",
+    "/alerts/inhibitions",
+    "/alerts/notifications",
+    "/alerts/settings",
+    "/accountx",
+  ]) {
+    assert.equal(isGlobalProjectRoute(path), false, `${path} requires an accessible project`);
   }
 });

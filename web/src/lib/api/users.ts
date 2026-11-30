@@ -1,5 +1,5 @@
 import { apiGet, apiSend, IS_MOCK, API_ROOT } from "./client";
-import type { Role } from "./auth";
+import type { GlobalRole } from "./auth";
 import {
   buildCreateUserPayload,
   normalizeManagedUser,
@@ -30,7 +30,7 @@ export async function listUsers(signal?: AbortSignal): Promise<ManagedUser[]> {
 export async function createUser(
   username: string,
   password: string,
-  role: Role,
+  role: GlobalRole,
   options?: { display_name?: string; email?: string },
 ): Promise<ManagedUser> {
   const payload = buildCreateUserPayload({
@@ -51,7 +51,7 @@ export async function createUser(
   );
 }
 
-export async function updateUserRole(id: string, role: Role): Promise<ManagedUser> {
+export async function updateUserRole(id: string, role: GlobalRole): Promise<ManagedUser> {
   if (IS_MOCK) return delay((await loadMockAdmin()).updateMockUserRole(id, role), 200);
   return normalizeManagedUser(
     await apiSend<unknown>("PATCH", `/users/${id}`, { role }, { base: API_ROOT }),
@@ -60,7 +60,7 @@ export async function updateUserRole(id: string, role: Role): Promise<ManagedUse
 
 /** Admin resets a user's password. */
 export async function resetUserPassword(id: string, password: string): Promise<ManagedUser> {
-  if (IS_MOCK) return delay((await loadMockAdmin()).updateMockUserRole(id, "member"), 200);
+  if (IS_MOCK) return delay((await loadMockAdmin()).resetMockUserPassword(id), 200);
   return normalizeManagedUser(
     await apiSend<unknown>("PATCH", `/users/${id}`, { password }, { base: API_ROOT }),
   );

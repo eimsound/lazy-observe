@@ -10,8 +10,9 @@ import {
   deleteUser,
   type ManagedUser,
 } from "@/lib/api/users";
-import { ROLES, type Role } from "@/lib/api/auth";
+import { GLOBAL_ROLES, type GlobalRole } from "@/lib/api/auth";
 import { useAuth } from "@/lib/auth/auth-provider";
+import { useEffectiveRole } from "@/lib/auth/use-effective-role";
 import { hasCapability } from "@/lib/auth/permissions";
 import { formatDateTime } from "@/lib/format";
 import dayjs from "@/lib/dayjs";
@@ -46,7 +47,8 @@ const fmt = (iso: string) => (iso ? formatDateTime(dayjs(iso).valueOf()) : "—"
 
 export function UsersPage() {
   const { t } = useTranslation();
-  const { role, user } = useAuth();
+  const { user } = useAuth();
+  const role = useEffectiveRole();
   const canManage = hasCapability(role, "users:manage");
   const queryClient = useQueryClient();
 
@@ -63,7 +65,8 @@ export function UsersPage() {
   const [roleError, setRoleError] = useState<string | null>(null);
 
   const roleMutation = useMutation({
-    mutationFn: ({ id, newRole }: { id: string; newRole: Role }) => updateUserRole(id, newRole),
+    mutationFn: ({ id, newRole }: { id: string; newRole: GlobalRole }) =>
+      updateUserRole(id, newRole),
     onMutate: () => setRoleError(null),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["users"] }),
     onError: (err) => setRoleError(formatErrorMessage(err, t("common.loadFailed"))),
@@ -167,14 +170,16 @@ export function UsersPage() {
                         <td className="px-4 py-3">
                           <Select
                             value={u.role}
-                            onValueChange={(v) => roleMutation.mutate({ id: u.id, newRole: v as Role })}
+                            onValueChange={(v) =>
+                              roleMutation.mutate({ id: u.id, newRole: v as GlobalRole })
+                            }
                             disabled={isSelf || roleMutation.isPending}
                           >
                             <SelectTrigger className="h-8 w-32" aria-label={t("users.changeRole")}>
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
-                              {ROLES.map((r) => (
+                              {GLOBAL_ROLES.map((r) => (
                                 <SelectItem key={r} value={r}>
                                   {t(`roles.${r}`)}
                                 </SelectItem>
@@ -252,7 +257,7 @@ function CreateUserDialog({
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
-  const [roleValue, setRoleValue] = useState<Role>("member");
+  const [roleValue, setRoleValue] = useState<GlobalRole>("user");
   const [error, setError] = useState<string | null>(null);
 
   const mutation = useMutation({
@@ -313,12 +318,12 @@ function CreateUserDialog({
           </div>
           <div className="space-y-1.5">
             <Label>{t("users.role")}</Label>
-            <Select value={roleValue} onValueChange={(v) => setRoleValue(v as Role)}>
+            <Select value={roleValue} onValueChange={(v) => setRoleValue(v as GlobalRole)}>
               <SelectTrigger>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {ROLES.map((r) => (
+                {GLOBAL_ROLES.map((r) => (
                   <SelectItem key={r} value={r}>
                     {t(`roles.${r}`)}
                   </SelectItem>

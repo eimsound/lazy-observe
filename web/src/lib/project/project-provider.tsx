@@ -11,6 +11,7 @@ import { useRouter, useRouterState } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { AlertCircle, Loader2 } from "lucide-react";
 import { listProjects, type Project } from "@/lib/api/projects";
+import { useAuth } from "@/lib/auth/auth-provider";
 import { getProjectSlug, setProjectSlug } from "@/lib/settings";
 import { Button } from "@/components/ui/button";
 import {
@@ -47,6 +48,7 @@ const PROJECTS_KEY = ["projects"] as const;
 
 export function ProjectProvider({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
+  const { user } = useAuth();
   const queryClient = useQueryClient();
   const projectsQuery = useQuery<Project[]>({
     queryKey: PROJECTS_KEY,
@@ -81,7 +83,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     router.history.replace(`${location.pathname}${stripProjectLinkParam(location.searchStr)}${hash}`);
   }, [linkSlug, selection.ready, location.pathname, location.searchStr, location.hash, router]);
 
-  // Auto-select a valid project once the list loads (or if the stored one vanished).
+  // Auto-select a valid project once the list loads (or clear when 0 projects).
   useEffect(() => {
     if (!projectsQuery.isSuccess || !selection.changed) return;
     let cancelled = false;
@@ -133,6 +135,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   if (selection.linkUnavailable) {
     const fallbackSlug = resolveProjectSelection(projects, currentSlug).resolvedSlug;
     const fallback = projects.find((p) => p.slug === fallbackSlug);
+    const isAdmin = user?.role === "admin";
     return (
       <div className="flex h-screen w-full items-center justify-center bg-background px-4 text-foreground">
         <div className="flex max-w-sm flex-col items-center gap-3 text-center" role="alert">
@@ -141,12 +144,23 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
             {t("topbar.linkProjectUnavailable", { slug: linkSlug })}
           </div>
           <p className="text-xs text-muted-foreground">{t("topbar.linkProjectUnavailableDesc")}</p>
-          {/* Go to "/" rather than dropping the param in place: staying on
-              /issues/42 would open another project's Issue #42. */}
-          <Button variant="outline" size="sm" onClick={() => void router.navigate({ to: "/", replace: true })}>
+          {/* Go to "/" (or /settings/projects / /account when 0 projects) rather than dropping
+              the param in place: staying on /issues/42 would open another project's Issue #42. */}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() =>
+              void router.navigate({
+                to: fallback ? "/" : isAdmin ? "/settings/projects" : "/account",
+                replace: true,
+              })
+            }
+          >
             {fallback
               ? t("topbar.openProject", { name: fallback.name || fallback.slug })
-              : t("topbar.returnToConsole")}
+              : isAdmin
+                ? t("projects.goToProjects")
+                : t("projects.goToAccount")}
           </Button>
         </div>
       </div>
@@ -172,4 +186,9 @@ export function useProject(): ProjectContextValue {
   const ctx = useContext(ProjectContext);
   if (!ctx) throw new Error("useProject must be used within ProjectProvider");
   return ctx;
+}
+
+// oxlint-disable-next-line react/only-export-components
+export function useOptionalProject(): ProjectContextValue | null {
+  return useContext(ProjectContext);
 }

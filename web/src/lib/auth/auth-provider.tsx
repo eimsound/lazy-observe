@@ -4,7 +4,7 @@ import {
   getMe,
   login as apiLogin,
   logout as apiLogout,
-  type Role,
+  type GlobalRole,
   type User,
 } from "@/lib/api/auth";
 import { AUTH_QUERY_KEY, performLogout } from "./session-expiry";
@@ -20,7 +20,7 @@ export type AuthStatus = "loading" | "anon" | "authed";
 
 interface AuthContextValue {
   user: User | null;
-  role: Role | null;
+  role: GlobalRole | null;
   status: AuthStatus;
   login: (username: string, password: string) => Promise<User>;
   logout: () => Promise<void>;

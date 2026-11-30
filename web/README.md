@@ -184,20 +184,20 @@ Jaeger JSON 契约。检索页 `src/routes/traces-page.tsx`、详情页 `src/rou
 登录会话是浏览器默认身份来源；token 仍作为无会话后备保留。
 
 - **传输层（`api/client.ts`）**：所有请求带 `credentials: "include"`（携带 httpOnly 会话 cookie）。项目范围由 `identityHeaders()` 单点注入为 `X-LO-Project: <slug>`。`apiSend()` 处理 JSON 体的 POST/PATCH/PUT/DELETE，`API_ROOT` 指向平台/鉴权端点 `/api`。
-- **认证域（`api/auth.ts`）**：`getMe()`（`GET /api/auth/me`，401 归一化为 `null`）、`login()`、`logout()`。角色 `admin/member/viewer`。Mock 下用 localStorage 假会话：用户名含 `admin`→管理员、含 `viewer`→只读、其它→成员，密码任意。
-- **全局状态（`lib/auth/auth-provider.tsx`）**：`AuthProvider` 用 TanStack Query 持有 `me` 资源，暴露 `useAuth() → { user, role, status: loading|anon|authed, login, logout }`。挂在 `main.tsx` 的 `QueryClientProvider` 内、`RouterProvider` 外。
-- **路由守卫（`components/layout/app-layout.tsx`）**：无路径的 layout route 包裹所有应用页；`loading`→骨架、`anon`→`<Navigate to="/login" search={{redirect}}/>`（**仅取 pathname+search，且对 `/login` 短路**，避免重定向自引用循环）、`authed`→`ProjectProvider + AppShell`。登录页 `routes/login-page.tsx` 在 layout 之外独立渲染；登录成功后 `window.location.assign(redirect)` 回到原目标 URL。
-- **权限（`lib/auth/permissions.ts`）**：`canManageProjects/Users`（admin）、`canManageAlerts`（admin|member）。页面据此隐藏/禁用操作并给 tooltip 提示；后端仍二次校验——这是 UX 而非安全边界。
+- **认证域（`api/auth.ts`）**：`getMe()`（`GET /api/auth/me`，401 归一化为 `null`）、`login()`、`logout()`。全局账号角色为 `admin` / `user`，项目内有效角色由所选项目的显式成员身份决定（`admin` / `member` / `viewer`；全局 `admin` 在所有项目中均为 `admin`）。Mock 下用 localStorage 假会话：用户名含 `admin`→全局管理员（`emptyadmin` 可演示 0 项目管理员），其余→普通用户（`noproject` 演示 0 项目用户、`alice`/`bob`/`viewer` 演示不同项目权限），密码任意。
+- **全局状态（`lib/auth/auth-provider.tsx` 与 `lib/auth/use-effective-role.ts`）**：`AuthProvider` 用 TanStack Query 持有 `me` 资源，暴露 `useAuth() → { user, role: GlobalRole | null, status: loading|anon|authed, login, logout }`；`useEffectiveRole()` 结合当前活动项目返回 `EffectiveRole | null`。挂在 `main.tsx` 的 `QueryClientProvider` 内、`RouterProvider` 外。
+- **路由守卫（`components/layout/app-layout.tsx` 与 `components/layout/authenticated-app-layout.tsx`）**：无路径的 layout route 包裹所有应用页；`loading`→骨架、`anon`→`<Navigate to="/login" search={{redirect}}/>`（**仅取 pathname+search，且对 `/login` 短路**，避免重定向自引用循环）、`authed`→`ProjectProvider + AppShell`。当用户尚无任何可访问项目时，全局页面（`/account`、`/settings/*`）正常渲染，项目作用域页面统一显示引导空态而不发起无效查询。登录页 `routes/login-page.tsx` 在 layout 之外独立渲染；登录成功后 `window.location.assign(redirect)` 回到原目标 URL。
+- **权限（`lib/auth/permissions.ts`）**：`canManageProjects/Users`（admin）、`canManageAlerts`（admin|member）。页面依据 `useEffectiveRole()` 隐藏/禁用操作并给 tooltip 提示；后端仍二次校验——这是 UX 而非安全边界。
 
 ## ★ 项目切换器 / X-LO-Project
 
-- **`lib/project/project-provider.tsx`**：挂在已登录 layout 内，拉取 `/api/projects`，自动选中首个/持久化选择（`lib/settings.ts#get/setProjectSlug`，localStorage key `lo-project`）。切换项目 → 写 slug + `queryClient.invalidateQueries()` 让各数据页在新 scope 下重取。顶栏切换器（`topbar.tsx`）消费 `useProject()`；用户菜单显示用户名/角色/登出。
+- **`lib/project/project-provider.tsx`**：挂在已登录 layout 内，拉取 `/api/projects`，自动选中首个/持久化选择（`lib/settings.ts#get/setProjectSlug`，localStorage key `lo-project`），并在返回 `403 project_forbidden` 时提供切换到可访问项目或前往 `/account` 的引导。切换项目 → 写 slug + `switchProjectQueries()` 重置项目作用域缓存。侧栏切换器（`sidebar.tsx`）消费 `useProject()`；顶栏用户菜单显示用户名与全局角色（`admin` / `user`）及登出。
 
 ## ★ 平台管理页
 
-- **项目（`routes/projects-page.tsx`，`/settings/projects`）**：项目列表 + 新建、重命名、删除（admin，内置自监控项目 `lazy-observe` 不可编辑/删除）；每项目「管理令牌」对话框——顶部标注「仅摄取（ingest only）」（ADR 0009：项目 Token 只上报遥测，查询/MCP/Grafana 用个人 Token），签发（token 值只在创建响应显示一次，含复制按钮与告警文案，并给出可复制的 DSN `<origin>/p/<slug>@<token>`）、吊销（`ConfirmDialog` 确认）。片段字符串由 `lib/tokens/token-usage.ts` 纯函数生成（Vitest 覆盖）。
-- **个人账户与 API Token（`routes/account-page.tsx`，`/account`，顶栏用户菜单「账户设置」）**：包含个人资料、修改密码、会话管理及个人 API Token（`components/settings/user-api-tokens-card.tsx`）；签发个人 Token 后除 token 值外，给出可复制的 MCP 命令 `lazy-observe mcp --dsn '<origin>/p/<slug>@<lou_token>'`（slug 取当前项目，缺省 `default`）与 Grafana Prometheus 数据源要点（网关根 URL + `Authorization: Bearer …`、`X-LO-Project: <slug>` 两个自定义请求头），口径以 `docs/deployment.md` 为准。
-- **用户（`routes/users-page.tsx`，`/settings/users`，仅 admin）**：列表、新建（用户名/密码/角色）、行内改角色、删除；对「自己的账户」禁用改角色/删除。非 admin 直达时渲染「无访问权限」空态（侧栏该项也隐藏）。
+- **项目（`routes/projects-page.tsx`，`/settings/projects`）**：项目列表（含每项目当前有效角色徽章）+ 新建、重命名、删除（admin，内置自监控项目 `lazy-observe` 不可编辑/删除或管理摄取令牌）；全局 `admin` 可对每个项目（含 `lazy-observe`）打开「成员」弹窗（`components/projects/project-members-dialog.tsx`）为 `user` 账号授予/变更/移除 `member` 或 `viewer` 角色；每项目「管理令牌」对话框——顶部标注「仅摄取（ingest only）」，签发（token 值只在创建响应显示一次，含复制按钮与告警文案，并给出可复制的 DSN `<origin>/p/<slug>@<token>`）、吊销（`ConfirmDialog` 确认）。片段字符串由 `lib/tokens/token-usage.ts` 纯函数生成（Vitest 覆盖）。
+- **个人账户与 API Token（`routes/account-page.tsx`，`/account`，顶栏用户菜单「账户设置」）**：包含个人资料、修改密码、会话管理及个人 API Token（`components/settings/user-api-tokens-card.tsx`）；创建个人 API Token 时可选择项目范围（默认 `all_accessible` 全部可访问项目，或 `selected_projects` 指定项目集合；若绑定的指定项目均被删除则显示 `0 个项目（无权限）` fail-closed 徽章）；签发个人 Token 后除 token 值外，给出可复制的 MCP 命令 `lazy-observe mcp --dsn '<origin>/p/<slug>@<lou_token>'`（优先取所选项目 slug，无项目时使用 `<project-slug>` 占位）与 Grafana Prometheus 数据源要点（网关根 URL + `Authorization: Bearer …`、`X-LO-Project: <slug>` 两个自定义请求头），口径以 `docs/deployment.md` 为准。
+- **用户（`routes/users-page.tsx`，`/settings/users`，仅 admin）**：列表、新建（用户名/密码/全局角色 `admin` 或 `user`）、行内改全局角色、删除；对「自己的账户」禁用改角色/删除。非 admin 直达时渲染「无访问权限」空态（侧栏该项也隐藏）。
 
 ## ★ 告警页组（A1 契约，侧栏「告警」分组）
 

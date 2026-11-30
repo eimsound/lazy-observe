@@ -9,7 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useAuth } from "@/lib/auth/auth-provider";
+import { useEffectiveRole } from "@/lib/auth/use-effective-role";
 import { hasCapability } from "@/lib/auth/permissions";
 import { formatBytes, formatDateTime } from "@/lib/format";
 import { getHealthDiagnostics, getInboxDiagnostics } from "@/lib/api/system";
@@ -17,7 +17,7 @@ import { queryViewState } from "./query-view-state";
 
 export function DiagnosticsPage() {
   const { t } = useTranslation();
-  const { role } = useAuth();
+  const role = useEffectiveRole();
   const enabled = hasCapability(role, "diagnostics:read");
   const health = useQuery({
     queryKey: ["system-diagnostics", "health"],

@@ -20,7 +20,7 @@ import {
   type AlertRuleInput,
   type Severity,
 } from "@/lib/api/alerts";
-import { useAuth } from "@/lib/auth/auth-provider";
+import { useEffectiveRole } from "@/lib/auth/use-effective-role";
 import { hasCapability } from "@/lib/auth/permissions";
 import { useProject } from "@/lib/project/project-provider";
 import { projectQueryKey } from "@/lib/project/project-scope";
@@ -74,7 +74,7 @@ import { queryViewState } from "./query-view-state";
 
 export function AlertRulesPage() {
   const { t } = useTranslation();
-  const { role } = useAuth();
+  const role = useEffectiveRole();
   const { currentSlug: project } = useProject();
   const canRead = hasCapability(role, "alerts:read");
   const canWrite = hasCapability(role, "alerts:write");
@@ -345,7 +345,7 @@ function RuleFormDialog({
   editing: AlertRule | null;
 }) {
   const { t } = useTranslation();
-  const { role } = useAuth();
+  const role = useEffectiveRole();
   const { currentSlug: project } = useProject();
   const canReadChannels = hasCapability(role, "channels:read");
   const queryClient = useQueryClient();

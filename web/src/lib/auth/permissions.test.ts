@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "vitest";
 
 import type { Role } from "@/lib/api/auth";
+import { resolveEffectiveRole } from "./effective-role.ts";
 import {
   CAPABILITY_MIN_ROLE,
   GATEWAY_ROUTE_CAPABILITIES,
@@ -215,4 +216,29 @@ test("frontend capability matrix matches real Go RBAC routes in internal/gateway
   // Project alert config requires member+ for both read and write (Issue #370).
   assert.equal(realRoutes.get("GET /api/projects/:id/alert-config"), "member");
   assert.equal(realRoutes.get("PUT /api/projects/:id/alert-config"), "member");
+
+  // Project member management routes require global admin.
+  assert.equal(realRoutes.get("GET /api/projects/:id/members"), "admin");
+  assert.equal(realRoutes.get("PUT /api/projects/:id/members/:userID"), "admin");
+  assert.equal(realRoutes.get("DELETE /api/projects/:id/members/:userID"), "admin");
+});
+
+test("resolveEffectiveRole separates global admin/user from per-project role", () => {
+  // Global admin stays admin even with 0 accessible projects or no selected project.
+  assert.equal(resolveEffectiveRole("admin", null), "admin");
+  assert.equal(resolveEffectiveRole("admin", { role: "viewer" }), "admin");
+
+  // Global user derives effective role strictly from the active project's membership.
+  assert.equal(resolveEffectiveRole("user", { role: "member" }), "member");
+  assert.equal(resolveEffectiveRole("user", { role: "viewer" }), "viewer");
+  assert.equal(resolveEffectiveRole("user", null), null);
+  assert.equal(resolveEffectiveRole(null, { role: "admin" }), null);
+
+  // When effective role is null (0 projects), global user retains /account & /settings/projects,
+  // while privileged routes stay blocked.
+  assert.equal(canAccessRoute("/account", null), true);
+  assert.equal(canAccessRoute("/settings/projects", null), true);
+  assert.equal(canAccessRoute("/settings/users", null), false);
+  assert.equal(canAccessRoute("/alerts/rules", null), false);
+  assert.equal(canAccessRoute("/alerts/channels", null), false);
 });

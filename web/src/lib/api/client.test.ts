@@ -18,6 +18,7 @@ import {
   handleSessionExpiry,
   type StorageIterable,
 } from "../auth/session-expiry.ts";
+import { isProjectForbiddenError } from "./errors.ts";
 import { setProjectSlug } from "../settings.ts";
 
 interface RecordedFetch {
@@ -205,6 +206,21 @@ test("transport + handleSessionExpiry distinguishes 401 session expiry from 404 
     (err: unknown) => err instanceof ApiError && err.code === "invalid_current_password",
   );
   assert.deepEqual(client.getQueryData(AUTH_QUERY_KEY), { username: "alice", role: "member" });
+
+  // 2b. Coded 403 project_forbidden must NOT sign out and is detected by isProjectForbiddenError.
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({ code: "project_forbidden", error: "project access forbidden" }),
+      { status: 403, headers: { "Content-Type": "application/json" } },
+    )) as typeof fetch;
+
+  await assert.rejects(
+    apiGet("/issues", { project: "secret-proj" }),
+    (err: unknown) => isProjectForbiddenError(err) && err instanceof ApiError && err.status === 403,
+  );
+  assert.deepEqual(client.getQueryData(AUTH_QUERY_KEY), { username: "alice", role: "member" });
+  assert.equal(isProjectForbiddenError({ status: 403, code: "csrf_failed" }), false);
+  assert.equal(isProjectForbiddenError({ status: 404, code: "project_forbidden" }), false);
 
   // 3. Bare 401 from Live Tail / export signs out locally and clears sensitive storage.
   globalThis.fetch = (async () =>

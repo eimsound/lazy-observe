@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useNavigate } from "@tanstack/react-router";
 import { FolderKanban, LayoutGrid, Search, Waypoints } from "lucide-react";
 import { canAccessNavItem, NAV_GROUPS, SECONDARY_NAV_ITEMS } from "@/config/nav";
-import { useAuth } from "@/lib/auth/auth-provider";
+import { useEffectiveRole } from "@/lib/auth/use-effective-role";
 import { useProject } from "@/lib/project/project-provider";
 import { cn } from "@/lib/utils";
 import {
@@ -36,7 +36,7 @@ export function CommandPalette({
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const { role } = useAuth();
+  const role = useEffectiveRole();
   const { projects, setCurrent } = useProject();
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);

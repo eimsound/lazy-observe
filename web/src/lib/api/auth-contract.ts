@@ -4,14 +4,26 @@
  * `internal/account/account.go`, `internal/account/session.go`).
  */
 
-export type Role = "admin" | "member" | "viewer";
+/** Global account role stored on the user record (`admin` | `user`). */
+export type GlobalRole = "admin" | "user";
 
-export const ROLES: Role[] = ["admin", "member", "viewer"];
+export const GLOBAL_ROLES: GlobalRole[] = ["admin", "user"];
+
+/** Explicit per-project membership role stored in `project_members`. */
+export type ProjectRole = "member" | "viewer";
+
+export const PROJECT_ROLES: ProjectRole[] = ["member", "viewer"];
+
+/** Effective capability role within an active project (global `admin` or project `member`/`viewer`). */
+export type EffectiveRole = "admin" | ProjectRole;
+
+/** Capability matrix role alias (effective per-project role). */
+export type Role = EffectiveRole;
 
 export interface User {
   id?: number;
   username: string;
-  role: Role;
+  role: GlobalRole;
   display_name?: string;
   email?: string;
   last_login_at?: string | null;
@@ -42,9 +54,11 @@ export const AUTH_ERROR_CODES = {
   invalidEmail: "invalid_email",
   passwordChangeRequired: "password_change_required",
   csrfFailed: "csrf_failed",
+  projectForbidden: "project_forbidden",
+  projectNotFound: "project_not_found",
 } as const;
 
-const VALID_ROLES = new Set<string>(ROLES);
+const VALID_GLOBAL_ROLES = new Set<string>(GLOBAL_ROLES);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -68,8 +82,8 @@ function assertNonEmptyString(value: unknown, field: string): string {
 export function normalizeAuthUser(value: unknown): User {
   const raw = assertRecord(value, "auth user response");
   const username = assertNonEmptyString(raw.username, "user.username");
-  if (typeof raw.role !== "string" || !VALID_ROLES.has(raw.role)) {
-    throw new TypeError(`user.role must be one of ${ROLES.join(", ")}`);
+  if (typeof raw.role !== "string" || !VALID_GLOBAL_ROLES.has(raw.role)) {
+    throw new TypeError(`user.role must be one of ${GLOBAL_ROLES.join(", ")}`);
   }
 
   let id: number | undefined;
@@ -115,7 +129,7 @@ export function normalizeAuthUser(value: unknown): User {
   return {
     ...(id !== undefined ? { id } : {}),
     username,
-    role: raw.role as Role,
+    role: raw.role as GlobalRole,
     ...(displayName !== undefined ? { display_name: displayName } : {}),
     ...(email !== undefined ? { email } : {}),
     ...(lastLoginAt !== undefined ? { last_login_at: lastLoginAt } : {}),

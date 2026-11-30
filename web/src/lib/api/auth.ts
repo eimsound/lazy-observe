@@ -2,13 +2,26 @@ import { apiGet, apiSend, ApiError, IS_MOCK, API_ROOT } from "./client";
 import {
   normalizeAuthUser,
   normalizeSessionList,
-  type Role,
+  type GlobalRole,
   type SessionInfo,
   type User,
 } from "./auth-contract";
 
-export { AUTH_ERROR_CODES, normalizeAuthUser, normalizeSessionList, ROLES } from "./auth-contract";
-export type { Role, SessionInfo, User } from "./auth-contract";
+export {
+  AUTH_ERROR_CODES,
+  GLOBAL_ROLES,
+  PROJECT_ROLES,
+  normalizeAuthUser,
+  normalizeSessionList,
+} from "./auth-contract";
+export type {
+  EffectiveRole,
+  GlobalRole,
+  ProjectRole,
+  Role,
+  SessionInfo,
+  User,
+} from "./auth-contract";
 
 /**
  * Authentication API. Speaks the B1 session contract:
@@ -22,19 +35,23 @@ export type { Role, SessionInfo, User } from "./auth-contract";
 
 const MOCK_SESSION_KEY = "lo-mock-session";
 
-function mockRoleFor(username: string): Role {
+function mockRoleFor(username: string): GlobalRole {
   const u = username.trim().toLowerCase();
-  if (u.includes("admin")) return "admin";
-  if (u.includes("viewer") || u.includes("readonly")) return "viewer";
-  return "member";
+  return u.includes("admin") ? "admin" : "user";
 }
 
-function readMockSession(): User | null {
+export function readMockSession(): User | null {
   try {
     const raw = localStorage.getItem(MOCK_SESSION_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as User;
-    if (parsed && typeof parsed.username === "string") return parsed;
+    const parsed = JSON.parse(raw) as { username?: unknown; role?: unknown } & Partial<User>;
+    if (parsed && typeof parsed.username === "string" && parsed.username.trim() !== "") {
+      return {
+        ...parsed,
+        username: parsed.username,
+        role: parsed.role === "admin" ? "admin" : "user",
+      };
+    }
     return null;
   } catch {
     return null;
