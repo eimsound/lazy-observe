@@ -8,7 +8,7 @@ Use one or the other, never both: a Vite project uses the plugin and does not ca
 
 The `dsn` must carry a **source map upload token** (`los_…`), not the project API token (`lo_…`) that browsers use: the upload endpoint answers a project API token with `403 source_map_upload_token_required`. An upload token can only upload source maps to its own project; it cannot ingest or read anything.
 
-1. An admin (the global role that also manages project API tokens) creates the token in the web UI under **Settings → Projects → Manage tokens → Source map upload tokens**. The value is shown once, together with a ready-made DSN, `<origin>/p/<project>@los_…`.
+1. An admin (the global role that also manages project API tokens) creates the token in the web UI under **System → Projects → Manage tokens → Source map upload tokens**. The value is shown once, together with a ready-made DSN, `<origin>/p/<project>@los_…`.
 2. Put that DSN in a CI secret (for example `LO_DSN`) and expose it only to the build job. Never commit it and never ship it to the browser; anyone holding it can replace the project's source maps. Revoke it from the same dialog if it leaks.
 3. Keep the ordinary project DSN (`lo_…`) for `init({ dsn })` in the browser.
 

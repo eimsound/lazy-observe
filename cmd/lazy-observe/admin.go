@@ -408,7 +408,7 @@ func runAdminResetKeyFingerprint(out, errOut io.Writer, cfg appconfig.Config) er
 		out,
 		"platform encryption key fingerprint recorded for %s: %s (previous %s)\n"+
 			"values sealed with the previous key can no longer be decrypted; re-enter the AI provider API key "+
-			"in Settings > AI\n",
+			"in System > AI settings\n",
 		keyFile,
 		recorded.Fingerprint,
 		previousText,

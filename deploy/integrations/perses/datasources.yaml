@@ -5,7 +5,7 @@
 #
 # Security:
 #   - Replace the placeholder credential with a read-only viewer user API token
-#     (prefix: lou_...) created in Settings > Personal API tokens.
+#     (prefix: lou_...) created in Account settings > Personal API tokens.
 #   - NEVER use a project ingest token (lo_...) or source-map upload token (los_...):
 #     the gateway rejects them on all read routes with HTTP 403.
 #   - In production, prefer `credentialsFile` mounted from a read-only Secret

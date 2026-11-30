@@ -115,9 +115,9 @@ func runMCP(dsn string) error {
 	if !strings.HasPrefix(api.Token, mcpUserTokenPrefix) {
 		return fmt.Errorf(
 			"MCP DSN token must be a user API token (%s…); project API tokens are ingest-only and every "+
-				"query answers them with 403 ingest_only_token. Sign in to the web UI, open Settings → "+
-				"Personal API tokens and create one (or POST /api/auth/tokens with a session), then use "+
-				"http(s)://host:port/p/<slug>@%s…",
+				"query answers them with 403 ingest_only_token. Sign in to the web UI, open Account "+
+				"settings (/account) → Personal API tokens and create one (or POST /api/auth/tokens with "+
+				"a session), then use http(s)://host:port/p/<slug>@%s…",
 			mcpUserTokenPrefix,
 			mcpUserTokenPrefix,
 		)

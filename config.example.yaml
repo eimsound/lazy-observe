@@ -188,7 +188,7 @@ security:
   admin_password_file: ""
 
 # BYO LLM integration is configured exclusively by administrators from the web
-# UI (Settings > AI): enable the switch and provide provider (openai, anthropic,
+# UI (System > AI settings): enable the switch and provide provider (openai, anthropic,
 # deepseek, ollama), optional base_url, model, and the API key. The key is
 # encrypted with the platform key above and never returned to the browser. AI
 # defaults to disabled and an unavailable provider never blocks core

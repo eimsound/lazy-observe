@@ -42,7 +42,7 @@ func TestMCPRejectsProjectTokenDSNAtStartup(t *testing.T) {
 		if err == nil {
 			t.Fatalf("token %q: MCP started with a non-user token", token)
 		}
-		for _, want := range []string{"lou_", "Personal API tokens"} {
+		for _, want := range []string{"lou_", "Account settings (/account)", "Personal API tokens"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Fatalf("token %q: error %q does not mention %q", token, err, want)
 			}
