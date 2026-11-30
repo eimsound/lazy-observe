@@ -1,5 +1,5 @@
 /**
- * Copyable token-usage snippets (ADR 0010).
+ * Copyable token-usage snippets (ADR 0009).
  *
  * A project API token (`lo_…`) only sends telemetry; every read — query API,
  * MCP, Grafana — needs a user API token (`lou_…`) plus `X-LO-Project: <slug>`.

@@ -132,7 +132,7 @@ jobs:
   # 嵌入的 Victoria 二进制在 lazy-observe 里是 gzip 后 go:embed 的 payload，镜像与归档里没有独立的可执行文件，
   # 上面的镜像扫描读不到它们的 Go buildinfo。这里对下载并校验过 sha256 的原始上游二进制（amd64 + arm64，
   # Trivy 只读静态 buildinfo，一台 runner 即可）跑 trivy rootfs：参数与镜像扫描一致，例外共用 .trivyignore.yaml。
-  # 嵌入的是上游官方二进制、不自行编译（ADR 0016），所以命中只警告（::warning:: 注解 + step summary），不阻塞发版。
+  # 嵌入的是上游官方二进制、不自行编译（ADR 0014），所以命中只警告（::warning:: 注解 + step summary），不阻塞发版。
   # 但扫描没跑成（Trivy 出错、没有恰好识别出四个 Go 二进制、报告与退出码对不上）时本 job 失败；archive 依赖本 job，
   # 失败会挡住出包。细节见 scripts/check-storage-bin-vulns.sh。
   storage-bin-scan:

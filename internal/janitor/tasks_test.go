@@ -158,7 +158,7 @@ func digestOf(c byte) string { return strings.Repeat(string(c), 64) }
 
 // Source map bodies are content-addressed under sourcemaps/<slug>/revisions/
 // and may be shared by several releases. Retention removes a revision only when
-// no remaining release and no pending Inbox snapshot (ADR 0007) references it.
+// no remaining release and no pending Inbox snapshot (ADR 0006) references it.
 func TestSourceMapsDeleteOnlyExpiredWholeReleases(t *testing.T) {
 	ctx := context.Background()
 	store, project := openTestStore(t)

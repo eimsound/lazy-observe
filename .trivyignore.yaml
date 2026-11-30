@@ -1,5 +1,5 @@
 # 漏洞扫描的例外清单，两个扫描共用：镜像扫描（scripts/check-image-vulns.sh，有修复的 CRITICAL/HIGH 即失败）与嵌入的
-# Victoria 二进制扫描（scripts/check-storage-bin-vulns.sh，只警告、不阻塞，见 ADR 0016；只有扫描没跑成才失败）。
+# Victoria 二进制扫描（scripts/check-storage-bin-vulns.sh，只警告、不阻塞，见 ADR 0014；只有扫描没跑成才失败）。
 #
 # 只在确认是误报、或漏洞代码路径在本产品里不可达时才加条目；能升级修掉的不要加。
 # 每条必须同时带：

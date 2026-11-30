@@ -8,7 +8,7 @@ set -euo pipefail
 # 所以不会碰到宿主机上正在运行的平台或默认端口。
 # 凭据：通过 security.admin_password_file 提供一个已知的 admin 密码（这样首次登录不强制改密），
 # 默认项目的 token 只在首次创建时打一次到日志里，从日志读出来。token 只用于摄取，所有读请求
-# 由 journey 用 admin 会话 Cookie 加 X-LO-Project 发出（ADR 0010）。
+# 由 journey 用 admin 会话 Cookie 加 X-LO-Project 发出（ADR 0009）。
 #
 # 工具链缺失一律报错退出（不 skip）：CI 必须能发现 journey 没跑。
 #

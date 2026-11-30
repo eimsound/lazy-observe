@@ -3,7 +3,7 @@
 // split rate limits, monotonic claim_epoch fencing, untrusted context assembly,
 // and strict JSON analysis generation.
 //
-// Persistence boundary note (ADR 0009):
+// Persistence boundary note (ADR 0008):
 // The full durable job/attempt table and async HTTP workflow described in
 // .agents/docs/plans/issue-ai-analysis.md will replace only the store/lease
 // seam inside this package without changing internal/gateway handlers. Until

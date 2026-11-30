@@ -20,7 +20,7 @@ func (logoutFailsAccount) Logout(context.Context, string, account.User) (account
 		&account.Error{Code: account.CodeUnavailable, Stage: "session_delete"}
 }
 
-// ADR 0006: a partially completed account operation is never reported as
+// ADR 0005: a partially completed account operation is never reported as
 // success. If the server-side session survives, logout must say so and keep
 // the cookie so the client can retry, instead of answering 204.
 func TestLogoutReportsSessionDeleteFailure(t *testing.T) {

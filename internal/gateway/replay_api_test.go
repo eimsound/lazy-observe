@@ -842,7 +842,7 @@ func TestReplayIngestAndReadDecoupledFromBlobListAndGuardLimits(t *testing.T) {
 
 	// 4. publicIngestAdmission enforces the per-replica local per-IP quota
 	// (429 + Retry-After + CORS) while the shared Redis limiter is down: no
-	// fail-closed 503 and no shared-limiter calls (ADR 0020).
+	// fail-closed 503 and no shared-limiter calls (ADR 0017).
 	shared := &unavailableSharedLimiter{}
 	ipGW := newMetadataTestGateway(store, Config{
 		Tokens: store, Store: store, Replays: store, Blobs: localBlobs, Limits: shared,

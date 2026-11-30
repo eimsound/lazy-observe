@@ -1,4 +1,4 @@
-"""Lifecycle of Python continuous profiling (ADR 0014): the window loop.
+"""Lifecycle of Python continuous profiling (ADR 0013): the window loop.
 
 ``Config(profiling=True)`` makes ``build_client`` start one
 :class:`ProfilingController`. It owns a single daemon thread that
@@ -73,7 +73,7 @@ DOC_URL = "https://github.com/eimsound/lazy-observe/blob/main/docs/sdk/python.md
 SHUTDOWN_MIN_WINDOW_SECONDS = 5.0
 THREAD_NAME = "lazy_observe-profiling"
 
-#: Warning codes (ADR 0014); stable, documented, and the only thing users should match on.
+#: Warning codes (ADR 0013); stable, documented, and the only thing users should match on.
 CODE_PYTHON_TOO_OLD = "python_too_old"
 CODE_UNSUPPORTED_PLATFORM = "unsupported_platform"
 CODE_GIL_BUILD = "gil_build"

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 /**
- * ADR 0010: a project API token only ingests — the UI must say so and hand out
+ * ADR 0009: a project API token only ingests — the UI must say so and hand out
  * the SDK DSN — while reads (query API, MCP, Grafana) use a personal API token
  * with `X-LO-Project`. These specs pin the snippets each issuance surfaces.
  */

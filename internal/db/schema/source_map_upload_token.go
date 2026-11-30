@@ -7,7 +7,7 @@ import (
 )
 
 // SourceMapUploadToken is a confidential, project-scoped credential that can only
-// upload source maps for its project (ADR 0018). It lives in its own table so the
+// upload source maps for its project (ADR 0009). It lives in its own table so the
 // ingest authenticator, which reads project_api_tokens, can never resolve it.
 type SourceMapUploadToken struct {
 	ent.Schema

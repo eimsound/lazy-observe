@@ -11,7 +11,7 @@ import (
 )
 
 // Project is the persistence-layer DTO for a project. Callers never receive
-// generated Ent entities or query builders (ADR 0004).
+// generated Ent entities or query builders (ADR 0003).
 type Project struct {
 	ID        int       `json:"id,omitempty"`
 	Name      string    `json:"name,omitempty"`
@@ -20,7 +20,7 @@ type Project struct {
 }
 
 // ProfileType is the kind of a stored profile. Callers use these constants
-// rather than importing the generated Ent schema package (ADR 0004).
+// rather than importing the generated Ent schema package (ADR 0003).
 type ProfileType string
 
 const (
@@ -176,7 +176,7 @@ func sourceMapArtifactFromEnt(row *dbent.SourceMapArtifact) *SourceMapArtifact {
 }
 
 // Ordering helpers stay private: query builders are not part of the metadata
-// API (ADR 0004).
+// API (ADR 0003).
 var (
 	orderAsc  = dbent.Asc
 	orderDesc = dbent.Desc

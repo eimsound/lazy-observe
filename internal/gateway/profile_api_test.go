@@ -663,7 +663,7 @@ func TestProfileIngestFutureClampMetadataBoundsAndRateLimit(t *testing.T) {
 	badLbl.Body.Close()
 
 	// Per-replica local project quota enforced with 429 + Retry-After even while
-	// the shared Redis limiter is down; ingest never consults it (ADR 0020).
+	// the shared Redis limiter is down; ingest never consults it (ADR 0017).
 	shared := &unavailableSharedLimiter{}
 	denyGW := newMetadataTestGateway(store, Config{
 		Tokens: store, Store: store, Profiles: store, Blobs: blobs, Limits: shared,
@@ -695,7 +695,7 @@ func TestProfileIngestFutureClampMetadataBoundsAndRateLimit(t *testing.T) {
 }
 
 // unavailableSharedLimiter models an unreachable Redis behind g.limits.
-// Telemetry ingest admission must never consult it (ADR 0020).
+// Telemetry ingest admission must never consult it (ADR 0017).
 type unavailableSharedLimiter struct {
 	calls atomic.Int64
 }

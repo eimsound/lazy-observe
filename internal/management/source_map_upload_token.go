@@ -7,7 +7,7 @@ import (
 	"github.com/eimsound/lazy-observe/internal/meta"
 )
 
-// Audit vocabulary for source map upload tokens (ADR 0018).
+// Audit vocabulary for source map upload tokens (ADR 0009).
 const (
 	auditSourceMapUploadTokenCreate = "source_map_upload_token.create"
 	auditSourceMapUploadTokenRevoke = "source_map_upload_token.revoke"

@@ -957,7 +957,7 @@ func scanPlatformAlertTransitions(rows *sql.Rows) ([]PlatformAlertTransition, er
 
 // ClaimPlatformAlertTransitions exclusively leases at most the oldest
 // unacknowledged transition row per (project_id, kind) stream using the shared
-// database millisecond clock (ADR 0011), preventing concurrent replicas from
+// database millisecond clock (ADR 0010), preventing concurrent replicas from
 // planning different transitions of the same stream against diverging policy
 // snapshots. A leased head row blocks its successors until it is committed via
 // CommitPlatformAlertTransition, released, or its claim_until expires.

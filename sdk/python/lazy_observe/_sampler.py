@@ -7,7 +7,7 @@ all" instead of maintaining a version whitelist:
 
 1. below CPython 3.15 nothing is imported at all (3.9-3.14 stayed at "no
    sampler", not "private ``_remote_debugging``");
-2. three runtime gates (ADR 0014, revised): ``sys.platform == "linux"``, a
+2. three runtime gates (ADR 0013, revised): ``sys.platform == "linux"``, a
    free-threaded build (``Py_GIL_DISABLED``), and ``sys._is_gil_enabled()``
    returning False (a missing attribute counts as "enabled"). They run before the
    private import and before the trial sample on purpose: on a GIL build the
@@ -39,7 +39,7 @@ and the ADR). They are why this module looks the way it does:
   module-level ``print`` of ``profiling.sampling.sample`` with a no-op so the
   SDK never writes into the application's stdout.
 
-Failure policy (owner decision, ADR 0014), two levels, and a disabled sampler
+Failure policy (owner decision, ADR 0013), two levels, and a disabled sampler
 never comes back in this process (no retry, no backoff: the causes are
 environmental; backoff belongs to the upload queue only):
 
@@ -61,7 +61,7 @@ The failed tick count of the latest window is available from
 :meth:`Sampler.last_failed_ticks` (also when the window was discarded) so the
 caller can count it as ``sample_failed`` telemetry; the rate is on
 :class:`SamplingWindow` and :meth:`Sampler.last_failure_rate`. greenlet is not
-detected (ADR 0014). Nothing is ever raised into application code.
+detected (ADR 0013). Nothing is ever raised into application code.
 
 A :class:`Sampler` is meant to be driven from one thread (the window loop):
 ``recheck_gil``, ``collect_window`` and ``encode_window`` are not synchronised.
@@ -106,7 +106,7 @@ PROFILE_TYPE = "cpu"
 #: Consecutive failures before the sampler disables itself (owner decision).
 MAX_CONSECUTIVE_FAILURES = 3
 #: A window whose failed ticks exceed this share of all its ticks (successful plus
-#: failed) disables the sampler (owner decision, ADR 0014: more than half). It only
+#: failed) disables the sampler (owner decision, ADR 0013: more than half). It only
 #: catches "sampling is basically broken" (gevent, ~100%); the baseline on 3.15t without
 #: greenlets is 0.4-2.2%. A parameter of :class:`Sampler`, deliberately not a user option.
 FAILURE_RATE_THRESHOLD = 0.5

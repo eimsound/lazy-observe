@@ -12,7 +12,7 @@ import (
 	"github.com/eimsound/lazy-observe/internal/ingestlimit"
 )
 
-// Endpoint anti-abuse guardrails (ADR 0020). Every quota below is enforced in
+// Endpoint anti-abuse guardrails (ADR 0017). Every quota below is enforced in
 // process by one application replica; it never touches Redis, so the effective
 // HA ceiling scales with the replica count.
 const (

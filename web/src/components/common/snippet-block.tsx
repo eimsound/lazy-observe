@@ -12,7 +12,7 @@ interface SnippetBlockProps {
 
 /**
  * Read-only command/config snippet with a copy button. Used where a token is
- * shown once (ADR 0010): the operator copies the exact DSN, MCP command or
+ * shown once (ADR 0009): the operator copies the exact DSN, MCP command or
  * Grafana header pair instead of assembling it by hand.
  */
 export function SnippetBlock({ label, value }: SnippetBlockProps) {

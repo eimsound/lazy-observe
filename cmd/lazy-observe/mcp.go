@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	// mcpUserTokenPrefix marks user API tokens. ADR 0010: project API tokens are
+	// mcpUserTokenPrefix marks user API tokens. ADR 0009: project API tokens are
 	// ingest-only, so MCP (a read client) only accepts user tokens.
 	mcpUserTokenPrefix = "lou_"
 	// mcpDSNEnvVar is the recommended environment variable for passing the MCP DSN

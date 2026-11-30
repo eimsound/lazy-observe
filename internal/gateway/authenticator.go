@@ -35,7 +35,7 @@ type authenticationCall struct {
 }
 
 // Authenticator resolves a bearer credential to a project through one lookup. Two
-// instances exist: ingest (project API tokens) and source map upload (ADR 0018);
+// instances exist: ingest (project API tokens) and source map upload (ADR 0009);
 // each only ever consults its own token table.
 //
 // Cache hits take only a shared RLock; misses, expiry evictions, revision

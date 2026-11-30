@@ -178,11 +178,11 @@ def test_defaults_match_the_decision():
     assert _sampler.SAMPLING_RATE_HZ == 100
     assert _sampler.SAMPLE_PERIOD_NS == 10_000_000
     assert _sampler.SAMPLE_INTERVAL_USEC == 10_000
-    # Go SDK cadence: a 10 s window every 60 s (ADR 0014, revised).
+    # Go SDK cadence: a 10 s window every 60 s (ADR 0013, revised).
     assert _sampler.WINDOW_SECONDS == 10.0
     assert _sampler.WINDOW_INTERVAL_SECONDS == 60.0
     assert _sampler.MAX_CONSECUTIVE_FAILURES == 3
-    # Owner decision (ADR 0014, second revision): stop once more than half the ticks fail.
+    # Owner decision (ADR 0013, second revision): stop once more than half the ticks fail.
     assert _sampler.FAILURE_RATE_THRESHOLD == 0.5
     assert _sampler.MIN_FAILURE_RATE_ATTEMPTS == 100
 

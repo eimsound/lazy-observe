@@ -55,7 +55,7 @@ func (s *Store) UpsertSourceMapArtifact(
 }
 
 // PinSourceMapUploads records in-flight revision digests for a project using
-// the database clock (ADR 0011) before blob writes begin so concurrent janitor
+// the database clock (ADR 0010) before blob writes begin so concurrent janitor
 // sweeps cannot reclaim existing or newly written revision blobs before
 // metadata commit.
 func (s *Store) PinSourceMapUploads(
@@ -481,8 +481,8 @@ func (s *Store) DeleteExpiredSourceMapRelease(
 
 // ReferencedSourceMapDigests returns every revision digest of a project that is
 // still needed: referenced by a stored artifact, pinned by an active in-flight
-// upload (evaluated against the database clock per ADR 0011), or captured in
-// the snapshot of Inbox work that may still be symbolicated (ADR 0007). All
+// upload (evaluated against the database clock per ADR 0010), or captured in
+// the snapshot of Inbox work that may still be symbolicated (ADR 0006). All
 // reads share one repeatable-read snapshot transaction so retention sees a
 // single consistent view.
 func (s *Store) ReferencedSourceMapDigests(ctx context.Context, projectID int) (map[string]bool, error) {
@@ -505,7 +505,7 @@ func (s *Store) ReferencedSourceMapDigests(ctx context.Context, projectID int) (
 // WithSourceMapSweepLock serializes a project's orphan blob reclamation against
 // concurrent upload pin registration, metadata commits, and release deletions
 // across both SQLite and multi-replica PostgreSQL deployments. Expired upload
-// pins for the project are purged using the database clock (ADR 0011) before
+// pins for the project are purged using the database clock (ADR 0010) before
 // taking the consistent reference snapshot; fn runs with no open database
 // transaction while the project's source map lock remains held.
 func (s *Store) WithSourceMapSweepLock(
@@ -589,7 +589,7 @@ func (s *Store) WithSourceMapSweepLock(
 }
 
 // PruneExpiredSourceMapUploadPins removes any leftover expired upload pins in
-// bounded batches using the database clock (ADR 0011) so crashed uploads that
+// bounded batches using the database clock (ADR 0010) so crashed uploads that
 // failed before blob write do not grow the pin table unboundedly.
 func (s *Store) PruneExpiredSourceMapUploadPins(ctx context.Context) (int, error) {
 	stmt := s.alertClockSQL(`DELETE FROM source_map_upload_pins WHERE (token, sha256) IN (

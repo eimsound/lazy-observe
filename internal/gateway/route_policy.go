@@ -401,7 +401,7 @@ func ingestOnlyToken(c fiber.Ctx) error {
 }
 
 // uploadOnlyToken rejects a source map upload token anywhere but the upload route
-// (ADR 0018). It is confidential but narrowly scoped: it can neither ingest nor read.
+// (ADR 0009). It is confidential but narrowly scoped: it can neither ingest nor read.
 func uploadOnlyToken(c fiber.Ctx) error {
 	return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
 		"code":  "upload_only_token",
@@ -410,8 +410,8 @@ func uploadOnlyToken(c fiber.Ctx) error {
 }
 
 // sourceMapUploadTokenRequired rejects a credential that is not an upload token on
-// the upload route: the project API token is public (ADR 0010) and must not be
-// able to overwrite a release's source maps (ADR 0018).
+// the upload route: per ADR 0009, the project API token is public and must not be
+// able to overwrite a release's source maps.
 func sourceMapUploadTokenRequired(c fiber.Ctx) error {
 	return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
 		"code":  "source_map_upload_token_required",

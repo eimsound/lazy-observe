@@ -14,7 +14,7 @@ PYTHON=${LO_E2E_PYTHON:-"$SDK_DIR/.venv/bin/python"}
 #   LO_E2E_PLATFORM_URL    平台地址
 #   LO_E2E_TOKEN           默认项目的项目 API Token（lo_…），只用来拼 DSN 做摄取
 #   LO_E2E_ADMIN_PASSWORD  admin 密码；所有读请求都用登录得到的会话 Cookie 加
-#                          X-LO-Project: default（ADR 0010：项目 Token 只能摄取，读路由返回 403）
+#                          X-LO-Project: default（ADR 0009：项目 Token 只能摄取，读路由返回 403）
 if [ -z "${LO_E2E_PLATFORM_URL:-}" ] || [ -z "${LO_E2E_TOKEN:-}" ] || [ -z "${LO_E2E_ADMIN_PASSWORD:-}" ]; then
 	printf 'SDK e2e 需要 LO_E2E_PLATFORM_URL、LO_E2E_TOKEN（lo_ 摄取 Token）与 LO_E2E_ADMIN_PASSWORD（读请求用 admin 会话）指向运行中的 lazy-observe 平台\n' >&2
 	exit 1

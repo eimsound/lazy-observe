@@ -462,7 +462,7 @@ func BuildOutboxEntries(
 // BuildOutboxEntriesWithLifecycle constructs deterministic, idempotent
 // notification_outbox rows, pinning durable issue_lifecycle_events deliveries
 // (lifecycleID > 0) to `issue-lifecycle\x00<lifecycleID>\x00<rule>\x00<status>`
-// per ADR 0007 so retries after partial failure or restart deduplicate cleanly.
+// per ADR 0006 so retries after partial failure or restart deduplicate cleanly.
 func BuildOutboxEntriesWithLifecycle(
 	projectID int,
 	ruleID *int,

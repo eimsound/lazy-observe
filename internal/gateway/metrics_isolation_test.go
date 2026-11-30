@@ -150,7 +150,7 @@ func TestRemoteWriteDecodedLimitConcurrencyAndRateLimit(t *testing.T) {
 	defer upstream.Close()
 
 	// The shared Redis limiter is down; remote-write admission must stay
-	// process-local and never consult it (ADR 0020).
+	// process-local and never consult it (ADR 0017).
 	shared := &unavailableSharedLimiter{}
 	gw := newTestGateway(Config{
 		Tokens:  &fakeTokens{project: meta.ProjectInfo{ID: 9, Slug: "alpha"}},

@@ -116,7 +116,7 @@ export function UserAPITokensCard() {
               </Button>
             </div>
 
-            {/* ADR 0010: a user API token is the read credential for MCP and Grafana. */}
+            {/* ADR 0009: a user API token is the read credential for MCP and Grafana. */}
             <div className="space-y-3 border-t border-primary/20 pt-3">
               <p className="text-xs font-medium">{t("userTokens.usageTitle")}</p>
               <SnippetBlock
