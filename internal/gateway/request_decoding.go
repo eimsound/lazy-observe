@@ -192,8 +192,7 @@ func newGzipPassthroughPolicy(storage storagepkg.SignalBackend, explicit *bool) 
 		return !isLoopbackUpstreamURL(upstreamBase)
 	}
 	return gzipPassthroughPolicy{
-		metrics: storage.MetricsMode() == storagepkg.MetricsVM &&
-			storage.MetricsIngestEnabled() &&
+		metrics: storage.MetricsIngestEnabled() &&
 			allow(storage.MetricsIngestBase()),
 		logs:   allow(storage.LogsIngestBase()),
 		traces: allow(storage.TracesIngestBase()),

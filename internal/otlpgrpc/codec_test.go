@@ -453,7 +453,6 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func TestHandleExportStreamOrderAndDeterministicBufferCleanup(t *testing.T) {
 	backend, err := storagepkg.New(
-		storagepkg.MetricsVM,
 		"http://metrics.invalid",
 		"http://metrics.invalid",
 		"http://logs.invalid",

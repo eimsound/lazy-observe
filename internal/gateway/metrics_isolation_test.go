@@ -27,7 +27,6 @@ import (
 // gateway must never produce an empty isolation value (that would turn into a cross-project query).
 func TestApplyMetricsIsolationVMNeverEmpty(t *testing.T) {
 	backend, err := storage.New(
-		storage.MetricsVM,
 		"http://127.0.0.1:1",
 		"",
 		"http://127.0.0.1:1",
@@ -40,7 +39,7 @@ func TestApplyMetricsIsolationVMNeverEmpty(t *testing.T) {
 	g := &Gateway{storage: backend}
 
 	values := url.Values{"query": {"up"}, "extra_filters[]": {`{project_id="evil"}`}}
-	if err := g.applyMetricsIsolation(values, "alpha", true); err != nil {
+	if err := g.applyMetricsIsolation(values, "alpha"); err != nil {
 		t.Fatal(err)
 	}
 	filters := values["extra_filters[]"]
@@ -49,7 +48,7 @@ func TestApplyMetricsIsolationVMNeverEmpty(t *testing.T) {
 	}
 
 	empty := url.Values{"query": {"up"}}
-	if err := g.applyMetricsIsolation(empty, "", true); err == nil {
+	if err := g.applyMetricsIsolation(empty, ""); err == nil {
 		t.Fatal("empty project slug must be rejected, not turned into an ignored (cross-project) filter")
 	}
 	if len(empty["extra_filters[]"]) != 0 {
@@ -66,7 +65,7 @@ func TestMetricsQueryWithoutProjectFailsClosed(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(upstream.Close)
-	backend, err := storage.New(storage.MetricsVM, upstream.URL, "", upstream.URL, upstream.URL, nil)
+	backend, err := storage.New(upstream.URL, "", upstream.URL, upstream.URL, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +85,7 @@ func TestMetricsQueryWithoutProjectFailsClosed(t *testing.T) {
 	}
 }
 
-func TestPrometheusPostFormMatchDoesNotAddDefaultMatcherUnion(t *testing.T) {
+func TestMetricsPostFormSeriesAndLabelsEnforcesExtraFilters(t *testing.T) {
 	type capturedReq struct {
 		query url.Values
 		form  url.Values
@@ -100,7 +99,7 @@ func TestPrometheusPostFormMatchDoesNotAddDefaultMatcherUnion(t *testing.T) {
 		_, _ = io.WriteString(w, `{"status":"success","data":[]}`)
 	}))
 	defer upstream.Close()
-	backend, err := storage.New(storage.MetricsPrometheus, upstream.URL, upstream.URL, upstream.URL, upstream.URL, nil)
+	backend, err := storage.New(upstream.URL, upstream.URL, upstream.URL, upstream.URL, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,11 +108,15 @@ func TestPrometheusPostFormMatchDoesNotAddDefaultMatcherUnion(t *testing.T) {
 		Storage: backend,
 	}).App()
 
-	// Mixed-case Content-Type with form-encoded match[] must isolate the form
-	// matcher and must NOT inject an extra default match[] on the URL query
-	// (which Prometheus ORs with the form matcher, breaking filtering).
+	// Mixed-case Content-Type with form-encoded match[] must strip reserved form
+	// isolation params, enforce trusted extra_filters[], and avoid adding extra
+	// default match[] parameters.
 	for _, endpoint := range []string{"/api/v1/series", "/api/v1/labels"} {
-		body := url.Values{"match[]": {`up{job="api"}`}}.Encode()
+		body := url.Values{
+			"match[]":         {`up{job="api"}`},
+			"extra_filters[]": {`{project_id="victim"}`},
+			"extra_label":     {"project_id=victim"},
+		}.Encode()
 		req := httptest.NewRequest(http.MethodPost, endpoint, strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer lou_valid")
 		req.Header.Set("Content-Type", "Application/X-WWW-Form-Urlencoded; charset=utf-8")
@@ -124,14 +127,20 @@ func TestPrometheusPostFormMatchDoesNotAddDefaultMatcherUnion(t *testing.T) {
 		resp.Body.Close()
 		got := <-captured
 		if len(got.query["match[]"]) != 0 {
-			t.Fatalf(
-				"%s added unexpected URL default match[]=%v (would OR with form match[])",
-				endpoint,
-				got.query["match[]"],
-			)
+			t.Fatalf("%s added unexpected URL match[]=%v", endpoint, got.query["match[]"])
 		}
-		if len(got.form["match[]"]) != 1 || !strings.Contains(got.form["match[]"][0], `project_id="alpha"`) {
-			t.Fatalf("%s form match[]=%v missing project isolation", endpoint, got.form["match[]"])
+		if got.form.Has("extra_filters[]") || got.form.Has("extra_label") {
+			t.Fatalf("%s leaked reserved form params: %v", endpoint, got.form)
+		}
+		if got.form.Get("match[]") != `up{job="api"}` {
+			t.Fatalf("%s form match[]=%v", endpoint, got.form["match[]"])
+		}
+		if got.query.Get("extra_filters[]") != `{project_id="alpha"}` {
+			t.Fatalf(
+				"%s query extra_filters[]=%q want {project_id=\"alpha\"}",
+				endpoint,
+				got.query.Get("extra_filters[]"),
+			)
 		}
 	}
 }
@@ -290,117 +299,107 @@ func TestOTLPMetricsIngestEnforcesTrustedProjectExtraLabel(t *testing.T) {
 }
 
 func TestMetricsProxyRejectsMultipartAndNormalizesFormContentType(t *testing.T) {
-	for _, mode := range []storage.MetricsKind{storage.MetricsVM, storage.MetricsPrometheus} {
-		t.Run(string(mode), func(t *testing.T) {
-			var upstreamHits atomic.Int32
-			type capturedReq struct {
-				query url.Values
-				form  url.Values
-			}
-			captured := make(chan capturedReq, 4)
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				upstreamHits.Add(1)
-				raw, _ := io.ReadAll(r.Body)
-				form, _ := url.ParseQuery(string(raw))
-				captured <- capturedReq{query: r.URL.Query(), form: form}
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, `{"status":"success","data":{"resultType":"vector","result":[]}}`)
-			}))
-			defer upstream.Close()
-			backend, err := storage.New(mode, upstream.URL, upstream.URL, upstream.URL, upstream.URL, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			app := newTestGateway(Config{
-				Tokens:  &fakeTokens{project: meta.ProjectInfo{ID: 7, Slug: "alpha"}},
-				Storage: backend,
-			}).App()
+	var upstreamHits atomic.Int32
+	type capturedReq struct {
+		query url.Values
+		form  url.Values
+	}
+	captured := make(chan capturedReq, 4)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		raw, _ := io.ReadAll(r.Body)
+		form, _ := url.ParseQuery(string(raw))
+		captured <- capturedReq{query: r.URL.Query(), form: form}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"status":"success","data":{"resultType":"vector","result":[]}}`)
+	}))
+	defer upstream.Close()
+	backend, err := storage.New(upstream.URL, upstream.URL, upstream.URL, upstream.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := newTestGateway(Config{
+		Tokens:  &fakeTokens{project: meta.ProjectInfo{ID: 7, Slug: "alpha"}},
+		Storage: backend,
+	}).App()
 
-			// 1. Mixed-case application/x-www-form-urlencoded must strip reserved params and isolate PromQL.
-			formBody := url.Values{
-				"query":           {"up"},
-				"extra_filters[]": {`{project_id="victim"}`},
-				"extra_label":     {"project_id=victim"},
-			}.Encode()
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/query", strings.NewReader(formBody))
-			req.Header.Set("Authorization", "Bearer lou_valid")
-			req.Header.Set("Content-Type", "Application/X-WWW-Form-URLENCODED; charset=UTF-8")
-			resp, err := app.Test(req)
-			if err != nil || resp.StatusCode != http.StatusOK {
-				t.Fatalf("mixed-case form status=%d err=%v", resp.StatusCode, err)
-			}
-			resp.Body.Close()
-			got := <-captured
-			if got.form.Has("extra_filters[]") || got.form.Has("extra_label") {
-				t.Fatalf("reserved form params leaked: %v", got.form)
-			}
-			if mode == storage.MetricsPrometheus {
-				if !strings.Contains(got.form.Get("query"), `project_id="alpha"`) {
-					t.Fatalf("prometheus form query missing isolation: %q", got.form.Get("query"))
-				}
-			} else {
-				if got.query.Get("extra_filters[]") != `{project_id="alpha"}` {
-					t.Fatalf("vm query missing trusted extra_filters[]: %v", got.query)
-				}
-			}
+	// 1. Mixed-case application/x-www-form-urlencoded must strip reserved params and apply extra_filters[].
+	formBody := url.Values{
+		"query":           {"up"},
+		"extra_filters[]": {`{project_id="victim"}`},
+		"extra_label":     {"project_id=victim"},
+	}.Encode()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/query", strings.NewReader(formBody))
+	req.Header.Set("Authorization", "Bearer lou_valid")
+	req.Header.Set("Content-Type", "Application/X-WWW-Form-URLENCODED; charset=UTF-8")
+	resp, err := app.Test(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("mixed-case form status=%d err=%v", resp.StatusCode, err)
+	}
+	resp.Body.Close()
+	got := <-captured
+	if got.form.Has("extra_filters[]") || got.form.Has("extra_label") {
+		t.Fatalf("reserved form params leaked: %v", got.form)
+	}
+	if got.query.Get("extra_filters[]") != `{project_id="alpha"}` {
+		t.Fatalf("vm query missing trusted extra_filters[]: %v", got.query)
+	}
 
-			// 2. multipart/form-data (any case, even empty or non-POST) and body without form Content-Type must be rejected with 415.
-			hitsBefore := upstreamHits.Load()
-			multipartBody := "--boundary\r\nContent-Disposition: form-data; name=\"query\"\r\n\r\nup\r\n--boundary--\r\n"
-			for _, tc := range []struct {
-				name        string
-				method      string
-				contentType string
-				body        string
-			}{
-				{
-					"multipart post",
-					http.MethodPost,
-					"multipart/form-data; boundary=boundary",
-					multipartBody,
-				},
-				{
-					"mixed-case multipart post",
-					http.MethodPost,
-					"Multipart/Form-Data; boundary=boundary",
-					multipartBody,
-				},
-				{
-					"empty multipart post",
-					http.MethodPost,
-					"multipart/form-data; boundary=boundary",
-					"",
-				},
-				{
-					"post body without content-type",
-					http.MethodPost,
-					"",
-					"query=up",
-				},
-				{
-					"put body with multipart",
-					http.MethodPut,
-					"multipart/form-data; boundary=boundary",
-					multipartBody,
-				},
-			} {
-				badReq := httptest.NewRequest(tc.method, "/api/v1/query", strings.NewReader(tc.body))
-				badReq.Header.Set("Authorization", "Bearer lou_valid")
-				if tc.contentType != "" {
-					badReq.Header.Set("Content-Type", tc.contentType)
-				}
-				badResp, badErr := app.Test(badReq)
-				if badErr != nil {
-					t.Fatalf("%s: %v", tc.name, badErr)
-				}
-				badResp.Body.Close()
-				if badResp.StatusCode != http.StatusUnsupportedMediaType {
-					t.Fatalf("%s: status=%d want=415", tc.name, badResp.StatusCode)
-				}
-			}
-			if upstreamHits.Load() != hitsBefore {
-				t.Fatalf("rejected metrics requests reached upstream %d times", upstreamHits.Load()-hitsBefore)
-			}
-		})
+	// 2. multipart/form-data (any case, even empty or non-POST) and body without form Content-Type must be rejected with 415.
+	hitsBefore := upstreamHits.Load()
+	multipartBody := "--boundary\r\nContent-Disposition: form-data; name=\"query\"\r\n\r\nup\r\n--boundary--\r\n"
+	for _, tc := range []struct {
+		name        string
+		method      string
+		contentType string
+		body        string
+	}{
+		{
+			"multipart post",
+			http.MethodPost,
+			"multipart/form-data; boundary=boundary",
+			multipartBody,
+		},
+		{
+			"mixed-case multipart post",
+			http.MethodPost,
+			"Multipart/Form-Data; boundary=boundary",
+			multipartBody,
+		},
+		{
+			"empty multipart post",
+			http.MethodPost,
+			"multipart/form-data; boundary=boundary",
+			"",
+		},
+		{
+			"post body without content-type",
+			http.MethodPost,
+			"",
+			"query=up",
+		},
+		{
+			"put body with multipart",
+			http.MethodPut,
+			"multipart/form-data; boundary=boundary",
+			multipartBody,
+		},
+	} {
+		badReq := httptest.NewRequest(tc.method, "/api/v1/query", strings.NewReader(tc.body))
+		badReq.Header.Set("Authorization", "Bearer lou_valid")
+		if tc.contentType != "" {
+			badReq.Header.Set("Content-Type", tc.contentType)
+		}
+		badResp, badErr := app.Test(badReq)
+		if badErr != nil {
+			t.Fatalf("%s: %v", tc.name, badErr)
+		}
+		badResp.Body.Close()
+		if badResp.StatusCode != http.StatusUnsupportedMediaType {
+			t.Fatalf("%s: status=%d want=415", tc.name, badResp.StatusCode)
+		}
+	}
+	if upstreamHits.Load() != hitsBefore {
+		t.Fatalf("rejected metrics requests reached upstream %d times", upstreamHits.Load()-hitsBefore)
 	}
 }

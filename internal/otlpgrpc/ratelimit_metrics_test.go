@@ -40,7 +40,6 @@ func TestOTLPGRPCRateLimitReturnsResourceExhaustedWithRetryInfoAndUpdatesMetrics
 	defer upstream.Close()
 
 	backend, err := storagepkg.New(
-		storagepkg.MetricsVM,
 		upstream.URL,
 		upstream.URL,
 		upstream.URL,
@@ -174,7 +173,6 @@ func TestOTLPGRPCByteRateLimitReturnsResourceExhaustedWithRetryInfo(t *testing.T
 	defer upstream.Close()
 
 	backend, err := storagepkg.New(
-		storagepkg.MetricsVM,
 		upstream.URL,
 		upstream.URL,
 		upstream.URL,
@@ -249,7 +247,6 @@ func TestOTLPGRPCInFlightGaugeTracksActiveRequests(t *testing.T) {
 	defer upstream.Close()
 
 	backend, err := storagepkg.New(
-		storagepkg.MetricsVM,
 		upstream.URL,
 		upstream.URL,
 		upstream.URL,
@@ -343,7 +340,6 @@ func TestSharedIngestLimiterAndSelfMetricsAcrossHTTPAndOTLPGRPC(t *testing.T) {
 	defer upstream.Close()
 
 	backend, err := storagepkg.New(
-		storagepkg.MetricsVM,
 		upstream.URL,
 		upstream.URL,
 		upstream.URL,
@@ -456,7 +452,6 @@ func (panickingGRPCRoundTripper) RoundTrip(*http.Request) (*http.Response, error
 
 func TestOTLPGRPCPanicRecordsUpstreamErrorMetric(t *testing.T) {
 	backend, err := storagepkg.New(
-		storagepkg.MetricsVM,
 		"http://metrics.invalid",
 		"http://metrics.invalid",
 		"http://logs.invalid",
@@ -516,7 +511,6 @@ func TestOTLPGRPCRecvMsgErrorsRecordMetricsAndReleaseInFlight(t *testing.T) {
 	defer upstream.Close()
 
 	backend, err := storagepkg.New(
-		storagepkg.MetricsVM,
 		upstream.URL,
 		upstream.URL,
 		upstream.URL,

@@ -121,7 +121,6 @@ services:
       LO_REDIS_PASSWORD: "${LO_REDIS_PASSWORD:-}"
       LO_REDIS_DB: "${LO_REDIS_DB:-0}"
       LO_REDIS_KEY_PREFIX: "${LO_REDIS_KEY_PREFIX:-lazy-observe}"
-      LO_STORAGE_METRICS_KIND: "vm"
       LO_STORAGE_METRICS_QUERY_URL: "http://victoria-metrics:8428"
       LO_STORAGE_METRICS_INGEST_URL: "http://victoria-metrics:8428"
       LO_STORAGE_LOGS_URL: "http://victoria-logs:9428"

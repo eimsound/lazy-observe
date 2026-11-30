@@ -93,7 +93,7 @@ lazy-observe 的目标不是超大规模多租户 SaaS 或替代 Grafana 的大�
    - 同时，本项目为 MIT 社区开源项目，不提供商业 SLA 或 7×24 商业支持合同。
 
 5. **必须复用非 Victoria 系的存量信号存储（如现有 Loki / Tempo / Jaeger / Mimir / Thanos）**
-   - lazy-observe 的指标、日志与链路存储层按设计固定为 Victoria 系（VictoriaMetrics、VictoriaLogs、VictoriaTraces），Loki/LogQL 与 Tempo/TraceQL 适配器明确不在路线图范围内；`storage.metrics.kind: prometheus` 已计划于预发布期内移除，不属于官方支持与发布验证范围。
+   - lazy-observe 的指标、日志与链路存储层按设计固定为 Victoria 系（VictoriaMetrics、VictoriaLogs、VictoriaTraces），Loki/LogQL 与 Tempo/TraceQL 适配器明确不在路线图范围内；协议层继续完整兼容 Prometheus remote-write 1.0 摄入与 PromQL/MetricsQL 查询。
    - 这也意味着链路存储的上限与演进节奏与上游 VictoriaTraces（目前仍处 v0.x 阶段）强绑定，无法通过切换至 Tempo 或 Jaeger 后端来规避。
 
 ## 相关文档

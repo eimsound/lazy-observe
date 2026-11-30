@@ -311,19 +311,12 @@ func (p *storageProxy) unary(c fiber.Ctx, spec proxySpec) error {
 	body := ownedProxyRequestBody(c, spec.body)
 	contentType := string(c.Request().Header.ContentType())
 	mediaType := normalizedMediaType(contentType)
-	hasFormMatch := false
 	if (spec.reservedParams || spec.metricsProject != "") && mediaType == fiber.MIMEApplicationForm {
 		form, formErr := url.ParseQuery(string(body))
 		if formErr != nil {
 			return fiber.NewError(fiber.StatusBadRequest, "invalid form body")
 		}
 		storagepkg.StripReservedMetricsParams(form)
-		if spec.metricsProject != "" && p.storage.MetricsMode() == storagepkg.MetricsPrometheus {
-			if injectErr := storagepkg.InjectPromValues(form, spec.metricsProject); injectErr != nil {
-				return fiber.NewError(fiber.StatusBadRequest, "invalid PromQL: "+injectErr.Error())
-			}
-			hasFormMatch = len(form["match[]"]) > 0
-		}
 		body = []byte(form.Encode())
 	} else if spec.metricsProject != "" &&
 		(mediaType == "multipart/form-data" ||
@@ -335,11 +328,8 @@ func (p *storageProxy) unary(c fiber.Ctx, spec proxySpec) error {
 		)
 	}
 	if spec.metricsProject != "" {
-		defaultMatcher := spec.upstreamPath != "/api/v1/query" &&
-			spec.upstreamPath != "/api/v1/query_range" &&
-			!hasFormMatch
-		if err := p.applyMetricsIsolation(query, spec.metricsProject, defaultMatcher); err != nil {
-			return fiber.NewError(fiber.StatusBadRequest, "invalid PromQL: "+err.Error())
+		if err := p.applyMetricsIsolation(query, spec.metricsProject); err != nil {
+			return fiber.NewError(fiber.StatusBadRequest, "invalid metrics query: "+err.Error())
 		}
 	}
 	applyProxyQueryRules(query, spec.allowedParams, spec.addQuery)
@@ -804,9 +794,8 @@ func noFollowRedirects(*http.Request, []*http.Request) error {
 func (p *storageProxy) applyMetricsIsolation(
 	values url.Values,
 	project string,
-	defaultMatcher bool,
 ) error {
-	return p.storage.ApplyMetricsQueryIsolation(values, project, defaultMatcher)
+	return p.storage.ApplyMetricsQueryIsolation(values, project)
 }
 
 func (g *Gateway) requestProxyTimeout() time.Duration {
@@ -826,12 +815,11 @@ func (g *Gateway) metricsQuery(c fiber.Ctx) error {
 func (g *Gateway) applyMetricsIsolation(
 	values url.Values,
 	project string,
-	defaultMatcher bool,
 ) error {
 	if g.proxy != nil {
-		return g.proxy.applyMetricsIsolation(values, project, defaultMatcher)
+		return g.proxy.applyMetricsIsolation(values, project)
 	}
-	return g.storage.ApplyMetricsQueryIsolation(values, project, defaultMatcher)
+	return g.storage.ApplyMetricsQueryIsolation(values, project)
 }
 
 func normalizedMediaType(contentType string) string {

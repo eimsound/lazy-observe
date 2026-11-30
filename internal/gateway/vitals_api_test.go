@@ -466,7 +466,7 @@ func TestPerformanceVitalsBreakdownQueryAndFilters(t *testing.T) {
 	mu.Unlock()
 }
 
-func TestPerformanceVitalsFilterValidationAndPrometheusIsolation(t *testing.T) {
+func TestPerformanceVitalsFilterValidationAndProjectIsolation(t *testing.T) {
 	end := time.Date(2026, 8, 23, 11, 0, 0, 0, time.UTC)
 	start := end.Add(-time.Hour)
 
@@ -478,8 +478,8 @@ func TestPerformanceVitalsFilterValidationAndPrometheusIsolation(t *testing.T) {
 		mu.Lock()
 		captured = append(captured, r.URL.Query().Get("query"))
 		mu.Unlock()
-		if r.URL.Query().Has("extra_filters[]") {
-			t.Errorf("prometheus backend should inject project_id into PromQL instead of extra_filters[]")
+		if got := r.URL.Query().Get("extra_filters[]"); got != `{project_id="beta"}` {
+			t.Errorf("extra_filters[]=%q want {project_id=\"beta\"}", got)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"status": "success",
@@ -492,7 +492,6 @@ func TestPerformanceVitalsFilterValidationAndPrometheusIsolation(t *testing.T) {
 	defer upstream.Close()
 
 	backend, err := storagepkg.New(
-		storagepkg.MetricsPrometheus,
 		upstream.URL,
 		upstream.URL,
 		upstream.URL,
@@ -530,7 +529,7 @@ func TestPerformanceVitalsFilterValidationAndPrometheusIsolation(t *testing.T) {
 		}
 	}
 
-	// Valid filters inject project_id="beta" and match unknown/other via regex for legacy series.
+	// Valid filters inject extra_filters[]={project_id="beta"} and match unknown/other via regex for legacy series.
 	target := "/api/v1/performance/vitals?" + url.Values{
 		"start":          {fmt.Sprint(start.Unix())},
 		"end":            {fmt.Sprint(end.Unix())},
@@ -557,9 +556,6 @@ func TestPerformanceVitalsFilterValidationAndPrometheusIsolation(t *testing.T) {
 		t.Fatalf("captured queries=%d want 10", len(captured))
 	}
 	for _, expr := range captured {
-		if !strings.Contains(expr, `project_id="beta"`) {
-			t.Fatalf("missing project isolation in PromQL: %q", expr)
-		}
 		if !strings.Contains(expr, `page="/checkout"`) ||
 			!strings.Contains(expr, `device_type="mobile"`) ||
 			!strings.Contains(expr, `browser_family=~"|other"`) ||

@@ -25,7 +25,6 @@ data:
       key_prefix: "lazy-observe"
     storage:
       metrics:
-        kind: "vm"
         cluster: true
         tenant_account_id: "42"
         query_url: "http://vmselect:8481"
@@ -92,7 +91,6 @@ data:
       key_prefix: "lazy-observe"
     storage:
       metrics:
-        kind: "vm"
         cluster: false
         tenant_account_id: "0"
         query_url: ""

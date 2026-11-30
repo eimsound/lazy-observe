@@ -31,7 +31,6 @@ func startSignalStorage(
 	queryURL, ingestURL, logsEndpoint, tracesEndpoint := signalStorageEndpoints(cfg, logger)
 	backend, err := storage.NewWithOptions(
 		storage.BackendOptions{
-			MetricsKind:      storage.MetricsKind(cfg.Storage.Metrics.Kind),
 			MetricsQueryURL:  queryURL,
 			MetricsIngestURL: ingestURL,
 			Metrics: storage.MetricsOptions{

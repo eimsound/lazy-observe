@@ -19,7 +19,6 @@ external:
     region: us-east-1
     endpoint: "http://seaweedfs-s3.storage.svc:8333"
   metrics:
-    kind: vm
     cluster: true
     # This is the VictoriaMetrics platform account. lazy-observe adds the
     # project_id label as the second isolation layer at its gateway.

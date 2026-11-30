@@ -431,8 +431,6 @@ func logGatewayReady(cfg appconfig.Config, logger *slog.Logger, otlpGRPCAddr str
 		cfg.EffectiveTopology(),
 		"standalone",
 		cfg.IsStandalone(),
-		"metrics_kind",
-		cfg.Storage.Metrics.Kind,
 	)
 	if otlpGRPCAddr != "" {
 		logger.Info("otlp grpc listening", "address", otlpGRPCAddr, "tls", otlpGRPCTLS)

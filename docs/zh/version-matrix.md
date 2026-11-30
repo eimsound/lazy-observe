@@ -23,7 +23,7 @@
 
 | 协议面 | 端点 | 说明 |
 | --- | --- | --- |
-| OTLP / metrics (HTTP) | `POST /v1/metrics` | OpenTelemetry 协议，标准 OTLP/HTTP 载荷；支持可选 `Content-Encoding: gzip`（`x-gzip`），强制 52 MiB 解压体积上限并按解压字节计入 `ingest_rate_limit`，远程 VictoriaMetrics 上游走流式校验透传，All-in-One 本地回环与 `kind: prometheus` 后端统一池化解压为明文转发 |
+| OTLP / metrics (HTTP) | `POST /v1/metrics` | OpenTelemetry 协议，标准 OTLP/HTTP 载荷；支持可选 `Content-Encoding: gzip`（`x-gzip`），强制 52 MiB 解压体积上限并按解压字节计入 `ingest_rate_limit`，远程 VictoriaMetrics 上游走流式校验透传，本地回环池化解压为明文 |
 | OTLP / logs (HTTP) | `POST /v1/logs` | 由网关转发至 VictoriaLogs `insert/opentelemetry/v1/logs`；支持可选 `Content-Encoding: gzip`（`x-gzip`），强制 52 MiB 解压上限并按解压字节限流，远程上游流式校验透传，本地回环池化解压为明文 |
 | OTLP / traces (HTTP) | `POST /v1/traces` | 由网关转发至 VictoriaTraces `insert/opentelemetry/v1/traces`；支持可选 `Content-Encoding: gzip`（`x-gzip`），强制 52 MiB 解压上限并按解压字节限流，远程上游流式校验透传，本地回环池化解压为明文 |
 | OTLP / traces (gRPC) | `opentelemetry.proto.collector.trace.v1.TraceService/Export` | 原生 OTLP/gRPC 摄入（默认地址 `:4317`，通过 `otlp_grpc.enabled` 启用，支持 gzip 与原生 TLS），转发至 VictoriaTraces `insert/opentelemetry/v1/traces` |

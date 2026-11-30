@@ -89,14 +89,14 @@ func TestMCPAuthenticationRequiresBearer(t *testing.T) {
 	}
 }
 
-func TestPrometheusQueriesUseASTIsolation(t *testing.T) {
-	captured := make(chan string, 1)
+func TestMetricsQueriesStripClientFiltersAndApplyProjectIsolation(t *testing.T) {
+	captured := make(chan url.Values, 1)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		captured <- r.URL.Query().Get("query")
+		captured <- r.URL.Query()
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer upstream.Close()
-	backend, err := storage.New(storage.MetricsPrometheus, upstream.URL, upstream.URL, upstream.URL, upstream.URL, nil)
+	backend, err := storage.New(upstream.URL, upstream.URL, upstream.URL, upstream.URL, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,11 @@ func TestPrometheusQueriesUseASTIsolation(t *testing.T) {
 	query := `rate(requests_total{project_id=~".*"}[5m]) + up`
 	req := httptest.NewRequest(
 		http.MethodGet,
-		"/api/v1/query?"+url.Values{"query": {query}, "extra_filters[]": {`{project_id="evil"}`}}.Encode(),
+		"/api/v1/query?"+url.Values{
+			"query":           {query},
+			"extra_filters[]": {`{project_id="evil"}`},
+			"extra_label":     {"project_id=evil"},
+		}.Encode(),
 		nil,
 	)
 	req.Header.Set("Authorization", "Bearer "+"lou_valid")
@@ -115,12 +119,14 @@ func TestPrometheusQueriesUseASTIsolation(t *testing.T) {
 		t.Fatalf("status=%v err=%v", resp.StatusCode, err)
 	}
 	got := <-captured
-	expr, err := storage.InjectPromQL(query, "alpha")
-	if err != nil {
-		t.Fatal(err)
+	if got.Get("query") != query {
+		t.Fatalf("query=%q want=%q", got.Get("query"), query)
 	}
-	if got != expr {
-		t.Fatalf("query=%q want=%q", got, expr)
+	if filters := got["extra_filters[]"]; len(filters) != 1 || filters[0] != `{project_id="alpha"}` {
+		t.Fatalf("extra_filters[]=%v want [{project_id=\"alpha\"}]", filters)
+	}
+	if got.Has("extra_label") {
+		t.Fatalf("extra_label leaked: %v", got["extra_label"])
 	}
 }
 
@@ -136,7 +142,7 @@ func TestMetricsPrettifyUsesAuthenticatedParserOnlyRoute(t *testing.T) {
 		_, _ = io.WriteString(w, `{"status":"success","query":"sum(up)"}`)
 	}))
 	defer upstream.Close()
-	backend, err := storage.New(storage.MetricsVM, upstream.URL, upstream.URL, upstream.URL, upstream.URL, nil)
+	backend, err := storage.New(upstream.URL, upstream.URL, upstream.URL, upstream.URL, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,47 +169,33 @@ func TestMetricsPrettifyUsesAuthenticatedParserOnlyRoute(t *testing.T) {
 }
 
 func TestMetricsAutocompleteMetadataIsProjectScoped(t *testing.T) {
-	for _, mode := range []storage.MetricsKind{storage.MetricsVM, storage.MetricsPrometheus} {
-		t.Run(string(mode), func(t *testing.T) {
-			captured := make(chan url.Values, 1)
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				captured <- r.URL.Query()
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, `{"status":"success","data":["up"]}`)
-			}))
-			defer upstream.Close()
-			backend, err := storage.New(mode, upstream.URL, upstream.URL, upstream.URL, upstream.URL, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			app := newTestGateway(
-				Config{Tokens: &fakeTokens{project: meta.ProjectInfo{ID: 7, Slug: "alpha"}}, Storage: backend},
-			).App()
-			selector := `{__name__=~"http_.*"}`
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/label/__name__/values?"+url.Values{
-				"match[]":         {selector},
-				"extra_filters[]": {`{project_id="evil"}`},
-			}.Encode(), nil)
-			req.Header.Set("Authorization", "Bearer lou_valid")
-			resp, err := app.Test(req)
-			if err != nil || resp.StatusCode != http.StatusOK {
-				t.Fatalf("status=%d err=%v", resp.StatusCode, err)
-			}
-			values := <-captured
-			if mode == storage.MetricsVM {
-				if values.Get("extra_filters[]") != `{project_id="alpha"}` || values.Get("match[]") != selector {
-					t.Fatalf("VM metadata query=%v", values)
-				}
-			} else {
-				want, injectErr := storage.InjectPromQL(selector, "alpha")
-				if injectErr != nil {
-					t.Fatal(injectErr)
-				}
-				if values.Get("match[]") != want || values.Has("extra_filters[]") {
-					t.Fatalf("Prometheus metadata query=%v want match=%q", values, want)
-				}
-			}
-		})
+	captured := make(chan url.Values, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		captured <- r.URL.Query()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"status":"success","data":["up"]}`)
+	}))
+	defer upstream.Close()
+	backend, err := storage.New(upstream.URL, upstream.URL, upstream.URL, upstream.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := newTestGateway(
+		Config{Tokens: &fakeTokens{project: meta.ProjectInfo{ID: 7, Slug: "alpha"}}, Storage: backend},
+	).App()
+	selector := `{__name__=~"http_.*"}`
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/label/__name__/values?"+url.Values{
+		"match[]":         {selector},
+		"extra_filters[]": {`{project_id="evil"}`},
+	}.Encode(), nil)
+	req.Header.Set("Authorization", "Bearer lou_valid")
+	resp, err := app.Test(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d err=%v", resp.StatusCode, err)
+	}
+	values := <-captured
+	if values.Get("extra_filters[]") != `{project_id="alpha"}` || values.Get("match[]") != selector {
+		t.Fatalf("VM metadata query=%v", values)
 	}
 }
 
@@ -214,7 +206,7 @@ func TestMetricsIngestWithoutURLReturns501(t *testing.T) {
 		),
 	)
 	defer upstream.Close()
-	backend, err := storage.New(storage.MetricsVM, upstream.URL, "", upstream.URL, upstream.URL, nil)
+	backend, err := storage.New(upstream.URL, "", upstream.URL, upstream.URL, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +235,6 @@ func TestVMClusterUsesPlatformTenantPathAndProjectLabels(t *testing.T) {
 	}))
 	defer upstream.Close()
 	backend, err := storage.NewWithMetricsOptions(
-		storage.MetricsVM,
 		upstream.URL,
 		upstream.URL,
 		upstream.URL,

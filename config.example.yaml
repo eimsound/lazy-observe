@@ -68,15 +68,13 @@ storage_bin_dir: ""
 
 storage:
   metrics:
-    # vm uses VictoriaMetrics extra_filters; prometheus uses server-side PromQL AST injection.
-    kind: vm
     # VM cluster mode expects raw vmselect/vminsert roots below and constructs
     # /select/<accountID>/prometheus/ and /insert/<accountID>/ paths. accountID is
     # one platform-level storage tenant; per-project isolation still uses trusted
     # project_id write labels and query extra_filters inside that tenant.
     cluster: false
     tenant_account_id: "" # Required when cluster is true; unsigned 32-bit integer, e.g. "7".
-    # Required in standalone. vmsingle/Prometheus base URL, or vmselect root in cluster mode.
+    # Required in standalone. vmsingle base URL, or vmselect root in cluster mode.
     query_url: ""
     # Optional in ordinary standalone, required in cluster mode. vmsingle base URL,
     # or vminsert root in cluster mode. Empty disables metrics ingestion and scraping.
@@ -206,7 +204,7 @@ ai:
 # LO_DATA_DIR, LO_META_DB_URL, LO_META_MIGRATION_LOCK_TIMEOUT,
 # LO_STANDALONE, LO_TOPOLOGY, LO_SCRAPE_MODE, LO_STORAGE_BIN_DIR, LO_AI_PRICING_FILE,
 # LO_REDIS_ENABLED, LO_REDIS_ADDR, LO_REDIS_PASSWORD, LO_REDIS_DB, LO_REDIS_KEY_PREFIX,
-# LO_STORAGE_METRICS_KIND, LO_STORAGE_METRICS_QUERY_URL, LO_STORAGE_METRICS_INGEST_URL,
+# LO_STORAGE_METRICS_QUERY_URL, LO_STORAGE_METRICS_INGEST_URL,
 # LO_STORAGE_METRICS_CLUSTER, LO_STORAGE_METRICS_TENANT_ACCOUNT_ID,
 # LO_STORAGE_LOGS_URL, LO_STORAGE_LOGS_QUERY_URL, LO_STORAGE_LOGS_INGEST_URL,
 # LO_STORAGE_TRACES_URL, LO_STORAGE_TRACES_QUERY_URL, LO_STORAGE_TRACES_INGEST_URL,

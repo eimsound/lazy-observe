@@ -255,7 +255,7 @@ init({ dsn: "...", replay: { onErrorOnly: true } });
 
 - 只跑 Fiber 后端 + 前端 + SQLite 元数据。
 - 存储通过配置外接，外接的存储必须是 Victoria 系（ADR 0012）：
-  - **Metrics：VictoriaMetrics**。`storage.metrics.kind: prometheus`（Prometheus 本体 / Grafana Mimir / Thanos）的代码与现有测试保留，但不再是官方支持范围：文档不再推荐，示例与发布验证只覆盖 VictoriaMetrics。Prometheus remote-write 摄入与 PromQL/MetricsQL 查询兼容属协议层生态兼容，不受影响。
+  - **Metrics：VictoriaMetrics**。已依据 ADR 0012 移除遗留的 `storage.metrics.kind` 配置项及 `kind: prometheus` 后端双轨；Prometheus remote-write 摄入与 PromQL/MetricsQL 查询兼容属协议层生态兼容，继续完整保留。
   - **Logs：VictoriaLogs**。
   - **Traces：VictoriaTraces**，我们的 trace 查询层以其 Jaeger 查询 API 为基准。
   - **明确不做**：Loki/LogQL 与 Tempo/TraceQL 适配器按设计不支持，不排期，也不是「尚未实现的后续工作」（ADR 0012）；Elastic 系、独立 Jaeger 后端官方支持同样不做（后者因走 Jaeger API 基准大概率天然可用，但不承诺、不测试）。
@@ -365,7 +365,7 @@ v1.0 → v1.1 把已定的偏离写回正文；除下表，其余章节不变。
 
 | 章节 | 修订 | 依据 |
 |---|---|---|
-| 第 2 节、3.2「存储」、5.2、第 8 节 M3、第 9 节第 4 条 | Standalone 只外接 Victoria 系；Loki/Tempo 适配器按设计不支持，`kind: prometheus` 降为非官方支持 | ADR 0012 |
+| 第 2 节、3.2「存储」、5.2、第 8 节 M3、第 9 节第 4 条 | Standalone 只外接 Victoria 系；Loki/Tempo 适配器按设计不支持，并已移除 `storage.metrics.kind` 配置项及 `kind: prometheus` 后端双轨 | ADR 0012 |
 | 3.7 | 后端端点级性能视图由指标派生，链路作为调查证据 | ADR 0004 |
 | 3.14、4.2、第 9 节第 5 条 | 增补 Python SDK（Django + DRF）；Python 持续剖析为实验性，仅 Linux 上运行时无 GIL 的 CPython ≥ 3.15 free-threaded 构建；SDK 单仓于 `sdk/` | ADR 0011（Python SDK 随 SDK 仓并入单仓）、ADR 0013；Django + DRF 为 `sdk/python` 现状 |
 | 1.1 夜莺行、1.3-2、3.2、3.9、3.13、5.4 元数据清单、第 8 节 M1 与 M3 | 不内置 dashboard 模板，不做可编辑 dashboard 系统，元数据库不存 dashboard 配置；看板交给 Grafana / Perses | ADR 0015 |

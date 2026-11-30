@@ -25,7 +25,6 @@ func TestTraceSearchForwardsReproducibleQuery(t *testing.T) {
 	defer upstream.Close()
 
 	backend, err := storage.New(
-		storage.MetricsPrometheus,
 		upstream.URL,
 		upstream.URL,
 		upstream.URL,

@@ -14,7 +14,7 @@ status: accepted
 
 - **信号存储固定 Victoria 三件套**：metrics、logs、traces 存储严格固定为 VictoriaMetrics、VictoriaLogs 和 VictoriaTraces。All-in-One 由进程内监管拉起内嵌官方二进制，Standalone（单机外接）与 HA 集群（通过 `vmauth` / LB 接入集群版组件）共用同一套 `storage.SignalBackend` 接口。
 - **Loki / Tempo 按设计不支持**：不提供 Loki/LogQL 与 Tempo/TraceQL 查询适配器，不进入路线图。
-- **删除 `storage.metrics.kind: prometheus` 遗留后端分支**：经架构审查与 Round 1 Q5 拍板，趁首个受支持版本冻结前彻底移除 `storage.metrics.kind: prometheus` 后端配置分支与服务端 PromQL AST 注入双轨代码（另由独立小切片清理 Go 代码与配置注释），Standalone 外接指标后端必须是 VictoriaMetrics。
+- **删除 `storage.metrics.kind` 配置项与 `prometheus` 遗留后端分支**：经架构审查与 Round 1 Q5 拍板，已在首个受支持版本冻结前彻底移除 `storage.metrics.kind`（含 `--metrics-kind`、`LO_STORAGE_METRICS_KIND`、Helm `external.metrics.kind`）、`kind: prometheus` 后端配置分支与服务端 PromQL AST 注入双轨代码，Standalone 外接指标后端必须是 VictoriaMetrics。
 - **保留协议层生态兼容**：上述限制只针对存储后端选型；**Prometheus remote-write 1.0 摄入、OTLP 采集及兼容 PromQL/MetricsQL 与 Jaeger 的只读查询接口继续完整保留**，以便零改造迁移既有采集端并与 Grafana / Perses 对接（[ADR 0015](0015-no-built-in-dashboards.md)）。
 
 ## 备选方案

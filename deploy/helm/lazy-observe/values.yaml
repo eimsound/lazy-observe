@@ -68,7 +68,6 @@ external:
     region: us-east-1
     endpoint: ""
   metrics:
-    kind: vm
     # Set cluster=true when queryURL points to vmselect and ingestURL points to
     # vminsert. tenantAccountID becomes the platform-level VM account.
     cluster: false

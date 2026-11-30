@@ -252,7 +252,7 @@ func (c *MetricsClient) doQuery(
 	if c == nil || c.backend == nil {
 		return nil, fmt.Errorf("%w: metrics backend is not configured", ErrMetricsBackend)
 	}
-	if err := c.backend.ApplyMetricsQueryIsolation(values, projectSlug, false); err != nil {
+	if err := c.backend.ApplyMetricsQueryIsolation(values, projectSlug); err != nil {
 		if errors.Is(err, ErrInvalidTenant) {
 			return nil, err
 		}

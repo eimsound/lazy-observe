@@ -156,7 +156,6 @@ func runDoctor(cfg appconfig.Config) error {
 	probeClient := &http.Client{Timeout: doctorProbeTimeout}
 	backend, backendErr := storage.NewWithOptions(
 		storage.BackendOptions{
-			MetricsKind:      storage.MetricsKind(cfg.Storage.Metrics.Kind),
 			MetricsQueryURL:  cfg.Storage.Metrics.QueryURL,
 			MetricsIngestURL: cfg.Storage.Metrics.IngestURL,
 			Metrics: storage.MetricsOptions{

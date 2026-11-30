@@ -21,7 +21,6 @@ data:
       key_prefix: {{ .Values.external.redis.keyPrefix | quote }}
     storage:
       metrics:
-        kind: {{ .Values.external.metrics.kind | quote }}
         cluster: {{ .Values.external.metrics.cluster }}
         tenant_account_id: {{ .Values.external.metrics.tenantAccountID | quote }}
         query_url: {{ if eq .Values.mode "standalone-ha" }}{{ required "external.metrics.queryURL is required in standalone-ha mode" .Values.external.metrics.queryURL | quote }}{{ else }}""{{ end }}

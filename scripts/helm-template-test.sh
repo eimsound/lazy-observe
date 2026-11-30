@@ -73,7 +73,6 @@ assert_render_fails() {
 "$HELM" template test "$CHART" --set hpa.enabled=true --set hpa.minReplicas=1 >"$WORK/hpa-min1.yaml"
 "$HELM" template test "$CHART" --set replicaCount=2 --set podDisruptionBudget.minAvailable=2 >"$WORK/pdb-equal.yaml"
 "$HELM" template test "$CHART" --set security.sessionSecureCookie=true >"$WORK/secure-cookie.yaml"
-"$HELM" template test "$CHART" --set external.metrics.kind=prometheus --set external.metrics.cluster=false >"$WORK/prometheus.yaml"
 "$HELM" template test "$CHART" --set mode=allinone \
   --set meta.migrationLockTimeout=90s \
   --set process.startupTimeout=30s \
@@ -248,8 +247,8 @@ assert_render_fails 'schema must reject an unknown mode' '/mode' \
   --set mode=invalid-mode
 assert_render_fails 'schema must reject replicaCount=0' '/replicaCount' \
   --set replicaCount=0
-assert_render_fails 'schema must reject unknown metrics kind' '/external/metrics/kind' \
-  --set external.metrics.kind=influxdb
+assert_render_fails 'schema must reject removed external.metrics.kind' '/external/metrics' \
+  --set external.metrics.kind=prometheus
 assert_render_fails 'schema must reject invalid podAntiAffinity' '/podAntiAffinity' \
   --set podAntiAffinity=strict
 assert_render_fails 'schema must reject a malformed receipt retention' '/errorInbox/receiptRetention' \
@@ -301,7 +300,6 @@ fi
     "$WORK/hpa-min1.yaml" \
     "$WORK/pdb-equal.yaml" \
     "$WORK/secure-cookie.yaml" \
-    "$WORK/prometheus.yaml" \
     "$WORK/allinone-custom-timeouts.yaml" \
     "$WORK/hard-anti-affinity.yaml" \
     "$WORK/image-digest.yaml" \

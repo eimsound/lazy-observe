@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -30,7 +32,6 @@ func TestHTTPRuleQueryUsesIsolatedSignalContracts(t *testing.T) {
 	tests := []struct {
 		name       string
 		signal     string
-		kind       storage.MetricsKind
 		path       string
 		wantQuery  string
 		wantFilter string
@@ -39,22 +40,13 @@ func TestHTTPRuleQueryUsesIsolatedSignalContracts(t *testing.T) {
 		{
 			name:       "VictoriaMetrics",
 			signal:     "metrics",
-			kind:       storage.MetricsVM,
 			path:       "/api/v1/query",
 			wantQuery:  "up == 0",
 			wantFilter: `{project_id="alpha"}`,
 		},
 		{
-			name:      "Prometheus",
-			signal:    "metrics",
-			kind:      storage.MetricsPrometheus,
-			path:      "/api/v1/query",
-			wantQuery: `project_id="alpha"`,
-		},
-		{
 			name:       "VictoriaLogs",
 			signal:     "logs",
-			kind:       storage.MetricsVM,
 			path:       "/select/logsql/stats_query",
 			wantQuery:  "up == 0",
 			wantTenant: true,
@@ -84,7 +76,7 @@ func TestHTTPRuleQueryUsesIsolatedSignalContracts(t *testing.T) {
 				)
 			}))
 			defer server.Close()
-			backend := evaluatorTestBackend{kind: test.kind, base: server.URL}
+			backend := evaluatorTestBackend{base: server.URL}
 			query := HTTPRuleQuery{Backend: backend, Client: server.Client()}
 			rule := &meta.AlertRuleView{
 				ID: 7, Name: "InstanceDown", Signal: test.signal, Expression: "up == 0", Severity: "critical",
@@ -103,6 +95,22 @@ func TestHTTPRuleQueryUsesIsolatedSignalContracts(t *testing.T) {
 			}
 		})
 	}
+	t.Run("empty project slug fails closed", func(t *testing.T) {
+		query := HTTPRuleQuery{Backend: evaluatorTestBackend{base: "http://127.0.0.1:1"}}
+		rule := &meta.AlertRuleView{ID: 7, Name: "EmptyTenant", Signal: "metrics", Expression: "up == 0"}
+		if _, err := query.Evaluate(context.Background(), rule, &meta.ProjectInfo{ID: 42, Slug: ""}, now); !errors.Is(
+			err,
+			storage.ErrInvalidTenant,
+		) {
+			t.Fatalf("err=%v want ErrInvalidTenant", err)
+		}
+		if _, err := query.Evaluate(context.Background(), rule, nil, now); !errors.Is(
+			err,
+			storage.ErrInvalidTenant,
+		) {
+			t.Fatalf("nil project err=%v want ErrInvalidTenant", err)
+		}
+	})
 }
 
 func TestAdvanceRuleStatesMatchesForAndRecoveryFixture(t *testing.T) {
@@ -483,7 +491,7 @@ func TestHTTPRuleQueryProtectsTrustedProjectID(t *testing.T) {
 	}))
 	defer server.Close()
 	query := HTTPRuleQuery{
-		Backend: evaluatorTestBackend{kind: storage.MetricsVM, base: server.URL},
+		Backend: evaluatorTestBackend{base: server.URL},
 		Client:  server.Client(),
 	}
 	rule := &meta.AlertRuleView{
@@ -1378,13 +1386,19 @@ func (q *slowRuleQuery) Evaluate(
 }
 
 type evaluatorTestBackend struct {
-	kind storage.MetricsKind
 	base string
 }
 
-func (b evaluatorTestBackend) MetricsMode() storage.MetricsKind { return b.kind }
-func (b evaluatorTestBackend) MetricsQueryBase() string         { return b.base }
-func (b evaluatorTestBackend) LogsBase() string                 { return b.base }
+func (b evaluatorTestBackend) ApplyMetricsQueryIsolation(values url.Values, projectSlug string) error {
+	if projectSlug == "" {
+		return fmt.Errorf("%w: project slug is empty", storage.ErrInvalidTenant)
+	}
+	storage.StripReservedMetricsParams(values)
+	values.Set("extra_filters[]", fmt.Sprintf(`{project_id=%q}`, projectSlug))
+	return nil
+}
+func (b evaluatorTestBackend) MetricsQueryBase() string { return b.base }
+func (b evaluatorTestBackend) LogsBase() string         { return b.base }
 func (b evaluatorTestBackend) SetTenantHeaders(header http.Header, projectID int) {
 	header.Set("AccountID", "0")
 	header.Set("ProjectID", fmt.Sprint(projectID))

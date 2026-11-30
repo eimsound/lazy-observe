@@ -95,11 +95,10 @@ The example configuration lists canonical path-shaped environment variable names
 | `storage_bin_dir` | empty | Optional development or offline override; empty uses verified embedded Victoria binaries |
 | `meta.db_url` | empty | Empty uses `data_dir/meta/lazy-observe.db`; otherwise `sqlite://...`, `postgres://...`, or `postgresql://...` |
 | `meta.migration_lock_timeout` | `60s` | PostgreSQL migration advisory-lock wait limit |
-| `storage.metrics.kind` | `vm` | `vm` (supported) or `prometheus` (generic Prometheus-compatible API, not officially supported); sets the query isolation strategy |
-| `storage.metrics.cluster` | `false` | Use VictoriaMetrics cluster `vmselect`/`vminsert` paths; requires standalone mode and `kind: vm` |
+| `storage.metrics.cluster` | `false` | Use VictoriaMetrics cluster `vmselect`/`vminsert` paths; requires standalone mode |
 | `storage.metrics.tenant_account_id` | empty | Platform-level unsigned 32-bit VictoriaMetrics account ID; required when cluster mode is enabled |
-| `storage.metrics.query_url` | empty | Required in standalone mode; base URL for Prometheus-compatible queries or `vmselect` root |
-| `storage.metrics.ingest_url` | empty | Optional standalone write base URL or `vminsert` root; `/api/v1/write` uses remote-write 1.0, while OTLP and Web Vitals require VictoriaMetrics endpoints; enables `vmagent` |
+| `storage.metrics.query_url` | empty | Required in standalone mode; VictoriaMetrics query base URL or `vmselect` root |
+| `storage.metrics.ingest_url` | empty | Optional standalone VictoriaMetrics write base URL or `vminsert` root; accepts Prometheus remote-write 1.0 (`/api/v1/write`), OTLP, and Web Vitals; enables `vmagent` |
 | `storage.logs.url` | empty | Required standalone VictoriaLogs base URL unless both split URLs are set |
 | `storage.logs.query_url` | empty | Optional `vlselect` query override; falls back to `storage.logs.url` |
 | `storage.logs.ingest_url` | empty | Optional `vlinsert` ingest override; falls back to `storage.logs.url` |
@@ -303,7 +302,6 @@ Standalone mode still runs the gateway, in-process alert engine, metadata databa
 standalone: true
 storage:
   metrics:
-    kind: vm
     query_url: "http://victoria-metrics:8428"
     ingest_url: "http://victoria-metrics:8428"
   logs:
@@ -312,7 +310,7 @@ storage:
     url: "http://victoria-traces:10428"
 ```
 
-Release archives embed the verified `vmagent-prod` binary, so leave `storage_bin_dir` empty in minimal standalone setups. If you set a development or offline `storage_bin_dir` override, that directory must contain `vmagent-prod` whenever `ingest_url` is set. Without `ingest_url`, metric OTLP ingest and scrape management are disabled. External signal storage must use the Victoria family (VictoriaMetrics, VictoriaLogs, and VictoriaTraces); Loki and Tempo are not supported by design. Setting `kind: prometheus` routes queries to a generic Prometheus-compatible API, but that mode is deprecated and is neither officially supported nor covered by release verification.
+Release archives embed the verified `vmagent-prod` binary, so leave `storage_bin_dir` empty in minimal standalone setups. If you set a development or offline `storage_bin_dir` override, that directory must contain `vmagent-prod` whenever `ingest_url` is set. Without `ingest_url`, metric OTLP ingest and scrape management are disabled. External signal storage must use the Victoria family (VictoriaMetrics, VictoriaLogs, and VictoriaTraces); Loki and Tempo are not supported by design, while protocol-level Prometheus remote-write 1.0 ingest and PromQL/MetricsQL queries remain supported.
 
 The supervisor never starts, signals, or restarts external metrics, logs, or traces services. If lazy-observe starts the optional `vmagent`, the supervisor manages and restarts that child process.
 
@@ -326,12 +324,12 @@ The gateway uses one storage interface in both modes. In standalone mode, it rou
 
 | Setting | Gateway traffic |
 | --- | --- |
-| `storage.metrics.query_url` | Prometheus-compatible query and metadata APIs |
+| `storage.metrics.query_url` | VictoriaMetrics PromQL/MetricsQL query and metadata APIs |
 | `storage.metrics.ingest_url` | OTLP metrics, Prometheus remote-write, Web Vitals import, and optional `vmagent` remote-write |
 | `storage.logs.url` (or split `query_url` / `ingest_url`) | VictoriaLogs OTLP and JSON-line writes and LogsQL reads |
 | `storage.traces.url` (or split `query_url` / `ingest_url`) | VictoriaTraces OTLP writes and Jaeger-compatible reads |
 
-`/api/v1/write` accepts Prometheus remote-write 1.0 (`prometheus.WriteRequest`) and rewrites protobuf labels to enforce the authenticated `project_id`, so it does not rely on the VictoriaMetrics-only `extra_label` query parameter. The configured receiver must expose `/api/v1/write`. `/v1/metrics` requires VictoriaMetrics' `/opentelemetry/v1/metrics` endpoint, and Web Vitals require `/api/v1/import/prometheus`. If `ingest_url` is empty, these write routes return `501` instead of falling back to `query_url`. Health and readiness checks also probe a separate write endpoint.
+`/api/v1/write` accepts Prometheus remote-write 1.0 (`prometheus.WriteRequest`) and rewrites protobuf labels to enforce the authenticated `project_id`, so it does not rely on the VictoriaMetrics-only `extra_label` query parameter. The configured VictoriaMetrics receiver must expose `/api/v1/write`. `/v1/metrics` requires VictoriaMetrics' `/opentelemetry/v1/metrics` endpoint, and Web Vitals require `/api/v1/import/prometheus`. If `ingest_url` is empty, these write routes return `501` instead of falling back to `query_url`. Health and readiness checks also probe a separate write endpoint.
 
 VictoriaLogs and VictoriaTraces traffic uses their documented single-node paths, and the gateway replaces incoming `AccountID` and `ProjectID` headers with the authenticated project tenant on both writes and reads.
 

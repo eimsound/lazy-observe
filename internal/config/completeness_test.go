@@ -27,7 +27,6 @@ func TestConfigReflectionCompleteness(t *testing.T) {
 	// Map YAML path -> CLI flag name (only when flag name intentionally differs
 	// from the dash-joined YAML path; otherwise flag name == strings.ReplaceAll(yamlPath, ".", "-") with "_" -> "-").
 	flagNameOverrides := map[string]string{
-		"storage.metrics.kind":              "metrics-kind",
 		"storage.metrics.cluster":           "metrics-cluster",
 		"storage.metrics.tenant_account_id": "metrics-tenant-account-id",
 		"storage.metrics.query_url":         "metrics-query-url",
@@ -74,7 +73,6 @@ func TestConfigReflectionCompleteness(t *testing.T) {
 		"otlp_grpc.listen":                  {`":14317"`, ":24317", ":34317"},
 		"topology":                          {`"standalone"`, "standalone", "all-in-one"},
 		"standalone":                        {"true", "false", "true"},
-		"storage.metrics.kind":              {`"prometheus"`, "prometheus", "prometheus"},
 		"storage.metrics.cluster":           {"false", "false", "false"},
 		"storage.metrics.tenant_account_id": {`"11"`, "22", "33"},
 		"storage.metrics.query_url": {

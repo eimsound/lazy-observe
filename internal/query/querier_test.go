@@ -37,7 +37,6 @@ func TestStorageQuerierProjectIsolationFailClosedAndLimits(t *testing.T) {
 	defer upstream.Close()
 
 	backend, err := storage.New(
-		storage.MetricsVM,
 		upstream.URL,
 		upstream.URL,
 		upstream.URL,
@@ -50,14 +49,11 @@ func TestStorageQuerierProjectIsolationFailClosedAndLimits(t *testing.T) {
 	q := NewStorageQuerier(StorageQuerierConfig{
 		Backend: backend,
 		Client:  upstream.Client(),
-		IsolateMetrics: func(values url.Values, slug string, defaultMatcher bool) error {
+		IsolateMetrics: func(values url.Values, slug string) error {
 			if slug == "" {
 				return errors.New("empty slug")
 			}
 			values.Set("extra_filters[]", fmt.Sprintf(`{project_id=%q}`, slug))
-			if defaultMatcher {
-				values.Set("match[]", fmt.Sprintf(`{project_id=%q}`, slug))
-			}
 			return nil
 		},
 	})
@@ -123,7 +119,6 @@ func TestStorageQuerierProjectIsolationFailClosedAndLimits(t *testing.T) {
 	}))
 	defer ingestOnly.Close()
 	splitBackend, err := storage.NewWithOptions(storage.BackendOptions{
-		MetricsKind:      storage.MetricsVM,
 		MetricsQueryURL:  upstream.URL,
 		MetricsIngestURL: ingestOnly.URL,
 		Logs:             storage.SignalEndpoint{QueryURL: upstream.URL, IngestURL: ingestOnly.URL},
