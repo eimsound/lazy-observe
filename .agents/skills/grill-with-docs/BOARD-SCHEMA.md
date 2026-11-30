@@ -127,7 +127,9 @@ Used during the grilling loop to present a frontier round of decisions (plus any
 
 ## 2. Screen Kind: `"review"`
 
-Used at the end of a session so the user can review, adjust, and confirm candidate principles for `.agents/docs/DECISION-PRINCIPLES.md` and candidate ADRs for `.agents/docs/adr/`.
+> **Optional / opt-in only**: End-of-session confirmation defaults to a compact, scannable Markdown summary inline in chat (the HTML board is meant for visual Before/After comparison rounds with diagrams and diffs). Use the `"review"` screen only when the user explicitly requests browser-based form editing before disk writes.
+
+Used at the end of a session when browser form editing is explicitly requested, so the user can review, adjust, and confirm candidate principles for `.agents/docs/DECISION-PRINCIPLES.md` and candidate ADRs for `.agents/docs/adr/`.
 
 ```json
 {
