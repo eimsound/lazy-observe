@@ -194,6 +194,18 @@
     },
     {
       "customType": "regex",
+      "description": "deploy/compose/docker-compose.yml: ${LO_*_IMAGE:-name:tag} 的默认镜像（仅跟踪 seaweedfs 与 Victoria 三件套，保留可读 tag 不加 digest；刻意排除 lazy-observe:latest、postgres、valkey）",
+      "managerFilePatterns": [
+        "/^deploy/compose/docker-compose\\.yml$/"
+      ],
+      "matchStrings": [
+        "\\$\\{LO_[A-Z0-9_]+_IMAGE:-(?<depName>chrislusf/seaweedfs|quay\\.io/victoriametrics/victoria-(?:metrics|logs|traces)):(?<currentValue>[A-Za-z0-9._-]+)\\}"
+      ],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker"
+    },
+    {
+      "customType": "regex",
       "description": "workflow 里 setup-buildx-action 的 driver-opts: image=moby/buildkit:tag@digest",
       "managerFilePatterns": [
         "/^\\.github/workflows/[^/]+\\.ya?ml$/"
@@ -214,7 +226,7 @@
       "enabled": false
     },
     {
-      "description": "手工固定点（Victoria、mise 引导、Trivy、e2e/BuildKit 镜像）不设周排期：满 7 天（minimumReleaseAge）就开 PR",
+      "description": "手工固定点（Victoria、mise 引导、Trivy、e2e/compose/BuildKit 镜像）不设周排期：满 7 天（minimumReleaseAge）就开 PR",
       "matchManagers": [
         "custom.regex"
       ],
@@ -543,6 +555,9 @@
         "quay.io/victoriametrics/vmstorage",
         "quay.io/victoriametrics/vminsert",
         "quay.io/victoriametrics/vmselect",
+        "quay.io/victoriametrics/victoria-metrics",
+        "quay.io/victoriametrics/victoria-logs",
+        "quay.io/victoriametrics/victoria-traces",
         "go:golang.org/x/vuln/cmd/govulncheck",
         "gcr.io/distroless/static-debian13"
       ],

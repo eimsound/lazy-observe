@@ -54,7 +54,7 @@ Trivy 的 sha 只在 `release.yml` 的扫描里用，PR CI 其它 job 不会校�
 | github-actions | 5 个 workflow | `helpers:pinGitHubActionDigestsToSemver`：保持 SHA 固定，行尾 `# vX.Y.Z` 注释与 SHA 一起改。`github-runner` depType 关掉（`ubuntu-24.04` 会被提 26.04）。minor/patch/digest 一组、major 单独。 |
 | dockerfile | `Dockerfile` | `FROM` 的 tag 与 digest 原生更新；minor/patch/digest 一组。浮动 tag（`debian:trixie-slim`）会提 digest 更新，走默认 `timestamp-required`（满 7 天才开 PR）；gcr distroless 拿不到时间戳，见下。 |
 | mise | `mise.toml` 的 `[tools]` | 原生识别，minor/patch 一组、major 单独；`go` 工具另有 `mise go` 组（`renovate/mise-go`，只限 minor/patch，排在 `mise tools minor-patch` 之后）：go 升 1.27 出问题时不拖住 air、uv 等同组工具；它只匹配 mise manager，与关掉 gomod `golang` depType（`go` 指令）的规则互不相干；go 后端（`go:…/golines`、`govulncheck`）与 `{ version = "…", lazy = true }` 的内联表写法也识别。工具版本只在 `[tools]` 写一次，没有别的重复固定点，合并 mise tools PR 不用再手工同步，见下节「mise 工具版本的单一来源」。 |
-| custom.regex | mise 引导、Victoria 三件套、Trivy、e2e 镜像、BuildKit | 见上。e2e 镜像用一条正则 + `docker` datasource，原生更新 tag 与 digest；BuildKit 的 `driver-opts: image=moby/buildkit:tag@digest` 同理。手工固定点不设周排期（`schedule: at any time`），满 7 天就开 PR。 |
+| custom.regex | mise 引导、Victoria 三件套、Trivy、e2e 镜像、compose 镜像、BuildKit | 见上。e2e 镜像用一条正则 + `docker` datasource，原生更新 tag 与 digest；`deploy/compose/docker-compose.yml` 用另一条正则仅匹配 `${LO_*_IMAGE:-...}` 里的 `chrislusf/seaweedfs` 与 `quay.io/victoriametrics/victoria-{metrics,logs,traces}`，只更新可读 tag、不追加 `@sha256` digest（刻意排除 `lazy-observe:latest`、`postgres:16-trixie`、`valkey/valkey:8-trixie`）；BuildKit 的 `driver-opts: image=moby/buildkit:tag@digest` 同理。手工固定点不设周排期（`schedule: at any time`），满 7 天就开 PR。 |
 
 ### mise 工具版本的单一来源
 
@@ -91,7 +91,7 @@ Renovate 的 mise manager 只改 `mise.toml`，所以工具版本只在 `mise.to
 - `vulnerabilityAlerts` 开启并显式写 `minimumReleaseAge: "7 days"`（默认 `null`，安全更新不等，会开出 pnpm 装不上的 PR）；`osvVulnerabilityAlerts: false`。
   安全更新「插队」：无视 `prConcurrentLimit` 和 `schedule`。因为 `vulnerabilityAlerts.prCreation` 默认 `immediate`，年龄闸靠 `internalChecksFilter: strict` 在选版本阶段起作用。
 - `scripts/check-github-workflows.sh` 校验 `release-age.env`、`renovate.json`（顶层与 `vulnerabilityAlerts` 两处，且每个 `minimumReleaseAge` 都等于它）、各 pnpm 工程（分钟）、各 `pyproject.toml` 的 `exclude-newer` 一致；另校验 `renovate.json` 里的 `internalChecksFilter` 全是 `strict`（`flexible`/`none` 会在所有新版本都不满 7 天时照样开 PR）。
-- **没有时间戳的依赖**：`timestamp-optional` 豁免名单只保留真正不提供发布时间戳的 5 项——Quay 的 vm*（vmstorage/vminsert/vmselect）、GCR distroless、`govulncheck`（mise 的 go 后端）（GHCR 同样不提供）；它们有新版就自动单独成 PR（`groupName: null`）、不设 `dependencyDashboardApproval`。
+- **没有时间戳的依赖**：`timestamp-optional` 豁免名单只保留真正不提供发布时间戳的 8 项——Quay 的 VictoriaMetrics 系列（vmstorage/vminsert/vmselect 与 compose 参考栈里的 victoria-metrics/victoria-logs/victoria-traces）、GCR distroless、`govulncheck`（mise 的 go 后端）（GHCR 同样不提供）；它们有新版就自动单独成 PR（`groupName: null`）、不设 `dependencyDashboardApproval`。
   **Docker Hub 不放进 `timestamp-optional`（统一走全局默认 `timestamp-required`，fail-closed）**：托管 Renovate 上 seaweedfs、postgres、debian（标签均超过 1000 个）正常情况下能拿到时间戳并等满 7 天。
   早先因本地 `--platform=local` 的 44.253.4 抓 Hub 标签请求 `page_size=1000`、Hub 每页只给 100 条且第 11 页起返回 403 导致整次回退成无时间戳（2026-11-20 的标签数：debian 3090、seaweedfs 4345、postgres 1469、Victoria 集群镜像约 1900），曾把三者留在 `timestamp-optional` 作兜底；
   但 2026-11-21 PR #283（`chrislusf/seaweedfs:4.54` 仅发布 5 天即被提前开 PR）实测表明，托管环境偶发抓不到 Hub 分页时间戳时，`timestamp-optional` 会直接绕过 7 天门禁提前开 PR。
@@ -164,7 +164,7 @@ curl --proto '=https' --tlsv1.2 -fsSL --retry 3 \
 - **首个固定点 PR 人工看 diff**：抽查任一 sha 与上游 release 的 `*_checksums.txt` / `SHASUMS256.txt` 一致；
 - Renovate 不会做 `gh release verify`；Trivy 升级只有 7 天年龄和 sha 校验两道闸；Trivy 的 sha 来自 release 自己的 `*_checksums.txt`，信任模型与过去人工抄清单相同；
 - Victoria PR：`third_party/victoria/SOURCES.txt` 的版本与 LICENSE 链接改成新 tag（`license-check` 用 `scripts/third-party-notices.sh` 校验，不改就红），并对照上游该 tag 的 LICENSE 是否变化；
-- 无时间戳的依赖（Quay 的 vm*、`govulncheck`、distroless）合并前看一眼上游 release 说明（Docker Hub 的 seaweedfs、postgres、debian 走默认 `timestamp-required`，满 7 天才开 PR）。
+- 无时间戳的依赖（Quay 的 vm* 与 victoria-{metrics,logs,traces}、`govulncheck`、distroless）合并前看一眼上游 release 说明（Docker Hub 的 seaweedfs、postgres、debian 走默认 `timestamp-required`，满 7 天才开 PR）。
 
 **Go major PR（fiber v3、embedded-postgres v2 等）**：第一个 Go major PR 上验证 `gomodUpdateImportPaths` 在托管 App 上是否生效：`.go` 文件的 import 路径应随 `go.mod` 的 `/v3`、`/v2` 一起改，`go build ./...` 通过。没生效就由 agent 手工改 import（或在计划里换方案）。
 

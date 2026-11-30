@@ -220,7 +220,7 @@ services:
   # SeaweedFS (Apache-2.0, S3-compatible object storage for replays/sourcemaps/profiles)
   seaweedfs:
     profiles: ["standalone"]
-    image: ${LO_SEAWEEDFS_IMAGE:-chrislusf/seaweedfs:4.53}
+    image: ${LO_SEAWEEDFS_IMAGE:-chrislusf/seaweedfs:4.55}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -249,7 +249,7 @@ services:
 
   victoria-metrics:
     profiles: ["standalone"]
-    image: ${LO_VICTORIA_METRICS_IMAGE:-quay.io/victoriametrics/victoria-metrics:v1.156.0-scratch}
+    image: ${LO_VICTORIA_METRICS_IMAGE:-quay.io/victoriametrics/victoria-metrics:v1.157.0-scratch}
     restart: unless-stopped
     read_only: true
     security_opt:
