@@ -723,6 +723,11 @@ func configFlag(args []string) (string, error) {
 }
 
 func applyEnv(c *Config, lookup func(string) (string, bool)) error {
+	if v, ok := lookup("LO_STORAGE_METRICS_KIND"); ok && strings.TrimSpace(v) != "" {
+		return errors.New(
+			"LO_STORAGE_METRICS_KIND is no longer supported; metrics storage is fixed to VictoriaMetrics",
+		)
+	}
 	stringsMap := map[string]*string{
 		"LO_LISTEN":                        &c.Listen,
 		"LO_EXTERNAL_URL":                  &c.ExternalURL,

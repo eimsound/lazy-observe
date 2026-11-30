@@ -1367,18 +1367,55 @@ func TestRemovedStorageMetricsKindRejected(t *testing.T) {
 				t.Fatalf("expected unknown flag error for --metrics-kind=%q, got %v", kind, err)
 			}
 		})
+		t.Run("env/"+kind, func(t *testing.T) {
+			_, _, err := Load(nil, func(key string) (string, bool) {
+				if key == "LO_STORAGE_METRICS_KIND" {
+					return kind, true
+				}
+				return "", false
+			})
+			if err == nil || !strings.Contains(err.Error(), "LO_STORAGE_METRICS_KIND") ||
+				!strings.Contains(err.Error(), "no longer supported") {
+				t.Fatalf("expected error for LO_STORAGE_METRICS_KIND=%q, got %v", kind, err)
+			}
+		})
 	}
 
-	cfg, _, err := Load(nil, func(key string) (string, bool) {
-		if key == "LO_STORAGE_METRICS_KIND" {
-			return "prometheus", true
+	t.Run("env/other", func(t *testing.T) {
+		_, _, err := Load(nil, func(key string) (string, bool) {
+			if key == "LO_STORAGE_METRICS_KIND" {
+				return "custom", true
+			}
+			return "", false
+		})
+		if err == nil || !strings.Contains(err.Error(), "LO_STORAGE_METRICS_KIND") ||
+			!strings.Contains(err.Error(), "no longer supported") {
+			t.Fatalf("expected error for non-empty LO_STORAGE_METRICS_KIND, got %v", err)
 		}
-		return "", false
 	})
-	if err != nil {
-		t.Fatalf("unexpected error when LO_STORAGE_METRICS_KIND is set: %v", err)
-	}
-	if cfg.IsStandalone() || cfg.Storage.Metrics.Cluster {
-		t.Fatalf("unmatched env var mutated config: %#v", cfg)
-	}
+
+	t.Run("env/empty", func(t *testing.T) {
+		cfg, _, err := Load(nil, func(key string) (string, bool) {
+			if key == "LO_STORAGE_METRICS_KIND" {
+				return "", true
+			}
+			return "", false
+		})
+		if err != nil {
+			t.Fatalf("unexpected error when LO_STORAGE_METRICS_KIND is empty: %v", err)
+		}
+		if cfg.IsStandalone() || cfg.Storage.Metrics.Cluster {
+			t.Fatalf("empty env var mutated config: %#v", cfg)
+		}
+	})
+
+	t.Run("env/unset", func(t *testing.T) {
+		cfg, _, err := Load(nil, func(string) (string, bool) { return "", false })
+		if err != nil {
+			t.Fatalf("unexpected error when LO_STORAGE_METRICS_KIND is unset: %v", err)
+		}
+		if cfg.IsStandalone() || cfg.Storage.Metrics.Cluster {
+			t.Fatalf("unset env var mutated config: %#v", cfg)
+		}
+	})
 }
