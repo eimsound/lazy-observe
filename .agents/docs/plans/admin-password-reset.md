@@ -37,7 +37,7 @@
 - `internal/meta/bootstrap_admin_test.go` 已用 `newRecordingLogger` 断言日志不含明文；
   `internal/gateway/account_api_test.go:44` `TestChangePasswordEndpoint` 是改密 HTTP 接缝，
   `internal/account/session_test.go` 用真实 SQLite 元数据库 + miniredis 覆盖两个会话适配器。
-- ADR 0006：`must_change_password` 每次请求从元数据读取，改密立即对所有副本生效。
+- ADR 0005：`must_change_password` 每次请求从元数据读取，改密立即对所有副本生效。
 
 ## 实施策略
 

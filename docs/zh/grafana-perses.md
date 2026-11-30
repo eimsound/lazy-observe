@@ -2,13 +2,13 @@
 
 本文介绍如何将 lazy-observe 作为 Grafana 或 Perses 的项目隔离数据源，覆盖指标（PromQL / MetricsQL）、日志（VictoriaLogs / LogsQL）与链路（Jaeger 兼容查询）三类信号。
 
-> **架构定位说明（[ADR 0017](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0017-no-built-in-dashboards.md)）**
+> **架构定位说明**
 >
-> 按 ADR 0017，lazy-observe 不自建可编辑 Dashboard 系统，也不内置框架、主机或中间件（如 `node_exporter`、PostgreSQL、Redis 等）的 Dashboard 模板与视图。产品内固定诊断页面（Overview、Application Performance、主机列表与详情、LLM 用量与成本、Metrics/Logs/Traces 查询工作区、Continuous Profiling）保持内置；需要自定义监控大盘、复用社区或存量看板时，推荐通过 Grafana 或 Perses 接入。
+> lazy-observe 不自建可编辑 Dashboard 系统，也不内置框架、主机或中间件（如 `node_exporter`、PostgreSQL、Redis 等）的 Dashboard 模板与视图。产品内固定诊断页面（Overview、Application Performance、主机列表与详情、LLM 用量与成本、Metrics/Logs/Traces 查询工作区、Continuous Profiling）保持内置；需要自定义监控大盘、复用社区或存量看板时，推荐通过 Grafana 或 Perses 接入。
 
 ## 1. 鉴权契约与项目隔离
 
-参见 [ADR 0010](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0010-project-api-tokens-are-ingest-only.md)。lazy-observe 对所有读接口强制执行用户鉴权与项目隔离：
+完整凭据与令牌隔离契约参见[版本兼容矩阵](version-matrix.md)。lazy-observe 对所有读接口强制执行用户鉴权与项目隔离：
 
 - 必须使用用户 API Token（前缀 `lou_`），通过 `Authorization: Bearer lou_...` 发送；
 - 必须通过 `X-LO-Project: <project-slug>` 请求头指定项目（未传时默认查询 `default` 项目）；
@@ -184,7 +184,7 @@ export LAZY_OBSERVE_USER_TOKEN="lou_<replace-with-viewer-token>"
 
 - **指标（`PrometheusDatasource`）**：通过 `HTTPProxy` 直连 `http://lazy-observe:3100`，`allowedEndpoints` 收敛至网关已注册的 5 个 `/api/v1/*` 路由，开箱即用。
 - **日志（`VictoriaLogsDatasource`）**：需在 Perses 侧启用官方 VictoriaLogs 插件，并将 `HTTPProxy.spec.url` 指向第 3 节的路径重写代理，复用同一个 `Secret` 与 `X-LO-Project` 头。
-- **链路（Traces）**：Perses 内置追踪插件面向 Grafana Tempo 的 TraceQL（`TempoDatasource`），而 lazy-observe 按 [ADR 0013](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0013-signal-storage-is-victoria-only.md) 仅使用 VictoriaTraces 并暴露 Jaeger 兼容查询接口，不提供 Tempo TraceQL 协议。在 Perses 看板中可通过面板链接（Links）直接跳转至 lazy-observe Web UI 的链路详情页，或使用 Grafana `jaeger` 数据源做链路检索。
+- **链路（Traces）**：Perses 内置追踪插件面向 Grafana Tempo 的 TraceQL（`TempoDatasource`），而 lazy-observe 仅使用 VictoriaTraces 并暴露 Jaeger 兼容查询接口，不提供 Tempo TraceQL 协议。在 Perses 看板中可通过面板链接（Links）直接跳转至 lazy-observe Web UI 的链路详情页，或使用 Grafana `jaeger` 数据源做链路检索。
 
 ## 6. 连通性验证与常见故障排查
 

@@ -32,8 +32,8 @@
   是单行表惯例；`internal/meta/migrations/001_baseline.sql:407` 是文件末尾，新表追加在其后。
 - `rg 'key_value|setting' internal/db/schema`：只有 `ai_settings`（强类型单行配置）与
   `profile_metas`（pprof 索引），**没有**通用键值/设置表可复用。
-- ADR 0003：schema 变更直接改配对的 `001_baseline.sql`，开发库需要重建。
-- ADR 0004：Ent 留在元数据持久化接缝之后；调用方只用 `meta.Store` 的行为方法，不碰生成的客户端。
+- ADR 0002：schema 变更直接改配对的 `001_baseline.sql`，开发库需要重建。
+- ADR 0003：Ent 留在元数据持久化接缝之后；调用方只用 `meta.Store` 的行为方法，不碰生成的客户端。
 - `cmd/lazy-observe/admin.go:31` `newAdminResetPasswordCommand` 是 CLI 子命令样板；
   `:222` `recordResetAudit` 用 `ActorUsername = "cli"` 写审计。
 - `internal/meta/dialects_test.go:67` `forEachDialect` 提供 SQLite/PG 双方言测试；`:154`
@@ -56,7 +56,7 @@
 - 备选路线（否决）：
   - **通用键值表 `platform_settings(key, value, updated_at)`**：一张表容纳未来所有「启动期必须一致」
     的东西。否决理由：当前只有一个消费者，通用键值表会把类型、并发语义和校验都推给调用方，等于引入
-    一个只有一个生产适配器的假接缝（ADR 0004 的同一个理由），且无法用 `CHECK (id = 1)` 在 schema 层
+    一个只有一个生产适配器的假接缝（ADR 0003 的同一个理由），且无法用 `CHECK (id = 1)` 在 schema 层
     钉住单行不变量。留到真有第二、第三个启动期不变量时再抽。
   - **不落库，启动时把密钥指纹写进日志/file marker（`<data_dir>/secret-key-fingerprint`）**：
     否决理由：多副本不共享 `data_dir`，HA 与 GitOps 场景恰好不共享文件系统，这个 file marker 在最需要
@@ -189,7 +189,7 @@
 - `lazy-observe doctor` 是否也报告指纹状态：本切片不做（doctor 目前只查外部状态与 HA 配置），
   留给后续切片决定，避免把「启动门禁」和「诊断输出」混在同一个 commit。
 - 指纹算法版本化（例如将来换 KDF）：表里只有一个 `fingerprint` 列，换算法会让所有老库变成「不一致」。
-  预发布阶段接受这一点（ADR 0003：老库可重建）；正式发布前若要换算法，需要在那时给列加版本前缀。
+  预发布阶段接受这一点（ADR 0002：老库可重建）；正式发布前若要换算法，需要在那时给列加版本前缀。
 
 ## K1 审查修正（同一 commit）
 

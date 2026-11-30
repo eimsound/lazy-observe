@@ -10,7 +10,7 @@
 
 - 统一协议版本号：见“协议锚点”，由矩阵文档承载；
 - 声明式矩阵文档：即本文件，服务端协议版本为锚点，`sdk/` 下各语言 README 引用本文件；
-- 单仓强制：服务端与四个 SDK 位于同一仓库（`sdk/{go,node,browser,python}`，见 [ADR 0012](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0012-monorepo-sdks-and-github-hosting.md)），协议改动与本矩阵在同一个 PR 里修改，同一次 CI 同时覆盖两端（见第 4 节“维护规则”）；
+- 单仓强制：服务端与四个 SDK 位于同一仓库（`sdk/{go,node,browser,python}`），协议改动与本矩阵在同一个 PR 里修改，同一次 CI 同时覆盖两端（见第 4 节“维护规则”）；
 - SDK 降级守则：私有 ingest 端点返回 404/4xx 时静默降级并上报 diagnostics，绝不对应用抛错。
 
 进入正式可用（GA）后，矩阵将升级为强校验：服务端与 SDK 上线 `X-LO-Protocol-Version` 请求头与 SDK diagnostics 版本上报，CI 把“矩阵一致性”从人工维护的文档约定提升为自动化检查。第 6 节给出了完整迁移路径。
@@ -97,9 +97,9 @@ http(s)://<host>/p/<project-slug>@<token>
 
 其中 `<token>` 是 `lo_...` 前缀的项目 API Token，SDK 将其解析为项目标识与鉴权凭据，但只通过 `Authorization: Bearer <token>` 请求头发送，不得把完整 DSN 作为请求明文。使用原生 OTLP/gRPC（默认 `:4317`）时，同样通过 gRPC incoming metadata `authorization: Bearer <token>`（scheme 大小写无关）携带项目 API Token：缺失、格式错误或无效/已吊销 Token 返回 `Unauthenticated`；用户 API Token（`lou_...`）与 Source Map 上传 Token（`los_...`）返回 `PermissionDenied`；认证存储或上游存储故障返回 `Unavailable`（错误信息脱敏）。
 
-项目 API Token 只能摄取（[ADR 0010](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0010-project-api-tokens-are-ingest-only.md)）：SDK DSN 里的 Token 只用于 §2.1 列出的摄取端点。所有读路由（含 `/mcp`、`/api/system/info`）收到项目 Token 时返回 `403`，响应体 `code` 为 `ingest_only_token`；读操作只接受会话 Cookie（新签发会话令牌使用 `lss_...` 前缀，与 `los_...` 上传令牌隔离，存量会话按摘要平滑兼容），或用户 API Token（`lou_...`）加 `X-LO-Project` 请求头选择项目。
+项目 API Token 只能摄取：SDK DSN 里的 Token 只用于 §2.1 列出的摄取端点。所有读路由（含 `/mcp`、`/api/system/info`）收到项目 Token 时返回 `403`，响应体 `code` 为 `ingest_only_token`；读操作只接受会话 Cookie（新签发会话令牌使用 `lss_...` 前缀，与 `los_...` 上传令牌隔离，存量会话按摘要平滑兼容），或用户 API Token（`lou_...`）加 `X-LO-Project` 请求头选择项目。
 
-Source Map 上传（[ADR 0018](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0018-source-map-upload-token.md)）使用独立的项目级保密凭据 Source Map 上传 Token（`los_...`）。DSN 形状不变（`http(s)://<host>/p/<project-slug>@<los_...>`），bundler-plugin 与 `lazy-observe-sourcemaps` CLI 照常解析 DSN，只是其中放的是上传 Token；它只放进 CI secret，不下发给浏览器。admin（全局角色，与项目 API Token 的管理权限相同）在 Web UI“设置 → 项目 → 管理令牌”创建与吊销（`GET|POST /api/projects/:id/source-map-upload-tokens`、`DELETE /api/projects/:id/source-map-upload-tokens/:tokenID`，均需 admin；值只在创建响应里返回一次，创建与吊销写审计 `source_map_upload_token.create` / `source_map_upload_token.revoke`）。鉴权规则如下：
+Source Map 上传使用独立的项目级保密凭据 Source Map 上传 Token（`los_...`）。DSN 形状不变（`http(s)://<host>/p/<project-slug>@<los_...>`），bundler-plugin 与 `lazy-observe-sourcemaps` CLI 照常解析 DSN，只是其中放的是上传 Token；它只放进 CI secret，不下发给浏览器。admin（全局角色，与项目 API Token 的管理权限相同）在 Web UI“设置 → 项目 → 管理令牌”创建与吊销（`GET|POST /api/projects/:id/source-map-upload-tokens`、`DELETE /api/projects/:id/source-map-upload-tokens/:tokenID`，均需 admin；值只在创建响应里返回一次，创建与吊销写审计 `source_map_upload_token.create` / `source_map_upload_token.revoke`）。鉴权规则如下：
 
 - `POST /api/releases/:release/sourcemaps` 只接受 `los_` Token，且只能写入它所属的项目。项目 API Token（`lo_`）与用户 API Token（`lou_`）返回 `403`，`code` 为 `source_map_upload_token_required`；缺失、未知或已吊销的 Token 返回 `401`。
 - `los_` Token 用于其他任何路由（摄取、查询、`/mcp`、管理 API）一律返回 `403`，`code` 为 `upload_only_token`。

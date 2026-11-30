@@ -19,7 +19,7 @@ SDK 面向 lazy-observe 服务端上报遥测时必须遵守以下守则（与 `
    构建期工具（`@lazy-observe/bundler-plugin` 的 Vite 插件与 `lazy-observe-sourcemaps`
    CLI），不在应用运行时里。配置了 DSN 而上传失败（含 4xx，例如项目 API Token 被拒的
    `403 source_map_upload_token_required`）时必须让失败可见：Vite 构建失败、CLI 非零退出；
-   只有未配置 DSN 时才警告并跳过（ADR 0018）。
+   只有未配置 DSN 时才警告并跳过（ADR 0009）。
    服务端一侧的现状见 `docs/version-matrix.md` §5：`/api/events/vitals` 的指标名与
    `/api/events/diagnostics` 的 `signal` / `reason` 都已实现跳过未知值并在响应的
    `rejected` 里计数（同批的已知值照常写入，所以那里的 `rejected > 0` 不是降级原因）；

@@ -4,52 +4,41 @@ This document describes the current main branch after the M1–M5 implementation
 
 ## Accepted architecture transitions
 
-Accepted decisions deliberately change implementation choices in the
-v1.0 requirements baseline; [requirements.md](requirements.md) v1.1 writes
-them back and lists them in its revision log:
+All architecture decisions (0001–0018) are indexed below, aligned with the cross-cutting heuristics in [DECISION-PRINCIPLES.md](DECISION-PRINCIPLES.md). Accepted decisions deliberately change or constrain choices relative to earlier [requirements.md](requirements.md) v1.1 baselines:
 
-- [ADR 0001](adr/0001-nightingale-style-alert-engine.md) replaces duplicate
-  evaluation with a lazy-observe-owned, Nightingale-style single-owner
-  alert engine, fenced PostgreSQL leases, durable alert state, and a
-  transactional notification outbox. The production path does not require
-  `vmalert` or Alertmanager.
-- [ADR 0003](adr/0003-pre-release-single-database-baseline.md) supersedes the
-  earlier migration lifecycle before the first supported release. SQLite and
-  PostgreSQL each use one mutable baseline; development databases are recreated
-  after schema changes. Atlas is not part of the production database path.
-- [ADR 0004](adr/0004-keep-ent-behind-metadata-persistence-seam.md) defines the
-  implemented metadata seam that keeps Ent, project predicates, edge loading,
-  dialect details, and persistence ordering out of the Alert engine, scrape
-  targets, and startup wiring. Unrelated metadata behavior is unchanged.
-- [ADR 0005](adr/0005-metrics-backed-application-performance.md) keeps endpoint
-  latency, throughput, and error-rate aggregates on OpenTelemetry HTTP metrics
-  while using traces as drill-down evidence for specific requests.
-- [ADR 0006](adr/0006-centralize-current-user-access-behavior.md) places login,
-  current-user profile/password/token behavior, and session lifecycle behind an
-  account seam with explicit metadata and Redis session adapters.
-- [ADR 0007](adr/0007-bound-accepted-asynchronous-telemetry-work.md) is implemented
-  for error events through a bounded, metadata-backed Inbox. The Gateway durably
-  accepts each event before returning success; workers resume across restarts,
-  derive VictoriaLogs and Issue state idempotently, and expose backlog, retry,
-  rejection, and terminal-failure diagnostics.
-- [ADR 0013](adr/0013-signal-storage-is-victoria-only.md) fixes metrics, logs,
-  and traces storage to the Victoria family. Standalone means external Victoria
-  storage; the requirements' Grafana-family compatibility (Loki/LogQL,
-  Tempo/TraceQL adapters) is out of scope, and generic Prometheus-compatible
-  query endpoints are no longer officially supported.
-- [ADR 0017](adr/0017-no-built-in-dashboards.md) removes the built-in
-  dashboards and host middleware views and does not ship dashboard templates.
-  Users build dashboards in Grafana or Perses against the Prometheus-compatible
-  query API; fixed product pages (overview, performance, hosts, LLM, profiling)
-  are not dashboards and stay.
+- [ADR 0001](adr/0001-nightingale-style-alert-engine.md): Lazy-observe owns a single-owner alert engine inside the gateway (rendezvous hashing + fenced PostgreSQL rule leases + `platform_alert_transitions` claim log + causal FIFO `notification_outbox`), replacing `vmalert`, Alertmanager, and the legacy in-memory `alert.Engine`.
+- [ADR 0002](adr/0002-pre-release-single-database-baseline.md): Merges the pre-freeze and post-freeze migration boundaries. Before the first supported release, SQLite and PostgreSQL each maintain one mutable `001_baseline.sql` with bounded PostgreSQL advisory locks (no Ent auto-migrate, no Atlas, no AGPL code); freeze introduces append-only forward SQL migrations without down-migrations.
+- [ADR 0003](adr/0003-keep-ent-behind-metadata-persistence-seam.md): Isolates generated Ent types behind behavioral `internal/meta` seams returning value DTOs, enforced by `internal/meta/adr0004_boundary_test.go`.
+- [ADR 0004](adr/0004-metrics-backed-application-performance.md): Aggregates endpoint latency, throughput, and error rate from OpenTelemetry HTTP metric histograms, reserving sampled traces for drill-down investigation.
+- [ADR 0005](adr/0005-centralize-current-user-access-behavior.md): Places login hardening, current-user profile/password/token lifecycle, and explicit metadata vs. Redis session adapters behind `internal/account` (extended by [ADR 0018](adr/0018-project-scoped-access-control.md) for project membership).
+- [ADR 0006](adr/0006-bound-accepted-asynchronous-telemetry-work.md): Uses a bounded, metadata-backed Error Inbox before returning `2xx`, pins immutable Source Map snapshots, batches inbox error-rate accounting, and retains completed dedup receipts per `error_inbox.receipt_retention` (inheriting `retention.logs` when `0`).
+- [ADR 0007](adr/0007-headless-logs-exploration-workspace.md): Keeps the Logs exploration workspace as a framework-free state machine verified directly by Vitest async timing tests.
+- [ADR 0009](adr/0009-three-token-capability-separation.md): Merges project API token (`lo_`, ingest-only) and source map upload token (`los_`, CI upload-only) policies alongside `lou_` (user read/MCP) and `lss_` (session) credentials in physically separate tables with explicit `403` codes.
+- [ADR 0010](adr/0010-sqlite-alert-lease-millisecond-clock.md): Requires `alert_engine_members`, `alert_rule_leases`, `source_map_upload_pins`, and `platform_alert_transitions` to read database time exclusively via `alertClockSQL` / `alertLeaseExpiry`.
+- [ADR 0011](adr/0011-monorepo-sdks-and-github-hosting.md): Hosts the server and all four SDKs (`sdk/{go,node,browser,python}`) in one GitHub repository under MIT, using change-scoped GitHub-hosted CI and automated release notes (no `CHANGELOG.md`; `bench.yml` runs on a weekly cron schedule plus manual/release dispatch).
+- [ADR 0012](adr/0012-signal-storage-is-victoria-only.md): Fixes signal storage to VictoriaMetrics, VictoriaLogs, and VictoriaTraces; rejects Loki/Tempo adapters; and decides to remove the unofficial `storage.metrics.kind: prometheus` AST-injection path during pre-release preview while preserving PromQL/MetricsQL and remote-write 1.0 protocol compatibility.
+- [ADR 0013](adr/0013-python-profiling-on-cpython-315-sampling.md): Limits experimental Python in-process CPU profiling to Linux free-threaded CPython 3.15t+ with runtime GIL disabled, failing safe via feature probing.
+- [ADR 0014](adr/0014-renovate-and-embedded-victoria-cve-policy.md): Unifies dependency updates under hosted Renovate (`7 days` release age, fail-closed `timestamp-required` for Docker Hub, Dependency Dashboard disabled in favor of Mend Web Portal) and embeds unmodified official Victoria binaries whose Trivy CVE hits only warn (`storage-bin-scan` fails only on execution errors).
+- [ADR 0015](adr/0015-no-built-in-dashboards.md): Ships fixed diagnostic views only and delegates custom dashboards to Grafana or Perses (`docs/grafana-perses.md` and `deploy/integrations/` cover metrics, LogsQL logs, and Jaeger-compatible traces).
+- [ADR 0016](adr/0016-web-self-monitoring.md): Activates web console self-monitoring (`@lazy-observe/browser` / `@lazy-observe/react`) only after session sign-in via `GET /api/system/self-monitoring`, keeping `web_replay` opt-in (`false`) and retaining `data-lo-block` on non-`viewer` admin routes and sensitive cards.
+- [ADR 0017](adr/0017-per-replica-local-ingest-rate-limiting.md): Executes all telemetry ingest rate limiting per replica locally in memory (zero Redis in ingest hot paths), with fine-to-coarse admission (`body size -> IP -> session [Replay] -> project`) on public ingest endpoints.
 
-## Accepted but not implemented
+## Accepted, deferred, or pending implementation
 
-- [ADR 0009](adr/0009-run-issue-ai-as-durable-jobs.md) defines durable Issue AI
-  analysis as an independent follow-up capability. It is specified and planned
-  separately from Core observability pre-production quality; the current
-  in-memory automatic queue and synchronous manual request behavior remain in
-  effect until the [Issue AI plan](plans/issue-ai-analysis.md) lands.
+- [ADR 0008](adr/0008-run-issue-ai-as-durable-jobs.md) (`accepted`, **deferred before public release**): Pre-release preparation strips the current Issue AI analysis flow out of `main` to `archive/issue-ai-analysis` (keeping general AI settings, natural-language assistant, and GenAI telemetry). Core boundaries (durable jobs, `claim_epoch` fencing, isolation from Error Inbox) stay accepted; when resumed, deployment topology will be re-evaluated for Standalone self-contained or HA external registered Agent processes.
+- [ADR 0018](adr/0018-project-scoped-access-control.md) (`accepted`, **pending implementation** for `#364`): Simplifies global roles to `admin` and `user`, eliminates `all_users` visibility in favor of mandatory `project_members(project_id, user_id, role)` (`member` / `viewer`), adds fail-closed `lou_` `project_scope` (`all_accessible` / `selected_projects`), keeps `data-lo-block` continuity, and moves notification channels to project scope (staying in Alerting nav, overriding `#370` Q3; allowing project `member` writes/tests in a dedicated companion Issue).
+
+## Settled boundaries without standalone ADRs
+
+- **Generated Ent tracked in git**: `internal/db/ent` stays committed (`mise run ent-generate` refreshes it; validated by `ent-generate-check`).
+- **Release scope**: `v0.x` builds are public previews ("published" != "supported"); first public release stays paused until owner approval; artifacts target Linux `amd64`/`arm64` only (no Darwin binaries or Homebrew tap) with release notes generated from `git log` via `.goreleaser.yaml` (no `CHANGELOG.md`).
+- **Notification & SDK payload restraint**: IM alerts stay streamlined at source without adding a separate byte-budget truncator; `@lazy-observe/browser` keeps standard JSON (+gzip for Replay) rather than switching to Protobuf; metadata remains a single SQLite file without multi-database sharding.
+
+## Pending evaluation queue
+
+- Remove legacy `storage.metrics.kind: prometheus` (PromQL AST injection) in a dedicated pre-release cleanup PR per [ADR 0012](adr/0012-signal-storage-is-victoria-only.md).
+- Fold error-rate bucket accounting into the Issue projection transaction with periodic flushing (architecture proposal, awaiting design sign-off).
+- Unify lease/claim primitives across domains prior to freezing `001_baseline.sql` (architecture proposal, awaiting design sign-off).
 
 The sections below are the source of truth for current runtime behavior.
 
@@ -124,7 +113,7 @@ API.
 
 ### Query
 
-UI sessions use an HTTP-only session cookie. MCP clients, scripts, and CLIs use a user API token plus `X-LO-Project`. Project API tokens are ingest-only and every query route rejects them with `403 ingest_only_token` (ADR 0010); user tokens cannot ingest telemetry. Before a query reaches storage, the gateway resolves its project and applies the same isolation boundary as ingest:
+UI sessions use an HTTP-only session cookie. MCP clients, scripts, and CLIs use a user API token plus `X-LO-Project`. Project API tokens are ingest-only and every query route rejects them with `403 ingest_only_token` (ADR 0009); user tokens cannot ingest telemetry. Before a query reaches storage, the gateway resolves its project and applies the same isolation boundary as ingest:
 
 - Metrics queries use VictoriaMetrics `extra_filters` in VM mode or server-side PromQL AST matcher injection in `prometheus` mode.
 - Metrics autocomplete uses the same isolated label-name and label-value APIs,
@@ -165,7 +154,7 @@ Local blob keys are rooted under the configured data directory and partitioned b
   replaced at the first sign-in (`must_change_password`), a deployer-provided one
   is kept as given.
 - The first boot also creates the `default` project and a random `lo_...` project API token, logged once.
-- Project API tokens authenticate telemetry ingest only; they are embedded in browser pages and SDK configuration and never authorize reads (ADR 0010). Admins create, list, and revoke them through `/api/projects/:id/tokens`. SDKs encode the project and token in a DSN for configuration, but send the token only through `Authorization: Bearer <token>`.
+- Project API tokens authenticate telemetry ingest only; they are embedded in browser pages and SDK configuration and never authorize reads (ADR 0009). Admins create, list, and revoke them through `/api/projects/:id/tokens`. SDKs encode the project and token in a DSN for configuration, but send the token only through `Authorization: Bearer <token>`.
 - User API tokens use the `lou_...` prefix and authenticate API calls through `Authorization: Bearer <token>` with the issuing user's current RBAC role. They can select a query project with `X-LO-Project`, but cannot ingest telemetry. Users create, list, and revoke their own tokens through `/api/auth/tokens` or Settings; the secret is returned only on creation.
 - Login creates an opaque server-side session and returns its token in an HTTP-only,
   `SameSite=Lax` cookie with a seven-day expiry. Production wiring explicitly chooses
@@ -217,7 +206,7 @@ cross-store compensation. No decision about these deferred controls is implied h
 
 ### RBAC
 
-The implemented roles are `admin`, `member`, and `viewer`. Administrative project, project-token, user, and channel changes require admin. Alert and scrape configuration changes require member or admin. User API tokens retain the issuing user's current role; project API tokens are ingest-only ([ADR 0010](adr/0010-project-api-tokens-are-ingest-only.md)), so every read route, including `/mcp` and `/api/system/info`, answers them with `403` and `code: ingest_only_token`. Reads use a session cookie or a user API token plus the `X-LO-Project` header.
+The implemented roles are `admin`, `member`, and `viewer`. Administrative project, project-token, user, and channel changes require admin. Alert and scrape configuration changes require member or admin. User API tokens retain the issuing user's current role; project API tokens are ingest-only ([ADR 0009](adr/0009-three-token-capability-separation.md)), so every read route, including `/mcp` and `/api/system/info`, answers them with `403` and `code: ingest_only_token`. Reads use a session cookie or a user API token plus the `X-LO-Project` header. (Target model for `#364` in [ADR 0018](adr/0018-project-scoped-access-control.md) narrows global roles to `admin` / `user` with per-project membership.)
 
 This is a single-team system with projects as data partitions, not an application-level multi-tenant control plane. Strong tenant separation between unrelated organizations should use separate instances.
 
@@ -229,13 +218,13 @@ Setting both `security.tls_cert` and `security.tls_key` enables native gateway T
 
 ## Web exploration modules
 
-The [Logs exploration workspace](adr/0008-headless-logs-exploration-workspace.md) is a headless TypeScript module behind one state-machine interface: callers can read a snapshot, subscribe, send typed events, and dispose it. It owns Project-scoped draft and executed LogsQL intent, URL normalization, Historical execution identities and independent result slots, refresh/cancel rules, and the Live connection/retry/deduplication/bounded-row lifecycle. It has no React, React Query, Router, or browser-global dependency.
+The [Logs exploration workspace](adr/0007-headless-logs-exploration-workspace.md) is a headless TypeScript module behind one state-machine interface: callers can read a snapshot, subscribe, send typed events, and dispose it. It owns Project-scoped draft and executed LogsQL intent, URL normalization, Historical execution identities and independent result slots, refresh/cancel rules, and the Live connection/retry/deduplication/bounded-row lifecycle. It has no React, React Query, Router, or browser-global dependency.
 
 The Logs React adapter executes finite query plans through React Query, connects Router location replacement and VictoriaLogs tail streams, and returns every asynchronous result with its workspace identity. `LogsPage` owns rendering, pure visual preferences, metadata autocomplete, drawers, and file saving; scrolling away from the Live viewport changes only visual following and never pauses the network stream.
 
 ## Extension points and current limits
 
-- **Standalone:** implemented through `storage.SignalBackend` for external VictoriaMetrics queries and optional writes, VictoriaLogs, and VictoriaTraces. Signal storage is fixed to the Victoria family ([ADR 0013](adr/0013-signal-storage-is-victoria-only.md)): Loki/LogQL and Tempo/TraceQL adapters are out of scope, and the generic Prometheus-compatible query mode (`kind: prometheus`) remains in code but is not officially supported.
+- **Standalone:** implemented through `storage.SignalBackend` for external VictoriaMetrics queries and optional writes, VictoriaLogs, and VictoriaTraces. Signal storage is fixed to the Victoria family ([ADR 0012](adr/0012-signal-storage-is-victoria-only.md)): Loki/LogQL and Tempo/TraceQL adapters are out of scope, and the legacy `kind: prometheus` PromQL AST path still in code is approved for pre-release removal.
 - **PostgreSQL:** implemented as an optional metadata backend and required for multi-replica metadata and alert-engine coordination. Durable error Inbox claims, rule membership, leases, fencing, state, and notification Outbox correctness live in PostgreSQL. Redis supplies shared sessions and rate limits.
 - **S3:** implemented for replay, source-map, and profile blobs. Metadata remains SQLite or PostgreSQL.
 - **MCP:** `/mcp` exposes project-scoped read-only observability tools over HTTP, including bounded Replay metadata; `lazy-observe mcp --dsn ...` provides a stdio proxy for MCP clients. Raw Replay events and URL queries are not exposed.

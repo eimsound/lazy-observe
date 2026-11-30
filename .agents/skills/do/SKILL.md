@@ -70,8 +70,8 @@ description: lazy-observe 的单一工作入口。改代码、改配置、发版
 
 ### release
 
-1. 打 tag 前，在 Renovate Dependency Dashboard 勾选重跑，确认 Victoria、Trivy 等手工固定点没有待合并的升级；有就先合并或明确放过。
-   版本是否落后只看这一步，`storage-bin-scan` 不查（ADR 0016）。依赖升级统一由 Renovate 提 PR（ADR 0015、`.agents/docs/plans/renovate.md`）；人工改 pin 时版本、sha 与 sha 行尾的 `# <tag>` 一起改（Trivy 没有行尾 `# <tag>`，Renovate 只改 `trivy_version`，两个 sha 由 agent 按 `.agents/docs/plans/renovate.md` 审查清单补）。
+1. 打 tag 前，在 Mend Web Portal 查看待合并队列，确认 Victoria、Trivy 等手工固定点没有待合并的升级；有就先合并或明确放过。
+   版本是否落后只看这一步，`storage-bin-scan` 不查（ADR 0014）。依赖升级统一由 Renovate 提 PR（ADR 0014、`.agents/docs/plans/renovate.md`）；人工改 pin 时版本、sha 与 sha 行尾的 `# <tag>` 一起改（Trivy 没有行尾 `# <tag>`，Renovate 只改 `trivy_version`，两个 sha 由 agent 按 `.agents/docs/plans/renovate.md` 审查清单补）。
 2. 更新 `docs/version-matrix.md`（先矩阵、后发布），确认该提交的 CI 为绿；Release Notes 由 `.goreleaser.yaml` 从 `git log` 自动生成（首个正式版发布前不维护 `CHANGELOG.md`）。
 3. 打 tag 属于「必须停下来等人」的动作：由负责人确认后再打。`release.yml` 的 `storage-bin-scan` 命中只警告，
    发版后看 run 的 step summary 里的警告表即可；扫描失败才会挡住出包。
@@ -160,7 +160,7 @@ CI 跑在 GitHub 托管 runner 上（`ubuntu-24.04`、原生 arm64 `ubuntu-24.04
 | 触发 | workflow | 跑什么 |
 | --- | --- | --- |
 | PR、push 到 `main`、`integration/**` | `ci.yml` | 上表按改动面挑出的 job，由 `ci-ok` 汇总 |
-| `v*` tag、手动 release | `release.yml` | 双架构容器冒烟、镜像漏洞扫描（Trivy，有修复的 CRITICAL/HIGH 即失败）、`storage-bin-scan`（对下载并校验过 sha256 的嵌入 Victoria 上游二进制做 Trivy 扫描，参数与镜像扫描一致；ADR 0016：有命中只 `::warning::` 并写 step summary、不阻塞，扫描没跑成才失败）、性能门禁，全过才出包 |
+| `v*` tag、手动 release | `release.yml` | 双架构容器冒烟、镜像漏洞扫描（Trivy，有修复的 CRITICAL/HIGH 即失败）、`storage-bin-scan`（对下载并校验过 sha256 的嵌入 Victoria 上游二进制做 Trivy 扫描，参数与镜像扫描一致；ADR 0014：有命中只 `::warning::` 并写 step summary、不阻塞，扫描没跑成才失败）、性能门禁，全过才出包 |
 | 手动、每周定时（`main`） | `bench.yml` | 依次跑 `bench`（30 秒摄入基准 + 基线门禁）、`perf-release`（双架构产物门禁 + 零配置 release smoke）、`perf-ha`（`e2e-ha` 全部 HA 断言 + 查询 P95 与弱扩展门禁）、`perf-results-check` |
 
 切片分支没有 push 触发的 run，PR run 是唯一一遍。性能门禁在共享 runner 上噪声大，只在手动、每周定时和发版前跑，不挡普通 PR：改了性能敏感路径就本地跑「性能」那行。`mise run ci-changes-test` 只守「CI 自身、工具链、未分类路径、取不到 base 一律全量」这几条兜底；具体分组改了不用同步改测试。

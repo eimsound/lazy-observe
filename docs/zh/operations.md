@@ -2,7 +2,7 @@
 
 本手册覆盖 lazy-observe 的单机嵌入式（All-in-One）与多副本高可用（HA）两种运行形态，说明备份、恢复、只读预检、升级回滚以及密钥和密码的应急处置。
 
-> **v0.x 公开预览期兼容性约束（[ADR 0003](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0003-pre-release-single-database-baseline.md)）**
+> **v0.x 公开预览期兼容性约束**
 >
 > 首个受支持版本发布前，SQLite 与 PostgreSQL 各自只维护一份可变的 `001_baseline.sql` 元数据基线，不提供跨不兼容 Schema 变更的原地升级或降级迁移链。
 >

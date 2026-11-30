@@ -1,6 +1,12 @@
+---
+status: accepted
+---
+
 # 保持 Logs exploration workspace 无 React 依赖
 
-Logs 的历史查询与 Live tail 共享 Project、LogsQL、过滤条件、执行切换和取消规则，因此由同一个 deep Logs exploration workspace 作为两种互斥模式拥有；该 module 只包含探索行为核心，不吸收列宽、抽屉或文本渲染等视觉偏好。它采用无 React 依赖的 TypeScript interface，通过状态快照和行为命令连接薄 React adapter，而不实现为直接依赖 React Query 与 Router 的自定义 hook；这样虽然需要明确的内部 seam，却能用现有 `node:test` 穿过同一 interface 验证异步时序，避免规则重新散落到 hooks。
+> Aligned with [P06](../DECISION-PRINCIPLES.md#p06-用行为级深模块接缝隔离底层实现拒绝浅层逐表仓储)。
+
+Logs 的历史查询与 Live tail 共享 Project、LogsQL、过滤条件、执行切换和取消规则，因此由同一个 deep Logs exploration workspace 作为两种互斥模式拥有；该 module 只包含探索行为核心，不吸收列宽、抽屉或文本渲染等视觉偏好。它采用无 React 依赖的 TypeScript interface，通过状态快照和行为命令连接薄 React adapter，而不实现为直接依赖 React Query 与 Router 的自定义 hook；这样虽然需要明确的内部 seam，却能用现有 Vitest 单元测试在无浏览器环境下穿过同一 interface 验证异步时序，避免规则重新散落到 hooks。
 
 有限历史查询继续由 React adapter 使用 React Query 执行，但查询的启用条件、`QueryPlan`、execution identity 和结果接纳规则归 workspace 所有，迟到的旧 identity 结果不得覆盖当前快照。Live stream 不进入 React Query；workspace 通过注入的 stream 与 clock port 拥有连接、取消、重连、去重、暂停和有界缓冲生命周期。
 

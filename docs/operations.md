@@ -2,7 +2,7 @@
 
 This runbook covers All-in-one (single-node embedded) and HA (multi-replica) deployments of lazy-observe. It describes backup, restore, read-only preflight checks, upgrades, rollbacks, and emergency key or password recovery.
 
-> **v0.x public preview compatibility constraint ([ADR 0003](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0003-pre-release-single-database-baseline.md))**
+> **v0.x public preview compatibility constraint**
 >
 > Before the first supported release, SQLite and PostgreSQL each maintain one mutable `001_baseline.sql` metadata baseline. In-place upgrade and downgrade migration chains across incompatible schema changes are not supported.
 >

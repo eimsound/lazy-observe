@@ -188,7 +188,7 @@ VictoriaLogs v1.54.0 发布于 2026-11-13，2026-11-20 起满 7 天：那之后 
   Logs/Traces 的命中仍只警告。临时文件已删，没有改任何 pin。
 - 2026-11-19（复审）报告里有命中但 Trivy 退出码不是 1（例如 2）时原先会落到只警告分支并通过；改为有命中时只认退出码 1，其他一律失败。
   离线测试加 `findings with exit 2`：修复前该用例 `FAIL: findings with exit 2: must fail but exited 0`，修复后 PASS。
-- 2026-11-20（ADR 0016 改为只警告，取代上面「放行策略」一节）：负责人决定嵌入的 Victoria 只用上游官方二进制、绝不自行编译，
+- 2026-11-20（ADR 0014 改为只警告，取代上面「放行策略」一节）：负责人决定嵌入的 Victoria 只用上游官方二进制、绝不自行编译，
   扫描有命中只警告、不再随 pin 是否落后于 latest-eligible 阻塞；版本落后与否改由发版前的 Renovate Dependency Dashboard 判断。
   `check-storage-bin-vulns.sh` 删掉 latest-eligible 联动、组件到上游仓库的映射、`newer_hint`、`LO_STORAGE_BIN_DOWNLOADER` 与
   `LO_PINNED_RELEASES_*` 透传，`GH_TOKEN` 也不再需要；`check-storage-bin-vulns-test.sh` 删除。

@@ -2,13 +2,13 @@
 
 This guide explains how to connect lazy-observe as a project-isolated data source in Grafana or Perses across three telemetry signals: metrics (PromQL and MetricsQL), logs (VictoriaLogs and LogsQL), and traces (Jaeger-compatible queries).
 
-> **Architecture note ([ADR 0017](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0017-no-built-in-dashboards.md))**
+> **Architecture note**
 >
-> Under ADR 0017, lazy-observe does not include an editable dashboard engine and does not ship built-in dashboard templates or views for frameworks, hosts, or middleware such as `node_exporter`, PostgreSQL, or Redis. Fixed diagnostic views stay built into the product: Overview, Application Performance, host list and details, LLM usage and cost, Metrics/Logs/Traces query workspaces, and Continuous Profiling. Connect Grafana or Perses when you need custom dashboards or want to reuse community or existing dashboards.
+> lazy-observe does not include an editable dashboard engine and does not ship built-in dashboard templates or views for frameworks, hosts, or middleware such as `node_exporter`, PostgreSQL, or Redis. Fixed diagnostic views stay built into the product: Overview, Application Performance, host list and details, LLM usage and cost, Metrics/Logs/Traces query workspaces, and Continuous Profiling. Connect Grafana or Perses when you need custom dashboards or want to reuse community or existing dashboards.
 
 ## 1. Authentication contract and project isolation
 
-See [ADR 0010](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0010-project-api-tokens-are-ingest-only.md) for the token separation design. lazy-observe enforces user authentication and project isolation on every read endpoint:
+See [the version compatibility matrix](version-matrix.md) for the full credential separation contract. lazy-observe enforces user authentication and project isolation on every read endpoint:
 
 - **Use a user API token.** Send a token with the `lou_` prefix in the `Authorization: Bearer lou_...` header.
 - **Select the project explicitly.** Pass the `X-LO-Project: <project-slug>` header on every request. When omitted, the gateway queries the `default` project.
@@ -175,7 +175,7 @@ The repository includes a declarative Perses configuration file at [deploy/integ
 
 - **Metrics (`PrometheusDatasource`).** Connects directly to `http://lazy-observe:3100` through `HTTPProxy`. `allowedEndpoints` restricts access to the five registered `/api/v1/*` routes.
 - **Logs (`VictoriaLogsDatasource`).** Enable the official VictoriaLogs plugin in Perses, point `HTTPProxy.spec.url` at the path-rewriting proxy from Section 3, and reuse the same `Secret` and `X-LO-Project` header.
-- **Traces.** The built-in Perses tracing plugin targets Grafana Tempo TraceQL (`TempoDatasource`). Under [ADR 0013](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0013-signal-storage-is-victoria-only.md), lazy-observe uses VictoriaTraces and exposes a Jaeger-compatible query API rather than Tempo TraceQL. In Perses dashboards, add panel links to trace detail pages in the lazy-observe web UI, or use Grafana's `jaeger` data source for trace search.
+- **Traces.** The built-in Perses tracing plugin targets Grafana Tempo TraceQL (`TempoDatasource`). lazy-observe uses VictoriaTraces and exposes a Jaeger-compatible query API rather than Tempo TraceQL. In Perses dashboards, add panel links to trace detail pages in the lazy-observe web UI, or use Grafana's `jaeger` data source for trace search.
 
 ## 6. Connectivity verification and troubleshooting
 

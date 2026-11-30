@@ -4,7 +4,7 @@
 
 **lazy-observe** 是采用纯 Go 静态编译（`CGO_ENABLED=0`，支持 Linux `amd64` 与 `arm64`）的单二进制自托管全栈可观测性平台。它在一个项目隔离的平台内统一覆盖 Metrics、Logs、Traces、Error Tracking、Web Vitals、Session Replay、Continuous Profiling、Alerting 以及 GenAI 用量与成本统计。默认形态下，单个二进制内嵌 VictoriaMetrics、VictoriaLogs、VictoriaTraces、`vmagent` 与 Web UI，零外部依赖即可启动；需要扩展容量或高可用时，同一份二进制可切换到外部 Victoria 集群，搭配 PostgreSQL、Valkey 或 Redis 以及 S3 兼容对象存储运行。
 
-> **公开预览期（v0.x）。** 当前尚未发布带版本号的正式 Release（`v0.1.0`）。发布前阶段元数据仅维护一份可变的基线（`001_baseline.sql`，见 [ADR 0003](.agents/docs/adr/0003-pre-release-single-database-baseline.md)）。跨不兼容 schema 变更升级可能需要重建元数据数据库，协议面与 SDK 也可能发生不兼容调整。升级前请先查阅 [docs/zh/version-matrix.md](docs/zh/version-matrix.md)。
+> **公开预览期（v0.x）。** 当前尚未发布带版本号的正式 Release（`v0.1.0`）。发布前阶段元数据仅维护一份可变的基线（`001_baseline.sql`）。跨不兼容 schema 变更升级可能需要重建元数据数据库，协议面与 SDK 也可能发生不兼容调整。升级前请先查阅 [docs/zh/version-matrix.md](docs/zh/version-matrix.md)。
 
 ## 架构总览
 
@@ -77,7 +77,7 @@ flowchart LR
 - **错误追踪与 Source Map。** 持久化元数据 Error Inbox 在满载时返回 `503` 与 `Retry-After` 背压，绝不驱逐已接收事件。服务端按堆栈指纹聚合 Issue、识别回归，并使用专用的 CI Source Map 上传 Token（`los_...`）还原压缩后的浏览器源码堆栈。
 - **浏览器 RUM 与隐私优先会话回放。** 采集 LCP、CLS、INP、TTFB、FCP 五项 Web Vitals，附带低基数地理与设备维度（`country`、`device_type`、`browser_family`、`os_family`），绝不将原始 IP 或原始 User-Agent 写入指标标签。SDK 自动向 `fetch` 与 `XHR` 注入 W3C `traceparent`，DOM 会话回放默认遮蔽所有输入值，支持 `[data-lo-block]` 子树屏蔽以及错误、HTTP 与 Web Vitals 时间线标记。
 - **持续性能剖析。** 提供 Go（CPU、heap、goroutine）、Node.js（V8 CPU 与 sampled-heap）以及 Python（实验性，仅在 Linux 无 GIL 的 free-threaded CPython 3.15t 及以上版本支持进程内 CPU 采样，详见 [docs/zh/sdk/python.md](docs/zh/sdk/python.md)）的 pprof 火焰图。
-- **单主租约告警引擎与内置 IM 渠道。** 网关进程内置 PromQL/MetricsQL、LogsQL 与平台事件（新 Issue、回归）评估器，基于 Rendezvous 哈希、PostgreSQL fencing 租约（[ADR 0001](.agents/docs/adr/0001-nightingale-style-alert-engine.md)、[ADR 0011](.agents/docs/adr/0011-sqlite-alert-lease-millisecond-clock.md)）和事务级持久化 Outbox，无需额外部署 `vmalert` 或 Alertmanager。支持分组、去重、风暴合并、静默、告警抑制规则管理页面与按渠道限流，内置飞书（Lark）、钉钉、企业微信、Slack、Webhook（带 `Idempotency-Key`）与 SMTP/Email。
+- **单主租约告警引擎与内置 IM 渠道。** 网关进程内置 PromQL/MetricsQL、LogsQL 与平台事件（新 Issue、回归）评估器，基于 Rendezvous 哈希、基于数据库时钟的 PostgreSQL fencing 租约和事务级持久化 Outbox，无需额外部署 `vmalert` 或 Alertmanager。支持分组、去重、风暴合并、静默、告警抑制规则管理页面与按渠道限流，内置飞书（Lark）、钉钉、企业微信、Slack、Webhook（带 `Idempotency-Key`）与 SMTP/Email。
 - **GenAI 用量与成本、可选 BYO AI 与只读 MCP。** 基于 VictoriaTraces 中的 `gen_ai.*` Span 与内置定价表，默认常开统计 LLM Token 用量与估算费用，无需外部 LLM API Key。管理员可在 **Settings** 下的 **AI** 页面按需配置 BYO LLM（OpenAI、Anthropic、DeepSeek 或 Ollama，API Key 使用 256-bit 平台密钥加密存储且不回传浏览器），启用自然语言生成或解释 MetricsQL/LogsQL 查询以及新 Issue 异步跨信号分析。AI 助手可通过只读 MCP 端点（`/mcp` 与 `lazy-observe mcp` stdio 代理）配合 `lou_...` 用户 API Token 查询项目数据。
 - **生产安全护栏与自监控。** 严格区分四类隔离凭据：`lo_` 仅用于数据摄取，`lou_` 配合 `X-LO-Project` 用于用户读与 API，`los_` 仅用于 CI 上传 Source Map，`lss_` 用于 HTTP-only 浏览器会话 Cookie。提供可选按项目统一摄入限速（`ingest_rate_limit`，HTTP `429` 加 `Retry-After`、gRPC `ResourceExhausted` 加 `RetryInfo`）、可选 Prometheus `GET /metrics` 端点（`metrics_endpoint`，默认 fail-closed 鉴权）与内置自监控。
 
@@ -215,13 +215,12 @@ mise exec -- go run . load --url http://127.0.0.1:3320 --duration 30s --concurre
 | [docs/zh/sdk/go.md](docs/zh/sdk/go.md)、[node.md](docs/zh/sdk/node.md)、[browser.md](docs/zh/sdk/browser.md)、[python.md](docs/zh/sdk/python.md) | 四端客户端 SDK 安装、配置与框架集成指南 |
 | [SECURITY.md](SECURITY.md) | 安全策略、预览期支持范围与私下漏洞上报流程 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 贡献者指南：`mise` 任务、测试分层（`e2e`、`e2e-ha`、`web-e2e-real`、`sdk-journeys`）与 PR 规则 |
-| [.agents/docs/architecture.md](.agents/docs/architecture.md) 与 [.agents/docs/adr/](.agents/docs/adr/) | 深入架构说明与架构决策记录（ADR） |
 
 ## 关键设计取舍与预览期说明
 
-- **Victoria 专精存储（[ADR 0013](.agents/docs/adr/0013-signal-storage-is-victoria-only.md)）。** 指标、日志与链路存储固定采用 VictoriaMetrics、VictoriaLogs 与 VictoriaTraces，不支持 Loki/LogQL 或 Tempo/TraceQL 后端。
-- **不内置拖拽大屏，原生对接 Grafana 与 Perses（[ADR 0017](.agents/docs/adr/0017-no-built-in-dashboards.md)）。** 内置页面聚焦固定诊断工作流（Overview、Performance、Hosts、LLM、Metrics/Logs/Traces 查询工作区与 Profiling），自定义大盘交由 Grafana 或 Perses，详见 [docs/zh/grafana-perses.md](docs/zh/grafana-perses.md)。
-- **v0.x 公开预览期（[ADR 0003](.agents/docs/adr/0003-pre-release-single-database-baseline.md)）。** 在首个正式版本引入只增不改的迁移链之前，元数据基线保持可变，升级时可能需要重建元数据数据库。生产选型前请先阅读 [docs/zh/comparison.md](docs/zh/comparison.md) 中的产品边界说明。
+- **Victoria 专精存储。** 指标、日志与链路存储固定采用 VictoriaMetrics、VictoriaLogs 与 VictoriaTraces，不支持 Loki/LogQL 或 Tempo/TraceQL 后端。
+- **不内置拖拽大屏，原生对接 Grafana 与 Perses。** 内置页面聚焦固定诊断工作流（Overview、Performance、Hosts、LLM、Metrics/Logs/Traces 查询工作区与 Profiling），自定义大盘交由 Grafana 或 Perses，详见 [docs/zh/grafana-perses.md](docs/zh/grafana-perses.md)。
+- **v0.x 公开预览期。** 在首个正式版本引入只增不改的迁移链之前，元数据基线保持可变，升级时可能需要重建元数据数据库。生产选型前请先阅读 [docs/zh/comparison.md](docs/zh/comparison.md) 中的产品边界说明。
 - **安全漏洞上报。** 如发现疑似安全漏洞，请通过 `eimsound/lazy-observe` 仓库的 GitHub Security Advisories 私下提交，切勿在公开 Issue 中披露细节，详见 [SECURITY.md](SECURITY.md)。
 
 ## 本地开发

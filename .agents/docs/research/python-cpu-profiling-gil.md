@@ -1,6 +1,6 @@
 # Python CPU 剖析：GIL、忙闲切换、外部 attach 与 greenlet
 
-> 状态：调研归档（2026-11）。结论已写进 [ADR 0014](../adr/0014-python-profiling-on-cpython-315-sampling.md)
+> 状态：调研归档（2026-11）。结论已写进 [ADR 0013](../adr/0013-python-profiling-on-cpython-315-sampling.md)
 > 和 [`plans/python-profiling.md`](../plans/python-profiling.md)。本文接着
 > [`python-315-sampling.md`](python-315-sampling.md)（spike）往下写。
 

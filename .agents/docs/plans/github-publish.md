@@ -32,7 +32,7 @@ SDK 并入 `sdk/`；CI 跑在 GitHub 托管 runner 上，按改动面增量执�
    - green：`mise run workflow-check`、`mise run ci-changes-test`、`mise run e2e-contract-check`。
 3. 发布链路：GoReleaser 发 GitHub Release、镜像 ghcr、安装脚本、Helm 默认镜像、MIT `LICENSE`、第三方与 Victoria 声明、删除私有 SDK 拉取链路。
    - green：`mise run release-prerequisites-test`、`mise run release-publish-check`、`mise run install-check`、`mise run helm-lint`、`mise run helm-template-test`。
-4. 文档与 agent 流程：README/CONTRIBUTING/CHANGELOG/AGENTS/`do`/issue tracker 改为 GitHub 与 `gh`；ADR 0012 记录本次决策。
+4. 文档与 agent 流程：README/CONTRIBUTING/CHANGELOG/AGENTS/`do`/issue tracker 改为 GitHub 与 `gh`；ADR 0011 记录本次决策。
    - green：内部痕迹扫描零命中（见下）。
 5. 收尾：全量本地门禁、`gitleaks`、压成单个提交。
 
