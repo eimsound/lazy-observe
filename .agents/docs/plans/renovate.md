@@ -136,7 +136,7 @@ Renovate 的 mise manager 只改 `mise.toml`，所以工具版本只在 `mise.to
 
 **所有 Renovate PR：改了 `.github/workflows/*` 的（如 GitHub Actions 升级、BuildKit 镜像），合并前先确认它的 base 是最新的 `main`。** 不是最新的，就去勾 PR 正文里的「rebase/retry」复选框，等 Renovate 重建分支、CI 变绿后再合并。
 已在 #137 实测：勾选后 Renovate 基于最新 `main` 重建分支（head 894e653 → 17e8e3c），CI 变绿，合并成功。
-勾选会从 `main` 重建整个分支，agent 在该分支上补的提交（Trivy 的 sha、`THIRD_PARTY_NOTICES.txt`、`entc.sum`）会丢掉，重建后要重新补。
+勾选会从 `main` 重建整个分支，agent 在该分支上补的提交（Trivy 的 sha、`THIRD_PARTY_NOTICES.txt`、`web/THIRD_PARTY_LICENSES.md`、`entc.sum`）会丢掉，重建后要重新补。
 原因：`rebaseWhen` 取默认值 `auto`，在本仓库等同于 `conflicted`，只有出现冲突才自动 rebase；没有冲突时 `main` 往前走了，Renovate 也不会 rebase。直接合并会因为 PAT 没有 workflow scope 被拒（`without \`workflow\` scope`，见 `.agents/skills/do/SKILL.md`「提交、推送与合入」第 7 步）。
 判断办法：PR 页面 base 落后 `main`（`gh pr view <n> --json baseRefOid` 与 `git rev-parse origin/main` 比较，或 PR 页面提示 branch is out-of-date），且 `main` 上这之后改过 `.github/workflows/*`。
 
@@ -188,6 +188,19 @@ mise run ent-generate-check
 ```
 
 不要用 `go mod tidy -modfile=entc.mod`（会把 `entc.mod` 膨胀成根模块镜像）。补完 push 后 Renovate 会把该分支当作被人改过，不再自动 rebase（同一 ent 版本出新 release 时要人工处理分支）。
+
+**Web npm 依赖 PR（`npm minor-patch (web)`、Web npm major、`[SECURITY]`）**：只要升级触及 `web/` 任意直接或传递生产依赖版本，`Web typecheck and build`（`mise run web` → `bash scripts/check-js-licenses.sh web` → `scripts/web-third-party-licenses.sh --check`）就会因 `web/THIRD_PARTY_LICENSES.md` 过期变红（报错含 `web/THIRD_PARTY_LICENSES.md is stale; run: mise run web-third-party-licenses`）。agent 在该 PR 分支确保依赖已安装后补生成、本地复核并提交：
+
+```bash
+(cd web && pnpm install --frozen-lockfile)
+mise run web-third-party-licenses
+bash scripts/check-js-licenses.sh web
+git add web/THIRD_PARTY_LICENSES.md
+```
+
+补完提交并 push 后，Renovate 会把该分支当作被人改过，不再自动 rebase（若后续勾选「rebase/retry」重建分支，重建后需重新补生成）。
+
+另外，JS SDK 的第三方许可证清单（`sdk/node/THIRD_PARTY_LICENSES.md`、`sdk/browser/THIRD_PARTY_LICENSES.md`）均为手工维护表，不包含 semver 版本号，也没有自动生成任务：`mise run sdk-node` / `mise run sdk-browser` 调用 `scripts/check-js-licenses.sh` 只校验生产依赖许可证白名单（以及文档中若显式写出 `` `<pkg>` <semver> `` 时的版本漂移），不会触发生成器 `--check`。因此 `npm minor-patch (sdk/node)` / `npm minor-patch (sdk/browser)` 的常规 minor/patch 升级不会导致这两份文件过期，仅在增删生产依赖或上游许可证变更时手工核对更新。
 
 **首个 GitHub Actions PR 人工看 diff**：确认 SHA 与行尾 `# vX.Y.Z` 注释被同步改了（本地没能制造出一次真实的 action 升级来验证）。
 
