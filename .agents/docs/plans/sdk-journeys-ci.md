@@ -3,7 +3,7 @@
 ## 目标与来源
 
 - 源需求：切片任务「把四个 SDK 的 journey 接进 mise 和 CI，并修 browser 的 performance-journey 选择器」。
-  journey 此前没有接入任何 mise 任务，CI 也不跑，只能对着手动起好的平台执行，所以 ADR 0010 之后
+  journey 此前没有接入任何 mise 任务，CI 也不跑，只能对着手动起好的平台执行，所以 ADR 0009 之后
   读请求还带项目 Bearer、必然 403 这件事一直没被发现（PR #9 已把凭据修好）。
 - 最终状态：
   1. `mise run sdk-journeys` 用临时 data_dir 和空闲端口起真实平台，依次跑 Go、Node、Python、Browser
@@ -20,7 +20,7 @@
 
 - 四个 journey：`sdk/go/e2e.sh`、`sdk/node/e2e.sh`、`sdk/python/e2e.sh`、`sdk/browser/e2e.sh`
   （+ `sdk/browser/e2e/*.spec.ts`）。都要求 `LO_E2E_PLATFORM_URL`、`LO_E2E_TOKEN`（`lo_`，只拼摄取 DSN）、
-  `LO_E2E_ADMIN_PASSWORD`（读请求走 admin 会话 Cookie + `X-LO-Project: default`，ADR 0010）。
+  `LO_E2E_ADMIN_PASSWORD`（读请求走 admin 会话 Cookie + `X-LO-Project: default`，ADR 0009）。
   示例端口：go 43320/43330，node 43420/43421/43430，python 43520，browser 43520/43530/43540/43550，
   其中 python 与 browser 都从 43520 起，所以四个 journey 只能串行。
 - 没有任何 mise 任务或 CI job 调用它们：改前 `rg -n 'e2e\.sh' mise.toml .github` 只有服务端 `scripts/e2e*.sh`；

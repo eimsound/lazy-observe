@@ -5,7 +5,7 @@
 ## 目标与来源
 
 - 源规格：[Issue AI 持久分析 PRD](../specs/issue-ai-analysis.md)
-- 架构决策：[ADR 0009](../adr/0009-run-issue-ai-as-durable-jobs.md)
+- 架构决策：[ADR 0008](../adr/0008-run-issue-ai-as-durable-jobs.md)
 - 领域词汇：[GLOSSARY.md](../GLOSSARY.md)
 - 前置能力：核心可观测性闭环预生产质量轮（计划已完成，存于私有归档）产出的持久 Issue 生命周期事实、稳定错误身份和跨信号关联。
 - 最终状态：自动和手工 Issue AI 意图都进入可恢复的持久任务；HTTP 触发不等待模型；固定上下文、准确调用记录、预算、租约、接管纪元、取消、流式历史和权限可通过公开接口验证；AI 成败不影响 Issue、告警或错误摄取。

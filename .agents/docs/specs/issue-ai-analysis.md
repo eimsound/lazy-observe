@@ -100,6 +100,6 @@ Issue、告警和错误摄取的完成条件不应依赖外部模型。Issue AI 
 
 ## 补充说明
 
-- 架构决策见 [ADR 0009](../adr/0009-run-issue-ai-as-durable-jobs.md)。
+- 架构决策见 [ADR 0008](../adr/0008-run-issue-ai-as-durable-jobs.md)。
 - 实施计划见 [Issue AI 持久分析实施计划](../plans/issue-ai-analysis.md)。
 - 本规格依赖核心预生产工作产出的持久 Issue 生命周期事实、错误事件幂等身份和跨信号关联，但不反向阻塞核心预生产质量。

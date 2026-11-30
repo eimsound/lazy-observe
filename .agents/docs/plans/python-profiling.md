@@ -4,7 +4,7 @@
 
 - 源规格：`.agents/docs/research/python-315-sampling.md`（spike 结论）、
   `.agents/docs/research/python-cpu-profiling-gil.md`（S2 审查后的 GIL 与忙闲切换实测）、
-  负责人 2026-11 的切片决策（S1–S4 串行，不阻塞 v0.1.0），以及 ADR 0014（2026-11 修订）。
+  负责人 2026-11 的切片决策（S1–S4 串行，不阻塞 v0.1.0），以及 ADR 0013（2026-11 修订）。
 - 最终状态：Python 应用显式设置 `profiling=True` 后，SDK 只在 Linux、CPython 3.15+
   free-threaded 构建、且运行时 `sys._is_gil_enabled()` 为 False 时，以
   `mode=cpu`、`all_threads=True`、100 Hz 采样自身进程，每 60 s 采 10 s 并聚合成 pprof，
@@ -16,7 +16,7 @@
     一起推迟、另立项，是覆盖 GIL 构建的唯一候选。
   - 3.14 私有模块 `_remote_debugging` 和 3.9–3.14 的任何采样实现（决策 3）。
   - GIL 构建上的任何进程内采样，包括 wall/all + 线程 CPU 时钟加权和状态位过滤
-    （ADR 0014 备选方案）。
+    （ADR 0013 备选方案）。
   - wall/gil/exception 采样类型与 pprof sample type 的扩展；墙钟剖析单独立项（决策 5）。
   - 协议面、`docs/version-matrix.md`、`CHANGELOG.md`、README 的改动放在 S4 或完全不改（决策 5、16）。
   - 白名单式版本判断；只做特性探测（决策 4）。
@@ -52,7 +52,7 @@
 - 现有 Python 测试惯例：`sdk/python/tests/test_delivery.py:1-120` 直接断言队列行为；
   `sdk/python/tests/test_error_event.py:14-43` 用 `ThreadingHTTPServer` 捕获 HTTP；
   `sdk/python/tests/helpers.py:15-47` 组装不产生网络流量的 `Client`。
-- `.agents/docs/adr/0013-signal-storage-is-victoria-only.md`：现有 ADR 的结构——背景与决定、
+- `.agents/docs/adr/0012-signal-storage-is-victoria-only.md`：现有 ADR 的结构——背景与决定、
   `## 备选方案`、`## 后果`。
 
 ## 实施策略
@@ -91,7 +91,7 @@
 3. S3：公开开关与生命周期（依赖 S1 投递、S2 采样器）。
 4. S4：CI 矩阵与文档（依赖 S1–S3 的可运行行为）。
 
-## ADR 0014 修订带来的切片调整（2026-11）
+## ADR 0013 修订带来的切片调整（2026-11）
 
 S2 审查实测：GIL 构建上进程内采样看不见短 CPU 段，3.15t 重新启用 GIL 后也一样；greenlet 下
 Tachyon 抓栈必然失败。证据见 `.agents/docs/research/python-cpu-profiling-gil.md`。各切片的追加
@@ -116,7 +116,7 @@ Tachyon 抓栈必然失败。证据见 `.agents/docs/research/python-cpu-profili
       面向用户的 `profiling_interval` 在 S3 实现。
   - 停用后在本进程内不再恢复，删掉 `backoff_seconds()` 的重试用途，退避只留给上传。
   - 失败 tick 数交给 S3，由 S3 计入 `record_telemetry_drop("profile", "sample_failed", n)`。
-  - 不检测 greenlet（ADR 0014：用户自己打开、自己负责，只在文档里写明）。
+  - 不检测 greenlet（ADR 0013：用户自己打开、自己负责，只在文档里写明）。
   - Red：用 fake 模块分别断言：
     - GIL 构建、`_is_gil_enabled()` 为 True、非 Linux 时返回不可用原因码；
     - 连续 3 个窗口失败（collect 抛异常，或 collect 成功但 encode 抛异常）时停用；collect 成功、
@@ -144,7 +144,7 @@ Tachyon 抓栈必然失败。证据见 `.agents/docs/research/python-cpu-profili
 
 ## 实施步骤
 
-### S1 编码与投递（含 ADR 0014）
+### S1 编码与投递（含 ADR 0013）
 
 - [x] 1.1 pprof 编码器
   - 交付：`sdk/python/lazyobserve/_pprof.py`，零依赖、纯标准库、兼容 3.9；输入 leaf-first
@@ -194,8 +194,8 @@ Tachyon 抓栈必然失败。证据见 `.agents/docs/research/python-cpu-profili
   - Green：实现上传器，只覆盖上述行为。
   - 验证：`mise run sdk-python`。
   - 验收：测试从红转绿，无新增第三方依赖。
-- [x] 1.4 ADR 0014
-  - 交付：`.agents/docs/adr/0014-python-profiling-on-cpython-315-sampling.md`，
+- [x] 1.4 ADR 0013
+  - 交付：`.agents/docs/adr/0013-python-profiling-on-cpython-315-sampling.md`，
     记录依赖未文档化接口、仅 ≥3.15、特性探测、默认关闭、只采 cpu，引用调研文档。
   - 阻塞于：无（与 1.1–1.3 同 commit）。
   - Red/Green：文档切片，无测试；用 `rg` 确认引用的路径存在。
@@ -223,7 +223,7 @@ Tachyon 抓栈必然失败。证据见 `.agents/docs/research/python-cpu-profili
   - Green：实现最小采样器与特性探测。
   - 验证：`mise run sdk-python`；3.15/3.15t job 里跑 `pytest tests/test_sampler.py`。
   - 验收：3.15 上能产出非空聚合栈；3.14 及更早只返回不可用原因；采样线程不出现在样本里。
-  - 落地说明（实测与实现细节；决策本身见上面的「ADR 0014 修订带来的切片调整」，这里不重复）：
+  - 落地说明（实测与实现细节；决策本身见上面的「ADR 0013 修订带来的切片调整」，这里不重复）：
     - 采样间隔不在 `sample()` 参数里，`SampleProfiler` 从 `collector.sample_interval_usec`
       读取，所以 100 Hz 由自定义 collector 上的 `sample_interval_usec = 10_000` 表达。
     - 帧元组的 `funcname` 实测就是 qualname（`Outer.method.<locals>.inner`），不需要额外取
@@ -289,7 +289,7 @@ Tachyon 抓栈必然失败。证据见 `.agents/docs/research/python-cpu-profili
   - 验证：`mise run sdk-python`；3.15/3.15t job。
   - 验收：默认不采样；显式开启且满足启用条件（Linux + 3.15t + 无 GIL）时产生窗口；
     `shutdown` 不泄漏线程。
-  - 落地说明（实现细节与核对结论；决策本身见上面的「ADR 0014 修订带来的切片调整」，这里不重复）：
+  - 落地说明（实现细节与核对结论；决策本身见上面的「ADR 0013 修订带来的切片调整」，这里不重复）：
     - 新模块 `lazyobserve/_profiling.py`，核心是 `ProfilingController`：一个 daemon 线程
       `lazyobserve-profiling`，探测（含 0.1 s 试采）、窗口循环都在这个线程里，`build_client` 只负责
       `start()` 就返回。`Client.profiling` 持有它，默认 `None`；启动失败只打 `internal_error` warning，
@@ -338,7 +338,7 @@ Tachyon 抓栈必然失败。证据见 `.agents/docs/research/python-cpu-profili
       正常跑满 10 s 窗口的路径不变，heap/goroutine 是瞬时快照，不受影响，照常采集上传。
       另：Python 的 `error_transport.close(timeout)` 仍拿完整 timeout（既有行为，S3 未动），所以最坏情况下
       总耗时可超过 `timeout`；profiling 与 provider 部分没有这个问题。
-    - greenlet：不检测（ADR 0014），代码里没有任何 greenlet 相关逻辑。
+    - greenlet：不检测（ADR 0013），代码里没有任何 greenlet 相关逻辑。
     - 协议面（端点、字段、DSN、鉴权）没有改动，`docs/version-matrix.md` 未改。
     - 本切片没处理的既有问题（只记录）：`ErrorTransport`/`DeliveryQueue` 同样没有 fork 后重建（子进程里
       error 队列的 worker 线程不存在）；仅开 `traces` 时 `Client.shutdown` 会返回
@@ -374,7 +374,7 @@ Tachyon 抓栈必然失败。证据见 `.agents/docs/research/python-cpu-profili
   - 验证：`mise run workflow-check`、`mise run ci-changes-test`、`mise run sdk-python`。
   - 验收：Python SDK job 在四个阻塞版本上绿；3.16 预发布红不挡合并；README 明确
     experimental、默认关闭、支持范围与不支持 greenlet。
-  - 落地说明（实现细节与核对结论；决策本身见上面的「ADR 0014 修订带来的切片调整」，这里不重复）：
+  - 落地说明（实现细节与核对结论；决策本身见上面的「ADR 0013 修订带来的切片调整」，这里不重复）：
     - **`CHANGELOG.md` 不在本 commit**：按 `do` 的「收尾」约定走独立 `chore/changelog-*` 分支，由主线程另派；上面「交付」里
       的 `CHANGELOG.md` 一条因此留给那条分支。版本号仍是 0.1.0。
     - **`mise run sdk-python` 改用 uv**：`tools.uv = "0.13.7"`（任务级，沿用原先 `tools.python` 的写法，不进 `[tools]`），
@@ -409,7 +409,7 @@ Tachyon 抓栈必然失败。证据见 `.agents/docs/research/python-cpu-profili
       (experimental)`，`docs/sdk/python.md` 加 `## Continuous profiling`（锚点 `#continuous-profiling`，与 `_profiling.DOC_URL` 一致），
       含启用方式、支持范围、采样节奏、greenlet、实测开销、火焰图汇总，以及 `### Warning codes` 里 8 个原因码的逐条表。
       配置表补 `profiling`、`profiling_interval` 两行，parity 表的 pprof 一行同步。数字全部来自
-      `research/python-cpu-profiling-gil.md`（开销、SQLAlchemy asyncio）、ADR 0014 与 S3 冒烟（`init` 额外 ≈ 9 ms），没有新测。
+      `research/python-cpu-profiling-gil.md`（开销、SQLAlchemy asyncio）、ADR 0013 与 S3 冒烟（`init` 额外 ≈ 9 ms），没有新测。
       用户文档里没有链接 `.agents/` 路径。开发说明（README 的 Development、`CONTRIBUTING.md` 的 SDK 任务行）改为 uv 与
       `LO_SDK_PYTHON_VERSION`。`docs/sdk/python.md` 的 Install 一节里面向使用者的 `pip install <路径>` 保留（那是使用者的安装方式，
       不是仓库开发环境）。
@@ -484,7 +484,7 @@ Tachyon 抓栈必然失败。证据见 `.agents/docs/research/python-cpu-profili
   `research/python-315-sampling.md` 的 S2 补充实测）。
 - 2026-11-19 S2 red：`mise run sdk-python` →
   `ImportError: cannot import name '_sampler' from 'lazyobserve'`（1 error，exit 1）。
-- 2026-11-19 S2 ADR 0014 修订追加 red：`~/.cache/lo-s2/py3.13/bin/python -m pytest -q tests/test_sampler.py -x` →
+- 2026-11-19 S2 ADR 0013 修订追加 red：`~/.cache/lo-s2/py3.13/bin/python -m pytest -q tests/test_sampler.py -x` →
   收集期 `AttributeError: module 'lazyobserve._sampler' has no attribute 'REASON_PLATFORM'`。
 - 2026-11-19 S2 门禁顺序变异（三道门挪到导入之后 / 试采之后）→
   `test_probe_refuses_before_importing_or_trial_sampling` 的 5 个参数分别在 `imported == []`、
@@ -492,7 +492,7 @@ Tachyon 抓栈必然失败。证据见 `.agents/docs/research/python-cpu-profili
 - 2026-11-19 S2 审查修复（#94）：清零移到 `encode_window` 成功（原实现在 `collect_window` 成功时清零，
   编码器持续失败时永远凑不满 3 次）；`MIN_FAILURE_RATE_ATTEMPTS = 100`；
   `WINDOW_SECONDS = 10.0`/`WINDOW_INTERVAL_SECONDS = 60.0`。
-- 2026-11-19 S2 对齐 ADR 0014 第二轮修订：rebase 到 `ae1475c`，plan 冲突以 main 为准；
+- 2026-11-19 S2 对齐 ADR 0013 第二轮修订：rebase 到 `ae1475c`，plan 冲突以 main 为准；
   `FAILURE_RATE_THRESHOLD` 0.2 → 0.5；删 `backoff_seconds()`/`RETRY_BACKOFF_*`；新增
   `Sampler.last_failed_ticks()`；全部 tick 失败的窗口返回 `None`。补测试：51% 停用、49% 不停用、
   尝试数不足 100 时 100% 失败也不停用、collect 成功而 encode 失败不清零、三种停用路径之后不再调用

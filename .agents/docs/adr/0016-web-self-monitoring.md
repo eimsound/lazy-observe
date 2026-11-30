@@ -4,7 +4,7 @@ status: accepted
 
 # Web 控制台前端自观测采用登录后下发凭据与独立回放开关
 
-> Aligned with [P04](../DECISION-PRINCIPLES.md#p04-凭据按能力最小化物理隔离公开凭据与保密凭据永不混用)、[P05](../DECISION-PRINCIPLES.md#p05-项目访问默认显式授权无全局暗默可见项目内成员自助闭环)、[P10](../DECISION-PRINCIPLES.md#p10-严守零-cgo-单二进制与-mit-许可证洁净单仓耦合而不拖重接入端)。
+> Aligned with [P04](../DECISION-PRINCIPLES.md#p04-凭据按最小能力物理隔离公开凭据与保密凭据永不混用)、[P05](../DECISION-PRINCIPLES.md#p05-项目访问默认显式授权项目内部按角色自助闭环)、[P10](../DECISION-PRINCIPLES.md#p10-严守零-cgo-单二进制与-mit-许可证洁净单仓耦合而不拖重接入端)。
 
 Web 控制台自身需要复用仓内 `@lazy-observe/browser` 与 `@lazy-observe/react` 进行前端自观测，将控制台错误、Web Vitals 与同源 API 请求写入内置自观测项目（`lazy-observe`）。由于网关的项目 API Token（`lo_…`）拥有所属项目的全信号摄取能力（[ADR 0009](0009-three-token-capability-separation.md)），若按传统公开前端的做法把 `self-monitoring-web` Token 直接注入未认证的 `index.html` 或公开接口，公网部署实例会向所有匿名访客暴露平台自观测项目的写入凭据；同时，错误触发的全量 DOM Session Replay 会在每个页面首屏常驻加载 `rrweb`，并带来管理员后台视图在回放中向被授权查看自观测项目的普通成员暴露的风险。
 

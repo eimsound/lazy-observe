@@ -5,7 +5,7 @@ This document helps engineering and operations teams compare lazy-observe with S
 > **Scope and methodology**
 >
 > - This comparison covers architecture facts and engineering trade-offs only. It omits synthetic benchmarks detached from hardware and workload conditions and avoids disparaging competing projects.
-> - Every lazy-observe claim reflects the current `main` branch implementation, with links to relevant documents and ADRs. The project is in v0.x public preview. Check the [version compatibility matrix](version-matrix.md) for current compatibility details.
+> - Every lazy-observe claim reflects the current `main` branch implementation, with links to relevant documentation. The project is in v0.x public preview. Check the [version compatibility matrix](version-matrix.md) for current compatibility details.
 > - Competitor architecture details, capabilities, and licenses change across upstream releases. Verify details in each project's upstream repository and official documentation before selecting a platform.
 
 ## 1. Positioning and core differences

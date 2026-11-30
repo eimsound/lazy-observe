@@ -4,7 +4,7 @@ status: accepted
 
 # 三类项目/用户 Token 物理分表与能力严格隔离
 
-> Aligned with [P03](../DECISION-PRINCIPLES.md#p03-发布前预览期不背兼容债废弃路径直接删除)、[P04](../DECISION-PRINCIPLES.md#p04-凭据按能力最小化物理隔离公开凭据与保密凭据永不混用)。  
+> Aligned with [P03](../DECISION-PRINCIPLES.md#p03-发布前预览期不背兼容债废弃路径直接删除)、[P04](../DECISION-PRINCIPLES.md#p04-凭据按最小能力物理隔离公开凭据与保密凭据永不混用)。  
 > 注：本文件由原「项目 API Token 仅摄取」与「Source Map 独立上传 Token」合并而成，后续项目范围控制对 `lou_` 的扩展见 [ADR 0018](0018-project-scoped-access-control.md)。
 
 ## 背景

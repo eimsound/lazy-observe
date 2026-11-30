@@ -4,7 +4,7 @@ status: accepted
 
 # 项目级显式访问控制、角色下沉与项目化通知渠道（#364）
 
-> Aligned with [P03](../DECISION-PRINCIPLES.md#p03-发布前预览期不背兼容债废弃路径直接删除)、[P04](../DECISION-PRINCIPLES.md#p04-凭据按能力最小化物理隔离公开凭据与保密凭据永不混用)、[P05](../DECISION-PRINCIPLES.md#p05-项目访问默认显式授权无全局暗默可见项目内成员自助闭环)、[P06](../DECISION-PRINCIPLES.md#p06-用行为级深模块接缝隔离底层实现拒绝浅层逐表仓储)。
+> Aligned with [P03](../DECISION-PRINCIPLES.md#p03-发布前预览期不背兼容债废弃路径直接删除)、[P04](../DECISION-PRINCIPLES.md#p04-凭据按最小能力物理隔离公开凭据与保密凭据永不混用)、[P05](../DECISION-PRINCIPLES.md#p05-项目访问默认显式授权项目内部按角色自助闭环)、[P06](../DECISION-PRINCIPLES.md#p06-用行为级深模块接缝隔离底层实现拒绝浅层逐表仓储)。
 
 ## 背景
 

@@ -7,7 +7,7 @@
 >
 > 后续：本 spike 只测了持续忙的负载。S2 审查发现，GIL 构建上的进程内采样看不见短 CPU 段，
 > greenlet 下抓栈会失败。见 [`python-cpu-profiling-gil.md`](python-cpu-profiling-gil.md) 与
-> ADR 0014 的 2026-11 修订。
+> ADR 0013 的 2026-11 修订。
 
 ## 背景
 

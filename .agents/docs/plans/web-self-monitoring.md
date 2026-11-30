@@ -1,10 +1,10 @@
 # 实施计划：为 Web 控制台接入前端 Self-Monitoring
 
-关联决策：[ADR 0019](../adr/0019-web-self-monitoring.md)｜相关议题：[#364](https://github.com/eimsound/lazy-observe/issues/364)（项目级 RBAC 与内置自观测项目可见性）
+关联决策：[ADR 0016](../adr/0016-web-self-monitoring.md)｜相关议题：[#364](https://github.com/eimsound/lazy-observe/issues/364)（项目级 RBAC 与内置自观测项目可见性）
 
 ## 目标与完成条件
 
-- **目标**：依据 [ADR 0019](../adr/0019-web-self-monitoring.md) 为 `lazy-observe` Web 控制台接入登录后激活的前端自观测：受 `self_monitoring.enabled`（总开关，默认 `true`）、`self_monitoring.web`（默认 `true`，Errors + Web Vitals + 同源 Fetch Tracing）与 `self_monitoring.web_replay`（默认 `false`，开启时 `onErrorOnly: true` 仅报错录制）控制；启动引导全权管理 `self-monitoring-web` 项目 API Token 生命周期（开启时幂等创建并吊销历史密钥派生 Token，关闭时自动吊销）；通过 `GET /api/system/self-monitoring`（`authSessionOnly`、`Cache-Control: no-store`）仅在正常已登录会话下发配置并在登出/401 时注销清理；同步修复 `.dockerignore` 对 `sdk/browser` 的屏蔽及 `sdk/browser` `AbortError` span 语义。
+- **目标**：依据 [ADR 0016](../adr/0016-web-self-monitoring.md) 为 `lazy-observe` Web 控制台接入登录后激活的前端自观测：受 `self_monitoring.enabled`（总开关，默认 `true`）、`self_monitoring.web`（默认 `true`，Errors + Web Vitals + 同源 Fetch Tracing）与 `self_monitoring.web_replay`（默认 `false`，开启时 `onErrorOnly: true` 仅报错录制）控制；启动引导全权管理 `self-monitoring-web` 项目 API Token 生命周期（开启时幂等创建并吊销历史密钥派生 Token，关闭时自动吊销）；通过 `GET /api/system/self-monitoring`（`authSessionOnly`、`Cache-Control: no-store`）仅在正常已登录会话下发配置并在登出/401 时注销清理；同步修复 `.dockerignore` 对 `sdk/browser` 的屏蔽及 `sdk/browser` `AbortError` span 语义。
 - **范围**：
   - In scope：`self_monitoring.web` / `self_monitoring.web_replay` 配置与 Helm/示例同步、启动自动创建与自动吊销 `self-monitoring-web` Token、网关 `authSessionOnly` 配置端点与 Fiber 4 路径防放大豁免、`sdk/browser` `wrapFetch` `AbortError -> UNSET (code=0)` 修正、前端登录后激活/登出销毁/路由模板 `setPage`/ErrorBoundary/RBAC+凭据 `data-lo-block` 隔离、`.dockerignore` 与 `scripts/ci-changes.sh` 修复、`docs/` 协议与运维文档同步。
   - Out of scope：前端构建产物 Source Map 自动导入（独立议题）；项目级权限与内置自观测项目默认仅 `admin` 可见（已在 #364 独立跟踪）。

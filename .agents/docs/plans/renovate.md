@@ -1,6 +1,6 @@
 # Renovate 替代 Dependabot 与 pinned-releases
 
-决策见 ADR 0015；本文是方案、各 manager 的要点、负责人操作和 PR 审查清单。配置在 `.github/renovate.json`。
+决策见 ADR 0014；本文是方案、各 manager 的要点、负责人操作和 PR 审查清单。配置在 `.github/renovate.json`。
 依据是 2026-11-20 的调研（Renovate 44.253.4 本地 `--platform=local` 的 extract / lookup / full dry-run、`renovatebot/renovate` 文档与源码）。
 Mend 托管 App（44.249.1，Dependency Dashboard 是 issue #135）上线后做过一轮核对，据此改了 Trivy、`gomodUpdateImportPaths`、Docker Hub 时间戳、mise `go` 分组和 gomod digest（切片 `renovate-fixes-1`）；还没验证的见末尾「没验证的」。
 
@@ -114,7 +114,7 @@ Renovate 的 mise manager 只改 `mise.toml`，所以工具版本只在 `mise.to
 1. **ruleset**：进 `main` 必须 PR 且 `ci-ok` 绿。`ci.yml` 的 `pull_request` 触发不得加 `paths` 过滤（现在是裸 `pull_request:`，增量靠 `ci-changes.sh` 的 job 级 `if`），否则 Renovate 的 PR 缺 `ci-ok` 永远合不进。
 2. **Renovate 的 PR 是同仓库分支**，`pull_request` workflow 对它有仓库 secrets 访问权。现在 `ci.yml`/`bench.yml` 没有 `secrets.` 引用且 `permissions: contents: read`；以后给 `ci.yml` 加 secret 时要想到「依赖升级 PR 的安装脚本会在带 secret 的环境里跑」。
 3. **PR 年龄闸只管 Renovate 自己开的 PR**：人手改的固定点不再有年龄检查，也没有 `gh release verify`。
-4. **「是否落后上游」不再有脚本判断**（ADR 0016）：发版前在 Mend Web Portal（`https://developer.mend.io/github/eimsound/lazy-observe`）查看 pending/运行状态并确认仓库没有待合并的固定点升级（如临时启用了 Dependency Dashboard 也可在 Issue 中查看）。
+4. **「是否落后上游」不再有脚本判断**（ADR 0014）：发版前在 Mend Web Portal（`https://developer.mend.io/github/eimsound/lazy-observe`）查看 pending/运行状态并确认仓库没有待合并的固定点升级（如临时启用了 Dependency Dashboard 也可在 Issue 中查看）。
 5. **go.sum 与 entc.sum**（结论来自 `.agents/docs/research/ent-renovate.md`）：`internal/db/ent` 入库后，根模块的 `go get -t ./...` 加 `go mod tidy` 可以全自动完成（pgx、miniredis 升级实测过），gomod 照常周更、不设 Dashboard 批准。`entc.mod` 不行：Renovate 的 `go get` 只改根 `go.mod`/`go.sum`，去掉 `tools/entgen` 的 build ignore 也无法让 `entc.sum` 自动更新，所以 ent 的升级 PR（`renovate/ent`）很可能带 artifact 失败（缺 sum），需要 agent 按下面审查清单里的命令补 sum。`sdk/go` 没有生成物依赖，`gomodTidy` 正常。
    「全自动」只指 `go.mod`/`go.sum`：改了进二进制的模块版本时，`license-check` 会因 `third_party/go/THIRD_PARTY_NOTICES.txt`（带模块版本）过期变红，合并前要补一次生成（见审查清单）。
 6. **AGPL**：不要在仓库 CI 里运行 `renovate` 或 `renovate-config-validator`；配置校验靠 Mend App 对 `renovate/reconfigure` 分支的检查和本地一次性运行。
