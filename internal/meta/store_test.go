@@ -48,7 +48,7 @@ func TestArgon2IDPassword(t *testing.T) {
 func TestExpiredSessionIsRejected(t *testing.T) {
 	forEachDialect(t, func(t *testing.T, store *Store) {
 		ctx := context.Background()
-		u, err := store.CreateUser(ctx, "expired", "password", "viewer")
+		u, err := store.CreateUser(ctx, "expired", "password", RoleUser)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -411,7 +411,7 @@ func TestSQLiteDSNEnforcesConnectionPragmasAndUTCTime(t *testing.T) {
 	}
 
 	// Verify Ent default timestamps and non-UTC inputs compare consistently in UTC.
-	u, err := store.CreateUser(ctx, "tz-user", "password123", "viewer")
+	u, err := store.CreateUser(ctx, "tz-user", "password123", RoleUser)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -605,7 +605,7 @@ func TestBatchedRetentionDeletesAcrossBatchesAndNewTables(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		u, err := store.CreateUser(ctx, "retain-user", "password123", "viewer")
+		u, err := store.CreateUser(ctx, "retain-user", "password123", RoleUser)
 		if err != nil {
 			t.Fatal(err)
 		}

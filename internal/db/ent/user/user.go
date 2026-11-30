@@ -101,10 +101,8 @@ type Role string
 
 // Role values.
 const (
-	RoleAdmin  Role = "admin"
-	RoleUser   Role = "user"
-	RoleMember Role = "member"
-	RoleViewer Role = "viewer"
+	RoleAdmin Role = "admin"
+	RoleUser  Role = "user"
 )
 
 func (r Role) String() string {
@@ -114,7 +112,7 @@ func (r Role) String() string {
 // RoleValidator is a validator for the "role" field enum values. It is called by the builders before save.
 func RoleValidator(r Role) error {
 	switch r {
-	case RoleAdmin, RoleUser, RoleMember, RoleViewer:
+	case RoleAdmin, RoleUser:
 		return nil
 	default:
 		return fmt.Errorf("user: invalid enum value for role field: %q", r)

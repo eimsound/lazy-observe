@@ -112,14 +112,9 @@ func (g *Gateway) getProjectAIConfig(c fiber.Ctx) error {
 	if g.issueAI == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "issue AI service unavailable"})
 	}
-	id, ok := pathID(c, "id")
-	if !ok {
-		return nil
-	}
-	if g.store != nil {
-		if _, err := g.store.GetProject(c.Context(), id); err != nil {
-			return apiError(c, err)
-		}
+	id := currentProject(c).ID
+	if id <= 0 {
+		return badRequest(c)
 	}
 	return c.JSON(g.issueAI.svc.ProjectPolicy(id))
 }
@@ -128,14 +123,9 @@ func (g *Gateway) putProjectAIConfig(c fiber.Ctx) error {
 	if g.issueAI == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "issue AI service unavailable"})
 	}
-	id, ok := pathID(c, "id")
-	if !ok {
-		return nil
-	}
-	if g.store != nil {
-		if _, err := g.store.GetProject(c.Context(), id); err != nil {
-			return apiError(c, err)
-		}
+	id := currentProject(c).ID
+	if id <= 0 {
+		return badRequest(c)
 	}
 	var body projectAIConfigWire
 	if c.Bind().Body(&body) != nil {

@@ -49,7 +49,7 @@ func TestSystemInfoGeneratesDistinctProcessIDs(t *testing.T) {
 func TestWebSelfMonitoringConfigEndpoint(t *testing.T) {
 	t.Run("requires-active-session-and-rejects-user-token-or-must-change", func(t *testing.T) {
 		store := testStore(t)
-		activeSession := sessionCookie(t, store, "viewer-user", "password", "viewer")
+		activeSession := sessionCookie(t, store, "viewer-user", "password", meta.RoleUser)
 		userToken := userQueryToken(t, store, "token-user")
 
 		mustChangeUser, err := store.CreateUser(context.Background(), "pending-admin", "password", "admin")
@@ -145,7 +145,7 @@ func TestWebSelfMonitoringConfigEndpoint(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				store := testStore(t)
-				cookie := sessionCookie(t, store, "viewer-user", "password", "viewer")
+				cookie := sessionCookie(t, store, "viewer-user", "password", meta.RoleUser)
 				app := newMetadataTestGateway(store, Config{WebSelfMonitoring: tc.cfg}).App()
 
 				req := httptest.NewRequest(http.MethodGet, "/api/system/self-monitoring", nil)
@@ -175,7 +175,7 @@ func TestWebSelfMonitoringConfigEndpoint(t *testing.T) {
 	t.Run("enabled-returns-session-browser-config-with-replay-flag", func(t *testing.T) {
 		for _, replayEnabled := range []bool{false, true} {
 			store := testStore(t)
-			cookie := sessionCookie(t, store, "viewer-user", "password", "viewer")
+			cookie := sessionCookie(t, store, "viewer-user", "password", meta.RoleUser)
 			app := newMetadataTestGateway(store, Config{
 				WebSelfMonitoring: WebSelfMonitoringConfig{
 					Enabled:       true,

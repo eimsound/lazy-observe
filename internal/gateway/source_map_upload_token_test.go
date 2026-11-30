@@ -252,8 +252,8 @@ func TestUploadTokenAndProjectTokenAreDistinctCredentials(t *testing.T) {
 func TestSourceMapUploadTokenManagementAPIAndAudit(t *testing.T) {
 	store := testStore(t)
 	ctx := context.Background()
-	admin := sessionCookie(t, store, "sm-admin", "password", "admin")
-	member := sessionCookie(t, store, "sm-member", "password", "member")
+	admin := sessionCookie(t, store, "sm-admin", "password", meta.RoleAdmin)
+	member := sessionCookie(t, store, "sm-member", "password", meta.RoleUser)
 	blobs, err := blob.NewLocal(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -264,6 +264,7 @@ func TestSourceMapUploadTokenManagementAPIAndAudit(t *testing.T) {
 	t.Cleanup(func() { _ = gw.Shutdown() })
 	project, _ := store.CreateProject(ctx, "Site", "site")
 	other, _ := store.CreateProject(ctx, "Other", "other")
+	grantProjectMembership(t, store, project.ID, "sm-member", meta.ProjectRoleMember)
 	base := "/api/projects/" + strconv.Itoa(project.ID) + "/source-map-upload-tokens"
 
 	do := func(method, path, body string, cookie *http.Cookie) (int, []byte) {

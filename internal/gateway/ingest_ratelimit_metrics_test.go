@@ -387,11 +387,21 @@ func TestMetricsEndpointModesAndSecurityBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	viewerCookie := sessionCookie(t, store, "metrics-viewer", "password-123", "viewer")
-	memberCookie := sessionCookie(t, store, "metrics-member", "password-123", "member")
-	adminCookie := sessionCookie(t, store, "metrics-admin", "password-123", "admin")
+	viewerCookie := projectSessionCookie(t, store, project.ID, "metrics-viewer", "password-123", meta.ProjectRoleViewer)
+	memberCookie := projectSessionCookie(t, store, project.ID, "metrics-member", "password-123", meta.ProjectRoleMember)
+	adminCookie := sessionCookie(t, store, "metrics-admin", "password-123", meta.RoleAdmin)
 	adminID := mustUserID(t, store, "metrics-admin")
 	_, adminToken, err := store.CreateUserAPIToken(ctx, adminID, "metrics-admin-tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, adminScopedToken, err := store.CreateScopedUserAPIToken(
+		ctx,
+		adminID,
+		"metrics-admin-scoped-tok",
+		meta.TokenScopeSelectedProjects,
+		[]int{project.ID},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -499,6 +509,12 @@ func TestMetricsEndpointModesAndSecurityBoundaries(t *testing.T) {
 				customize:  func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+adminToken) },
 				wantStatus: http.StatusOK,
 			},
+			{
+				name:       "selected_projects admin user token rejected",
+				customize:  func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+adminScopedToken) },
+				wantStatus: http.StatusForbidden,
+				wantCode:   "project_forbidden",
+			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -574,6 +590,11 @@ func TestMetricsEndpointModesAndSecurityBoundaries(t *testing.T) {
 			{
 				name:      "admin token rejected in bearer mode",
 				customize: func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+adminToken) },
+				want:      http.StatusUnauthorized,
+			},
+			{
+				name:      "selected_projects admin token rejected in bearer mode",
+				customize: func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+adminScopedToken) },
 				want:      http.StatusUnauthorized,
 			},
 			{

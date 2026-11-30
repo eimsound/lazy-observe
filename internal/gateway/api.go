@@ -1,8 +1,11 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,6 +31,7 @@ type projectResponse struct {
 	Name      string    `json:"name"`
 	Slug      string    `json:"slug"`
 	CreatedAt time.Time `json:"created_at"`
+	Role      string    `json:"role,omitempty"`
 }
 
 type tokenResponse struct {
@@ -41,6 +45,17 @@ type tokenResponse struct {
 
 type issuedTokenResponse struct {
 	tokenResponse
+	Value string `json:"value"`
+}
+
+type userAPITokenResponse struct {
+	tokenResponse
+	ProjectScope string `json:"project_scope"`
+	ProjectIDs   []int  `json:"project_ids"`
+}
+
+type issuedUserAPITokenResponse struct {
+	userAPITokenResponse
 	Value string `json:"value"`
 }
 
@@ -92,6 +107,16 @@ func projectJSON(project management.ProjectView) projectResponse {
 	}
 }
 
+func projectAccessJSON(access account.ProjectAccess) projectResponse {
+	return projectResponse{
+		ID:        strconv.Itoa(access.Project.ID),
+		Name:      access.Project.Name,
+		Slug:      access.Project.Slug,
+		CreatedAt: access.CreatedAt,
+		Role:      access.EffectiveRole,
+	}
+}
+
 func tokenJSON(token management.ProjectTokenView) tokenResponse {
 	return tokenResponse{
 		ID:         strconv.Itoa(token.ID),
@@ -103,15 +128,38 @@ func tokenJSON(token management.ProjectTokenView) tokenResponse {
 	}
 }
 
-func userAPITokenJSON(token account.Token) tokenResponse {
-	return tokenResponse{
-		ID:         strconv.Itoa(token.ID),
-		Name:       token.Name,
-		Prefix:     token.Prefix,
-		CreatedAt:  token.CreatedAt,
-		LastUsedAt: token.LastUsedAt,
-		Revoked:    token.Revoked,
+func userAPITokenJSON(token account.Token) userAPITokenResponse {
+	projectIDs := make([]int, len(token.ProjectIDs))
+	copy(projectIDs, token.ProjectIDs)
+	scope := token.ProjectScope
+	if scope == "" {
+		scope = meta.TokenScopeAllAccessible
 	}
+	return userAPITokenResponse{
+		tokenResponse: tokenResponse{
+			ID:         strconv.Itoa(token.ID),
+			Name:       token.Name,
+			Prefix:     token.Prefix,
+			CreatedAt:  token.CreatedAt,
+			LastUsedAt: token.LastUsedAt,
+			Revoked:    token.Revoked,
+		},
+		ProjectScope: scope,
+		ProjectIDs:   projectIDs,
+	}
+}
+
+func decodeStrictJSON(raw []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return errors.New("unexpected trailing JSON data")
+	}
+	return nil
 }
 
 func (g *Gateway) login(c fiber.Ctx) error {
@@ -243,7 +291,7 @@ func (g *Gateway) listCurrentUserTokens(c fiber.Ctx) error {
 	if err != nil {
 		return accountAPIError(c, err)
 	}
-	response := make([]tokenResponse, 0, len(tokens))
+	response := make([]userAPITokenResponse, 0, len(tokens))
 	for _, token := range tokens {
 		response = append(response, userAPITokenJSON(token))
 	}
@@ -253,9 +301,11 @@ func (g *Gateway) listCurrentUserTokens(c fiber.Ctx) error {
 func (g *Gateway) createCurrentUserToken(c fiber.Ctx) error {
 	u, _ := c.Locals(userLocal).(meta.UserInfo)
 	var body struct {
-		Name string `json:"name"`
+		Name         string  `json:"name"`
+		ProjectScope string  `json:"project_scope"`
+		ProjectIDs   []apiID `json:"project_ids"`
 	}
-	if c.Bind().Body(&body) != nil || strings.TrimSpace(body.Name) == "" {
+	if decodeStrictJSON(requestBody(c), &body) != nil || strings.TrimSpace(body.Name) == "" {
 		g.auditManagement(
 			c,
 			auditEvent{
@@ -270,14 +320,46 @@ func (g *Gateway) createCurrentUserToken(c fiber.Ctx) error {
 		return badRequest(c)
 	}
 	name := strings.TrimSpace(body.Name)
-	issued, err := g.account.IssueUserToken(c.Context(), accountUser(u), name)
+	var projectIDs []int
+	if len(body.ProjectIDs) > 0 {
+		projectIDs = make([]int, 0, len(body.ProjectIDs))
+		for _, id := range body.ProjectIDs {
+			projectIDs = append(projectIDs, int(id))
+		}
+	}
+	info, value, err := g.account.CreateScopedAPIToken(
+		c.Context(),
+		currentSubject(c),
+		name,
+		body.ProjectScope,
+		projectIDs,
+	)
 	if err != nil {
 		g.auditAccountFacts(c, account.Facts(err))
 		return accountAPIError(c, err)
 	}
-	g.auditAccountFacts(c, issued.Facts)
-	return c.Status(fiber.StatusCreated).
-		JSON(issuedTokenResponse{tokenResponse: userAPITokenJSON(issued.Token), Value: issued.Value})
+	g.auditAccountFacts(c, account.AuditFacts{
+		Action:        "user_api_token.create",
+		ActorUsername: u.Username,
+		TargetType:    "user_api_token",
+		TargetID:      info.ID,
+		TargetName:    info.Name,
+		TargetRole:    u.Role,
+		Success:       true,
+	})
+	return c.Status(fiber.StatusCreated).JSON(issuedUserAPITokenResponse{
+		userAPITokenResponse: userAPITokenJSON(account.Token{
+			ID:           info.ID,
+			Name:         info.Name,
+			Prefix:       info.Prefix,
+			Revoked:      info.Revoked,
+			CreatedAt:    info.CreatedAt,
+			LastUsedAt:   info.LastUsedAt,
+			ProjectScope: info.ProjectScope,
+			ProjectIDs:   info.ProjectIDs,
+		}),
+		Value: value,
+	})
 }
 
 func (g *Gateway) revokeCurrentUserToken(c fiber.Ctx) error {
@@ -305,36 +387,36 @@ func (g *Gateway) revokeCurrentUserToken(c fiber.Ctx) error {
 }
 
 func (g *Gateway) listProjects(c fiber.Ctx) error {
-	projects, err := g.management.ListProjects(c.Context())
+	if g.account == nil {
+		return c.Status(fiber.StatusServiceUnavailable).
+			JSON(fiber.Map{"code": "service_unavailable", "error": "account service unavailable"})
+	}
+	projects, err := g.account.ListAccessibleProjects(c.Context(), currentSubject(c))
 	if err != nil {
-		return managementAPIError(c, err)
+		return accountAPIError(c, err)
 	}
 	response := make([]projectResponse, 0, len(projects))
-	for _, project := range projects {
-		response = append(response, projectJSON(project))
+	for _, access := range projects {
+		response = append(response, projectAccessJSON(access))
 	}
 	return c.JSON(response)
 }
 
 func (g *Gateway) getProject(c fiber.Ctx) error {
-	id, ok := pathID(c, "id")
-	if !ok {
-		return nil
+	access := currentProjectAccess(c)
+	if access.Project.ID <= 0 {
+		return badRequest(c)
 	}
-	p, err := g.management.GetProject(c.Context(), id)
-	if err != nil {
-		return managementAPIError(c, err)
-	}
-	return c.JSON(projectJSON(p))
+	return c.JSON(projectAccessJSON(access))
 }
 
 func (g *Gateway) getProjectAlertConfig(c fiber.Ctx) error {
 	if g.alerts == nil {
 		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "alert service unavailable"})
 	}
-	id, ok := pathID(c, "id")
-	if !ok {
-		return nil
+	id := currentProject(c).ID
+	if id <= 0 {
+		return badRequest(c)
 	}
 	config, err := g.alerts.GetProjectAlertConfig(c.Context(), id)
 	if err != nil {
@@ -347,9 +429,9 @@ func (g *Gateway) putProjectAlertConfig(c fiber.Ctx) error {
 	if g.alerts == nil {
 		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "alert service unavailable"})
 	}
-	id, ok := pathID(c, "id")
-	if !ok {
-		return nil
+	id := currentProject(c).ID
+	if id <= 0 {
+		return badRequest(c)
 	}
 	audit := auditEvent{
 		Action:     "project_alert_config.update",
@@ -397,18 +479,9 @@ func (g *Gateway) createProject(c fiber.Ctx) error {
 }
 
 func (g *Gateway) updateProject(c fiber.Ctx) error {
-	id, ok := pathID(c, "id")
-	if !ok {
-		g.auditManagement(
-			c,
-			auditEvent{
-				Action:        "project.update",
-				TargetType:    "project",
-				Success:       false,
-				FailureReason: "invalid_target_id",
-			},
-		)
-		return nil
+	id := currentProject(c).ID
+	if id <= 0 {
+		return badRequest(c)
 	}
 	var body struct{ Name, Slug string }
 	invalid := c.Bind().Body(&body) != nil
@@ -424,18 +497,9 @@ func (g *Gateway) updateProject(c fiber.Ctx) error {
 }
 
 func (g *Gateway) deleteProject(c fiber.Ctx) error {
-	id, ok := pathID(c, "id")
-	if !ok {
-		g.auditManagement(
-			c,
-			auditEvent{
-				Action:        "project.delete",
-				TargetType:    "project",
-				Success:       false,
-				FailureReason: "invalid_target_id",
-			},
-		)
-		return nil
+	id := currentProject(c).ID
+	if id <= 0 {
+		return badRequest(c)
 	}
 	facts, err := g.management.DeleteProject(c.Context(), id)
 	g.auditManagementFacts(c, facts)
@@ -492,9 +556,9 @@ func (g *Gateway) deleteProject(c fiber.Ctx) error {
 }
 
 func (g *Gateway) listProjectAPITokens(c fiber.Ctx) error {
-	id, ok := pathID(c, "id")
-	if !ok {
-		return nil
+	id := currentProject(c).ID
+	if id <= 0 {
+		return badRequest(c)
 	}
 	tokens, err := g.management.ListProjectTokens(c.Context(), id)
 	if err != nil {
@@ -508,18 +572,9 @@ func (g *Gateway) listProjectAPITokens(c fiber.Ctx) error {
 }
 
 func (g *Gateway) createProjectAPIToken(c fiber.Ctx) error {
-	id, ok := pathID(c, "id")
-	if !ok {
-		g.auditManagement(
-			c,
-			auditEvent{
-				Action:        "project_api_token.create",
-				TargetType:    "project_api_token",
-				Success:       false,
-				FailureReason: "invalid_project_id",
-			},
-		)
-		return nil
+	id := currentProject(c).ID
+	if id <= 0 {
+		return badRequest(c)
 	}
 	var body struct {
 		Name string `json:"name"`
@@ -539,18 +594,9 @@ func (g *Gateway) createProjectAPIToken(c fiber.Ctx) error {
 }
 
 func (g *Gateway) revokeProjectAPIToken(c fiber.Ctx) error {
-	projectID, ok := pathID(c, "id")
-	if !ok {
-		g.auditManagement(
-			c,
-			auditEvent{
-				Action:        "project_api_token.revoke",
-				TargetType:    "project_api_token",
-				Success:       false,
-				FailureReason: "invalid_project_id",
-			},
-		)
-		return nil
+	projectID := currentProject(c).ID
+	if projectID <= 0 {
+		return badRequest(c)
 	}
 	tokenID, err := strconv.Atoi(c.Params("tokenID"))
 	if err != nil || tokenID <= 0 {
@@ -566,9 +612,9 @@ func (g *Gateway) revokeProjectAPIToken(c fiber.Ctx) error {
 }
 
 func (g *Gateway) listSourceMapUploadTokens(c fiber.Ctx) error {
-	id, ok := pathID(c, "id")
-	if !ok {
-		return nil
+	id := currentProject(c).ID
+	if id <= 0 {
+		return badRequest(c)
 	}
 	tokens, err := g.management.ListSourceMapUploadTokens(c.Context(), id)
 	if err != nil {
@@ -582,18 +628,9 @@ func (g *Gateway) listSourceMapUploadTokens(c fiber.Ctx) error {
 }
 
 func (g *Gateway) createSourceMapUploadToken(c fiber.Ctx) error {
-	id, ok := pathID(c, "id")
-	if !ok {
-		g.auditManagement(
-			c,
-			auditEvent{
-				Action:        "source_map_upload_token.create",
-				TargetType:    "source_map_upload_token",
-				Success:       false,
-				FailureReason: "invalid_project_id",
-			},
-		)
-		return nil
+	id := currentProject(c).ID
+	if id <= 0 {
+		return badRequest(c)
 	}
 	var body struct {
 		Name string `json:"name"`
@@ -614,18 +651,9 @@ func (g *Gateway) createSourceMapUploadToken(c fiber.Ctx) error {
 }
 
 func (g *Gateway) revokeSourceMapUploadToken(c fiber.Ctx) error {
-	projectID, ok := pathID(c, "id")
-	if !ok {
-		g.auditManagement(
-			c,
-			auditEvent{
-				Action:        "source_map_upload_token.revoke",
-				TargetType:    "source_map_upload_token",
-				Success:       false,
-				FailureReason: "invalid_project_id",
-			},
-		)
-		return nil
+	projectID := currentProject(c).ID
+	if projectID <= 0 {
+		return badRequest(c)
 	}
 	tokenID, err := strconv.Atoi(c.Params("tokenID"))
 	if err != nil || tokenID <= 0 {

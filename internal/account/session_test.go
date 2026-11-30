@@ -27,11 +27,11 @@ func TestSessionAdaptersShareOpaqueReferenceContract(t *testing.T) {
 	redisClient := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
 	t.Cleanup(func() { _ = redisClient.Close() })
 
-	owner, err := store.CreateUser(t.Context(), "owner", "password", "member")
+	owner, err := store.CreateUser(t.Context(), "owner", "password", meta.RoleUser)
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := store.CreateUser(t.Context(), "other", "password", "member")
+	other, err := store.CreateUser(t.Context(), "other", "password", meta.RoleUser)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestLegacyLosPrefixedSessionsRemainCompatible(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	owner, err := store.CreateUser(t.Context(), "legacy-owner", "password", "member")
+	owner, err := store.CreateUser(t.Context(), "legacy-owner", "password", meta.RoleUser)
 	if err != nil {
 		t.Fatal(err)
 	}

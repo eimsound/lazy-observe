@@ -5,13 +5,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/eimsound/lazy-observe/internal/meta"
 )
 
 // Every cookie-authenticated mutation under /api/auth must pass the
 // double-submit CSRF check; login itself cannot (there is no session yet).
 func TestAuthMutationsRequireCSRF(t *testing.T) {
 	store := testStore(t)
-	cookie := sessionCookie(t, store, "csrf-user", "password", "member")
+	cookie := sessionCookie(t, store, "csrf-user", "password", meta.RoleUser)
 	app := newMetadataTestGateway(store, Config{Tokens: store, Store: store, RequireCSRF: true}).App()
 	for _, test := range []struct{ method, target, body string }{
 		{http.MethodPost, "/api/auth/tokens", `{"name":"cli"}`},

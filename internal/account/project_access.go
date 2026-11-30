@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/eimsound/lazy-observe/internal/meta"
 )
@@ -22,6 +23,7 @@ type AccessSubject struct {
 // ProjectAccess pairs a resolved project with the subject's effective role inside it.
 type ProjectAccess struct {
 	Project       meta.ProjectInfo
+	CreatedAt     time.Time
 	EffectiveRole string
 }
 
@@ -75,7 +77,12 @@ func (m *Manager) ResolveProjectAccessByID(
 		}
 		return ProjectAccess{}, unavailable("resolve_project", AuditFacts{}, err)
 	}
-	return m.resolveProjectAccess(ctx, subject, meta.ProjectInfo{ID: proj.ID, Name: proj.Name, Slug: proj.Slug})
+	access, err := m.resolveProjectAccess(ctx, subject, meta.ProjectInfo{ID: proj.ID, Name: proj.Name, Slug: proj.Slug})
+	if err != nil {
+		return ProjectAccess{}, err
+	}
+	access.CreatedAt = proj.CreatedAt
+	return access, nil
 }
 
 // ResolveProjectAccessBySlug verifies project existence by slug and then computes
@@ -199,6 +206,7 @@ func (m *Manager) ListAccessibleProjects(ctx context.Context, subject AccessSubj
 		}
 		result = append(result, ProjectAccess{
 			Project:       meta.ProjectInfo{ID: p.ID, Name: p.Name, Slug: p.Slug},
+			CreatedAt:     p.CreatedAt,
 			EffectiveRole: role,
 		})
 	}
@@ -218,33 +226,45 @@ func (m *Manager) CreateScopedAPIToken(
 	if projectScope == "" {
 		projectScope = meta.TokenScopeAllAccessible
 	}
+	facts := AuditFacts{
+		Action:     "user_api_token.create",
+		TargetType: "user_api_token",
+		TargetName: name,
+		TargetRole: subject.GlobalRole,
+	}
 	if subject.UserID <= 0 || name == "" {
-		return meta.UserAPITokenInfo{}, "", &Error{Code: CodeInvalidRequest, Stage: "create_scoped_api_token"}
+		_, err := failure(facts, CodeInvalidRequest, "invalid_request", nil)
+		return meta.UserAPITokenInfo{}, "", err
 	}
 	if subject.TokenScope != "" &&
 		subject.TokenScope != meta.TokenScopeAllAccessible &&
 		subject.TokenScope != meta.TokenScopeSelectedProjects {
-		return meta.UserAPITokenInfo{}, "", &Error{Code: CodeProjectForbidden, Stage: "create_scoped_api_token"}
+		_, err := failure(facts, CodeProjectForbidden, string(CodeProjectForbidden), nil)
+		return meta.UserAPITokenInfo{}, "", err
 	}
 
 	var deduped []int
 	switch projectScope {
 	case meta.TokenScopeAllAccessible:
 		if len(projectIDs) > 0 {
-			return meta.UserAPITokenInfo{}, "", &Error{Code: CodeInvalidRequest, Stage: "create_scoped_api_token"}
+			_, err := failure(facts, CodeInvalidRequest, "invalid_request", nil)
+			return meta.UserAPITokenInfo{}, "", err
 		}
 		if subject.TokenScope == meta.TokenScopeSelectedProjects {
-			return meta.UserAPITokenInfo{}, "", &Error{Code: CodeProjectForbidden, Stage: "create_scoped_api_token"}
+			_, err := failure(facts, CodeProjectForbidden, string(CodeProjectForbidden), nil)
+			return meta.UserAPITokenInfo{}, "", err
 		}
 	case meta.TokenScopeSelectedProjects:
 		if len(projectIDs) == 0 {
-			return meta.UserAPITokenInfo{}, "", &Error{Code: CodeInvalidRequest, Stage: "create_scoped_api_token"}
+			_, err := failure(facts, CodeInvalidRequest, "invalid_request", nil)
+			return meta.UserAPITokenInfo{}, "", err
 		}
 		seen := make(map[int]struct{}, len(projectIDs))
 		deduped = make([]int, 0, len(projectIDs))
 		for _, pid := range projectIDs {
 			if pid <= 0 {
-				return meta.UserAPITokenInfo{}, "", &Error{Code: CodeInvalidRequest, Stage: "create_scoped_api_token"}
+				_, err := failure(facts, CodeInvalidRequest, "invalid_request", nil)
+				return meta.UserAPITokenInfo{}, "", err
 			}
 			if _, ok := seen[pid]; ok {
 				continue
@@ -259,13 +279,10 @@ func (m *Manager) CreateScopedAPIToken(
 			proj, err := m.metadata.GetProject(ctx, pid)
 			if err != nil {
 				if meta.IsNotFound(err) {
-					return meta.UserAPITokenInfo{}, "", &Error{
-						Code:  CodeProjectNotFound,
-						Stage: "create_scoped_api_token",
-						Cause: err,
-					}
+					_, notFoundErr := failure(facts, CodeProjectNotFound, string(CodeProjectNotFound), err)
+					return meta.UserAPITokenInfo{}, "", notFoundErr
 				}
-				return meta.UserAPITokenInfo{}, "", unavailable("create_scoped_api_token", AuditFacts{}, err)
+				return meta.UserAPITokenInfo{}, "", unavailable("create_scoped_api_token", facts, err)
 			}
 			resolvedProjects = append(
 				resolvedProjects,
@@ -274,16 +291,22 @@ func (m *Manager) CreateScopedAPIToken(
 		}
 		for _, proj := range resolvedProjects {
 			if _, err := m.resolveProjectAccess(ctx, subject, proj); err != nil {
-				return meta.UserAPITokenInfo{}, "", err
+				code := Code(err)
+				if code == CodeUnavailable {
+					return meta.UserAPITokenInfo{}, "", unavailable("create_scoped_api_token", facts, err)
+				}
+				_, accessErr := failure(facts, code, string(code), err)
+				return meta.UserAPITokenInfo{}, "", accessErr
 			}
 		}
 	default:
-		return meta.UserAPITokenInfo{}, "", &Error{Code: CodeInvalidRequest, Stage: "create_scoped_api_token"}
+		_, err := failure(facts, CodeInvalidRequest, "invalid_request", nil)
+		return meta.UserAPITokenInfo{}, "", err
 	}
 
 	info, value, err := m.metadata.CreateScopedUserAPIToken(ctx, subject.UserID, name, projectScope, deduped)
 	if err != nil {
-		return meta.UserAPITokenInfo{}, "", classify("create_scoped_api_token", AuditFacts{}, err)
+		return meta.UserAPITokenInfo{}, "", classify("create_scoped_api_token", facts, err)
 	}
 	return info, value, nil
 }

@@ -72,7 +72,7 @@ func TestNamedProjectAPITokenLifecycle(t *testing.T) {
 func TestUserAPITokenLifecycle(t *testing.T) {
 	forEachDialect(t, func(t *testing.T, store *Store) {
 		ctx := context.Background()
-		u, err := store.CreateUser(ctx, "token-user", "password", "member")
+		u, err := store.CreateUser(ctx, "token-user", "password", RoleUser)
 		if err != nil {
 			t.Fatal(err)
 		}

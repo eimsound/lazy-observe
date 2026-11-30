@@ -342,9 +342,9 @@ Every read authenticates as a user, never as a project. A project API token (`lo
 Reads accept one of two user credentials:
 
 - The browser session cookie (`lss_...`).
-- A user API token (`lou_...`) sent in `Authorization: Bearer ...`, with the project chosen by `X-LO-Project: <slug>`. Without that header, the gateway queries the `default` project.
+- A user API token (`lou_...`) sent in `Authorization: Bearer ...`, with the project chosen by `X-LO-Project: <slug>`. Without that header, project-scoped routes target the `default` project.
 
-Create a user API token in **Account settings > Personal API tokens** (top-right user menu, `/account`); the secret displays once. The HTTP equivalent is `POST /api/auth/tokens` with a session cookie and the `X-CSRF-Token` double-submit header. A user API token inherits the issuing user's current role (`admin`, `member`, or `viewer`), so an admin token reaches admin-only routes.
+Global account roles are `admin` and `user`. Every project (including `default` and `lazy-observe`) is visible to `user` accounts only through explicit per-project `member` or `viewer` memberships (`403 project_forbidden` if unassigned, `404 project_not_found` if nonexistent), while `GET /api/system/info` stays readable for any authenticated user. Create a user API token in **Account settings > Personal API tokens** (top-right user menu, `/account`); the secret displays once. The HTTP equivalent is `POST /api/auth/tokens` with a session cookie and `X-CSRF-Token`, optionally passing `project_scope: "selected_projects"` and `project_ids` to restrict the token to a subset of projects the caller can access (effective access is always the intersection, failing closed to zero projects if all bound projects are deleted). A user API token inherits the issuing user's global role and target project's effective role, except that `selected_projects` `lou_` tokens are denied (`403 project_forbidden`) on instance-wide admin endpoints (`/api/users*`, `/api/audit`, `/api/ai/settings`, `POST /api/ai/test`, `POST /api/projects`, global notification channel mutations/tests, `/api/system/error-inbox`, and `/metrics`), even when issued by a global `admin`.
 
 ### Prometheus-compatible queries
 

@@ -67,7 +67,7 @@ func TestChangePasswordRemovesGeneratedInitialPasswordFile(t *testing.T) {
 // password change makes it obsolete.
 func TestChangePasswordKeepsInitialPasswordFileForOtherUsers(t *testing.T) {
 	store := testStore(t)
-	cookie := sessionCookie(t, store, "member", "password", "member")
+	cookie := sessionCookie(t, store, "member", "password", meta.RoleUser)
 	path := writeInitialAdminPasswordFile(t)
 
 	resp := changeOwnPassword(t, Config{InitialAdminPasswordFile: path}, store, cookie)

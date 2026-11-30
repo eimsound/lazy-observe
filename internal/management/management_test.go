@@ -72,23 +72,25 @@ func TestManagementValidationRulesAreConsistentAcrossEntryPoints(t *testing.T) {
 	manager, _ := testManager(t)
 	ctx := context.Background()
 
-	// CreateUser enforces username, password length, and role.
-	if _, _, err := manager.CreateUser(ctx, CreateUserInput{Password: "short", Role: "member"}); !IsErrorKind(
+	// CreateUser enforces username, password length, and strict (admin, user) global role.
+	if _, _, err := manager.CreateUser(ctx, CreateUserInput{Password: "short", Role: meta.RoleUser}); !IsErrorKind(
 		err,
 		ErrorInvalidInput,
 	) {
 		t.Fatalf("short password: err = %v, want invalid input", err)
 	}
+	for _, badRole := range []string{"superuser", "member", "viewer"} {
+		if _, _, err := manager.CreateUser(
+			ctx,
+			CreateUserInput{Username: "bad-role-" + badRole, Password: "long-enough", Role: badRole},
+		); !IsErrorKind(err, ErrorInvalidInput) {
+			t.Fatalf("invalid role %q: err = %v, want invalid input", badRole, err)
+		}
+	}
 	if _, _, err := manager.CreateUser(
 		ctx,
-		CreateUserInput{Username: "ok", Password: "long-enough", Role: "superuser"},
+		CreateUserInput{Password: "long-enough", Role: meta.RoleUser},
 	); !IsErrorKind(
-		err,
-		ErrorInvalidInput,
-	) {
-		t.Fatalf("invalid role: err = %v, want invalid input", err)
-	}
-	if _, _, err := manager.CreateUser(ctx, CreateUserInput{Password: "long-enough", Role: "member"}); !IsErrorKind(
 		err,
 		ErrorInvalidInput,
 	) {
@@ -98,16 +100,18 @@ func TestManagementValidationRulesAreConsistentAcrossEntryPoints(t *testing.T) {
 	// UpdateUser enforces the same rules for the fields it touches.
 	created, _, err := manager.CreateUser(
 		ctx,
-		CreateUserInput{Username: "validate-me", Password: "long-enough", Role: "member"},
+		CreateUserInput{Username: "validate-me", Password: "long-enough", Role: meta.RoleUser},
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := manager.UpdateUser(ctx, UpdateUserInput{ID: created.ID, Role: "owner"}); !IsErrorKind(
-		err,
-		ErrorInvalidInput,
-	) {
-		t.Fatalf("update invalid role: err = %v, want invalid input", err)
+	for _, badRole := range []string{"owner", "member", "viewer"} {
+		if _, _, err := manager.UpdateUser(ctx, UpdateUserInput{ID: created.ID, Role: badRole}); !IsErrorKind(
+			err,
+			ErrorInvalidInput,
+		) {
+			t.Fatalf("update invalid role %q: err = %v, want invalid input", badRole, err)
+		}
 	}
 	if _, _, err := manager.UpdateUser(ctx, UpdateUserInput{ID: created.ID, Password: "short"}); !IsErrorKind(
 		err,
@@ -230,7 +234,7 @@ func TestUserManagementRevokesSessionsAndProtectsLastAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, facts, err := manager.UpdateUser(ctx, UpdateUserInput{ID: admin.ID, Role: "member"}); !IsErrorKind(
+	if _, facts, err := manager.UpdateUser(ctx, UpdateUserInput{ID: admin.ID, Role: meta.RoleUser}); !IsErrorKind(
 		err,
 		ErrorProtected,
 	) || facts.FailureReason != "protected_last_admin" {
@@ -244,19 +248,19 @@ func TestUserManagementRevokesSessionsAndProtectsLastAdmin(t *testing.T) {
 		t.Fatalf("protected sole admin session unexpectedly revoked: %v", err)
 	}
 
-	member, _, err := manager.CreateUser(ctx, CreateUserInput{
-		Username: "alice", Password: "password-123", Role: "member",
+	regular, _, err := manager.CreateUser(ctx, CreateUserInput{
+		Username: "alice", Password: "password-123", Role: meta.RoleUser,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok1, err := sessions.Create(ctx, member.ID, now, now.Add(time.Hour))
+	tok1, err := sessions.Create(ctx, regular.ID, now, now.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := manager.UpdateUser(
 		ctx,
-		UpdateUserInput{ID: member.ID, Password: "reset-password-456"},
+		UpdateUserInput{ID: regular.ID, Password: "reset-password-456"},
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -264,22 +268,25 @@ func TestUserManagementRevokesSessionsAndProtectsLastAdmin(t *testing.T) {
 		t.Fatalf("session survived admin password reset: err=%v", err)
 	}
 
-	tok2, err := sessions.Create(ctx, member.ID, now, now.Add(time.Hour))
+	if _, _, err := manager.UpdateUser(ctx, UpdateUserInput{ID: regular.ID, Role: meta.RoleAdmin}); err != nil {
+		t.Fatal(err)
+	}
+	tok2, err := sessions.Create(ctx, regular.ID, now, now.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := manager.UpdateUser(ctx, UpdateUserInput{ID: member.ID, Role: "viewer"}); err != nil {
+	if _, _, err := manager.UpdateUser(ctx, UpdateUserInput{ID: regular.ID, Role: meta.RoleUser}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := sessions.Authenticate(ctx, tok2, now); !errors.Is(err, account.ErrSessionNotFound) {
 		t.Fatalf("session survived role downgrade: err=%v", err)
 	}
 
-	tok3, err := sessions.Create(ctx, member.ID, now, now.Add(time.Hour))
+	tok3, err := sessions.Create(ctx, regular.ID, now, now.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := manager.DeleteUser(ctx, member.ID); err != nil {
+	if _, err := manager.DeleteUser(ctx, regular.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := sessions.Authenticate(ctx, tok3, now); !errors.Is(err, account.ErrSessionNotFound) {
@@ -298,12 +305,12 @@ func TestUpdateAndDeleteUserReportSessionRevocationFailure(t *testing.T) {
 	manager.WithSessions(failingSessionRevoker{err: errors.New("redis down")})
 
 	if _, _, err := manager.CreateUser(ctx, CreateUserInput{
-		Username: "admin-rev", Password: "password-123", Role: "admin",
+		Username: "admin-rev", Password: "password-123", Role: meta.RoleAdmin,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	member, _, err := manager.CreateUser(ctx, CreateUserInput{
-		Username: "member-rev", Password: "password-123", Role: "member",
+	secondAdmin, _, err := manager.CreateUser(ctx, CreateUserInput{
+		Username: "member-rev", Password: "password-123", Role: meta.RoleAdmin,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -311,19 +318,19 @@ func TestUpdateAndDeleteUserReportSessionRevocationFailure(t *testing.T) {
 
 	if _, facts, err := manager.UpdateUser(
 		ctx,
-		UpdateUserInput{ID: member.ID, Password: "new-password-456"},
+		UpdateUserInput{ID: secondAdmin.ID, Password: "new-password-456"},
 	); !IsErrorKind(err, ErrorUnavailable) || facts.FailureReason != "session_revoke_failed" {
 		t.Fatalf("password reset revoke failure: err=%v facts=%#v", err, facts)
 	}
 
 	if _, facts, err := manager.UpdateUser(
 		ctx,
-		UpdateUserInput{ID: member.ID, Role: "viewer"},
+		UpdateUserInput{ID: secondAdmin.ID, Role: meta.RoleUser},
 	); !IsErrorKind(err, ErrorUnavailable) || facts.FailureReason != "session_revoke_failed" {
 		t.Fatalf("role downgrade revoke failure: err=%v facts=%#v", err, facts)
 	}
 
-	if facts, err := manager.DeleteUser(ctx, member.ID); !IsErrorKind(err, ErrorUnavailable) ||
+	if facts, err := manager.DeleteUser(ctx, secondAdmin.ID); !IsErrorKind(err, ErrorUnavailable) ||
 		facts.FailureReason != "session_revoke_failed" {
 		t.Fatalf("delete user revoke failure: err=%v facts=%#v", err, facts)
 	}

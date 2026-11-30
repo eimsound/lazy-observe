@@ -342,9 +342,9 @@ Standalone 模式下，指标、日志与链路的保留周期由外部存储自
 读取请求支持以下两种用户凭据之一：
 
 - 浏览器会话 Cookie（`lss_...`）；
-- 用户 API Token（`lou_...`），通过 `Authorization: Bearer ...` 传递，并配合 `X-LO-Project: <slug>` 指定目标项目。未传该请求头时默认查询 `default` 项目。
+- 用户 API Token（`lou_...`），通过 `Authorization: Bearer ...` 传递，并配合 `X-LO-Project: <slug>` 指定目标项目。未传该请求头时项目作用域接口默认目标为 `default` 项目。
 
-在 **账户设置 → 个人 API Token**（右上角用户菜单，`/account`）中创建用户 API Token，明文仅展示一次。对应的 HTTP 接口为 `POST /api/auth/tokens`（需携带会话 Cookie 与 `X-CSRF-Token` 双重提交头）。用户 API Token 继承签发用户的当前角色（`admin`、`member` 或 `viewer`），管理员签发的 Token 可访问管理员专属接口。
+全局账号角色只有 `admin` 与 `user` 两档。所有项目（包含 `default` 与 `lazy-observe`）对普通 `user` 均采用显式授权（通过项目成员分配 `member` 或 `viewer`；未授权返回 `403 project_forbidden`，项目不存在返回 `404 project_not_found`），而 `GET /api/system/info` 在任意已登录账号无项目权限时仍可读。在 **账户设置 → 个人 API Token**（右上角用户菜单，`/account`）中创建用户 API Token，明文仅展示一次。对应的 HTTP 接口为 `POST /api/auth/tokens`（需携带会话 Cookie 与 `X-CSRF-Token` 双重提交头），并可选传入 `project_scope: "selected_projects"` 与 `project_ids` 将 Token 限制到当前可访问的项目子集（生效范围始终取用户当前可访问项目与 `project_ids` 的交集，所绑项目全部删除时严格降为 0 个项目，fail-closed）。用户 API Token 继承签发用户的全局角色及目标项目中的有效角色；但 `selected_projects` 作用域的 `lou_` Token 即使由全局 `admin` 签发，在全局管理员端点（`/api/users*`、`/api/audit`、`/api/ai/settings`、`POST /api/ai/test`、`POST /api/projects`、全局通知渠道变更/测试、`/api/system/error-inbox` 与 `/metrics`）上也会被拒绝（返回 `403 project_forbidden`）。
 
 ### Prometheus 兼容查询
 

@@ -24,11 +24,11 @@ func TestCurrentUserProfileAndTokenBehavior(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	stored, err := store.CreateUser(t.Context(), "account-owner", "password", "member")
+	stored, err := store.CreateUser(t.Context(), "account-owner", "password", meta.RoleUser)
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := store.CreateUser(t.Context(), "other-owner", "password", "member")
+	other, err := store.CreateUser(t.Context(), "other-owner", "password", meta.RoleUser)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestSessionRevokeFailureFactsReportFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	stored, err := store.CreateUser(t.Context(), "revoke-owner", "password", "member")
+	stored, err := store.CreateUser(t.Context(), "revoke-owner", "password", meta.RoleUser)
 	if err != nil {
 		t.Fatal(err)
 	}

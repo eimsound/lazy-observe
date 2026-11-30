@@ -46,7 +46,12 @@ func TestNativeTLSLoopbackE2E(t *testing.T) {
 	if _, err := store.CreateProject(context.Background(), "Default", "default"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.CreateUser(context.Background(), "admin", "tls-e2e-password", "admin"); err != nil {
+	adminUser, err := store.CreateUser(context.Background(), "admin", "tls-e2e-password", meta.RoleAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, adminToken, err := store.CreateUserAPIToken(context.Background(), adminUser.ID, "tls-admin-reader")
+	if err != nil {
 		t.Fatal(err)
 	}
 	readerToken := userQueryToken(t, store, "tls-reader")
@@ -119,7 +124,7 @@ func TestNativeTLSLoopbackE2E(t *testing.T) {
 	// Self-monitoring exports gateway HTTP metrics to the built-in project; the
 	// healthz polling above produced some.
 	selfMetrics := base + "/api/v1/query?" + url.Values{"query": {`count({__name__=~".+"})`}}.Encode()
-	self := e2eReader{token: readerToken, project: meta.SelfMonitoringProjectSlug}
+	self := e2eReader{token: adminToken, project: meta.SelfMonitoringProjectSlug}
 	waitFor(t, 45*time.Second, func() bool {
 		_, ok := metricScalar(authorizedGet(t, client, selfMetrics, self))
 		return ok

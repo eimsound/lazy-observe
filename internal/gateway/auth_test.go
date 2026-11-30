@@ -48,29 +48,112 @@ func testAccount(store *meta.Store, options account.Options) *account.Manager {
 }
 
 // newTestGateway builds a gateway around fakes. Unless a test supplies its own
-// Account, any "lou_" bearer authenticates as a viewer (queryTestAccount), and
-// a fakeTokens-backed gateway resolves every X-LO-Project slug to the fake
+// Account, any "lou_" bearer authenticates as a project viewer (queryTestAccount),
+// and a fakeTokens-backed gateway resolves every X-LO-Project slug to the fake
 // token's project. Tests therefore use "lou_valid": ingest routes accept it via
 // fakeTokens and query routes via the user-token path, as in production where
 // project tokens are ingest-only.
 func newTestGateway(cfg Config) *Gateway {
 	wireMetadataCapabilities(&cfg)
-	if cfg.Account == nil {
-		cfg.Account = queryTestAccount{}
-	}
 	if tokens, ok := cfg.Tokens.(*fakeTokens); ok && cfg.Store == nil {
 		cfg.Store = fakeProjectStore{tokens: tokens}
+	}
+	if cfg.Account == nil {
+		cfg.Account = queryTestAccount{store: cfg.Store}
+	} else if qt, ok := cfg.Account.(queryTestAccount); ok && qt.store == nil {
+		qt.store = cfg.Store
+		cfg.Account = qt
 	}
 	return New(cfg)
 }
 
-type queryTestAccount struct{ unavailableTestAccount }
+type queryTestAccount struct {
+	unavailableTestAccount
+	store ManagementStore
+}
 
 func (queryTestAccount) AuthenticateUserToken(_ context.Context, token string) (account.User, error) {
 	if strings.HasPrefix(token, "lou_") {
-		return account.User{ID: 1, Username: "query-test", Role: "viewer"}, nil
+		return account.User{ID: 1, Username: "query-test", Role: meta.RoleUser}, nil
 	}
 	return account.User{}, &account.Error{Code: account.CodeInvalidCredentials}
+}
+
+func (queryTestAccount) AuthenticateScopedUserToken(
+	_ context.Context,
+	token string,
+) (account.AuthenticatedToken, error) {
+	if strings.HasPrefix(token, "lou_") {
+		user := account.User{ID: 1, Username: "query-test", Role: meta.RoleUser}
+		return account.AuthenticatedToken{
+			User: user,
+			Subject: account.AccessSubject{
+				UserID:     user.ID,
+				GlobalRole: user.Role,
+				TokenScope: meta.TokenScopeAllAccessible,
+			},
+			TokenID: 1,
+		}, nil
+	}
+	return account.AuthenticatedToken{}, &account.Error{Code: account.CodeInvalidCredentials}
+}
+
+func (a queryTestAccount) ResolveProjectAccessBySlug(
+	ctx context.Context,
+	_ account.AccessSubject,
+	slug string,
+) (account.ProjectAccess, error) {
+	if a.store == nil {
+		return account.ProjectAccess{}, unavailableTestAccountError()
+	}
+	p, err := a.store.ProjectBySlug(ctx, slug)
+	if err != nil {
+		var nf *meta.NotFoundError
+		if errors.As(err, &nf) {
+			return account.ProjectAccess{}, &account.Error{
+				Code:  account.CodeProjectNotFound,
+				Stage: "project_lookup",
+				Cause: err,
+			}
+		}
+		return account.ProjectAccess{}, &account.Error{
+			Code:  account.CodeUnavailable,
+			Stage: "project_lookup",
+			Cause: err,
+		}
+	}
+	return account.ProjectAccess{Project: p, EffectiveRole: meta.ProjectRoleViewer}, nil
+}
+
+func (a queryTestAccount) ResolveProjectAccessByID(
+	ctx context.Context,
+	_ account.AccessSubject,
+	id int,
+) (account.ProjectAccess, error) {
+	if a.store == nil {
+		return account.ProjectAccess{}, unavailableTestAccountError()
+	}
+	p, err := a.store.GetProject(ctx, id)
+	if err != nil {
+		var nf *meta.NotFoundError
+		if errors.As(err, &nf) {
+			return account.ProjectAccess{}, &account.Error{
+				Code:  account.CodeProjectNotFound,
+				Stage: "project_lookup",
+				Cause: err,
+			}
+		}
+		return account.ProjectAccess{}, &account.Error{
+			Code:  account.CodeUnavailable,
+			Stage: "project_lookup",
+			Cause: err,
+		}
+	}
+	return account.ProjectAccess{
+		Project:       meta.ProjectInfo{ID: p.ID, Name: p.Name, Slug: p.Slug},
+		CreatedAt:     p.CreatedAt,
+		EffectiveRole: meta.ProjectRoleViewer,
+	}, nil
 }
 
 type fakeProjectStore struct{ tokens *fakeTokens }
@@ -91,12 +174,22 @@ func (fakeProjectStore) ListAudit(context.Context, meta.AuditListOptions) ([]met
 	return nil, nil
 }
 
-// userQueryToken issues a real user API token for metadata-backed tests.
+// userQueryToken issues a real user API token for metadata-backed tests and
+// grants viewer membership on every project currently registered in store.
 func userQueryToken(t *testing.T, store *meta.Store, username string) string {
 	t.Helper()
-	u, err := store.CreateUser(t.Context(), username, "password", "viewer")
+	u, err := store.CreateUser(t.Context(), username, "password", meta.RoleUser)
 	if err != nil {
 		t.Fatal(err)
+	}
+	projects, err := store.ListProjects(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, project := range projects {
+		if _, err := store.UpsertProjectMember(t.Context(), project.ID, u.ID, meta.ProjectRoleViewer); err != nil {
+			t.Fatal(err)
+		}
 	}
 	_, token, err := store.CreateUserAPIToken(t.Context(), u.ID, "test-query")
 	if err != nil {
@@ -171,6 +264,46 @@ func (unavailableTestAccount) AuthenticateUserToken(context.Context, string) (ac
 	return account.User{}, unavailableTestAccountError()
 }
 
+func (unavailableTestAccount) AuthenticateScopedUserToken(
+	context.Context,
+	string,
+) (account.AuthenticatedToken, error) {
+	return account.AuthenticatedToken{}, unavailableTestAccountError()
+}
+
+func (unavailableTestAccount) ResolveProjectAccessByID(
+	context.Context,
+	account.AccessSubject,
+	int,
+) (account.ProjectAccess, error) {
+	return account.ProjectAccess{}, unavailableTestAccountError()
+}
+
+func (unavailableTestAccount) ResolveProjectAccessBySlug(
+	context.Context,
+	account.AccessSubject,
+	string,
+) (account.ProjectAccess, error) {
+	return account.ProjectAccess{}, unavailableTestAccountError()
+}
+
+func (unavailableTestAccount) ListAccessibleProjects(
+	context.Context,
+	account.AccessSubject,
+) ([]account.ProjectAccess, error) {
+	return nil, unavailableTestAccountError()
+}
+
+func (unavailableTestAccount) CreateScopedAPIToken(
+	context.Context,
+	account.AccessSubject,
+	string,
+	string,
+	[]int,
+) (meta.UserAPITokenInfo, string, error) {
+	return meta.UserAPITokenInfo{}, "", unavailableTestAccountError()
+}
+
 func (unavailableTestAccount) Logout(context.Context, string, account.User) (account.AuditFacts, error) {
 	return account.AuditFacts{}, unavailableTestAccountError()
 }
@@ -243,6 +376,29 @@ func sessionCookie(t *testing.T, store *meta.Store, username, password, role str
 	return &http.Cookie{Name: "lo_session", Value: token}
 }
 
+func grantProjectMembership(t *testing.T, store *meta.Store, projectID int, username, projectRole string) {
+	t.Helper()
+	user, err := store.UserByUsername(context.Background(), username)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertProjectMember(context.Background(), projectID, user.ID, projectRole); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func projectSessionCookie(
+	t *testing.T,
+	store *meta.Store,
+	projectID int,
+	username, password, projectRole string,
+) *http.Cookie {
+	t.Helper()
+	cookie := sessionCookie(t, store, username, password, meta.RoleUser)
+	grantProjectMembership(t, store, projectID, username, projectRole)
+	return cookie
+}
+
 func metadataSession(
 	t *testing.T,
 	store *meta.Store,
@@ -268,8 +424,8 @@ func mustTestRequest(t *testing.T, app *fiber.App, req *http.Request) *http.Resp
 
 func TestRBACViewerForbiddenAdminAllowed(t *testing.T) {
 	store := testStore(t)
-	viewer := sessionCookie(t, store, "view", "password", "viewer")
-	admin := sessionCookie(t, store, "root", "password", "admin")
+	viewer := sessionCookie(t, store, "view", "password", meta.RoleUser)
+	admin := sessionCookie(t, store, "root", "password", meta.RoleAdmin)
 	app := newMetadataTestGateway(store, Config{Tokens: store, Store: store, Management: management.New(store)}).App()
 	body := []byte(`{"name":"Project Two","slug":"p2"}`)
 
@@ -292,7 +448,11 @@ func TestRBACViewerForbiddenAdminAllowed(t *testing.T) {
 
 func TestAlertWriteRBAC(t *testing.T) {
 	store := testStore(t)
-	viewer := sessionCookie(t, store, "alert-viewer", "password", "viewer")
+	project, err := store.CreateProject(context.Background(), "Default", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewer := projectSessionCookie(t, store, project.ID, "alert-viewer", "password", meta.ProjectRoleViewer)
 	app := newMetadataTestGateway(store, Config{Tokens: store, Store: store}).App()
 	body := bytes.NewReader([]byte(`{"name":"Always","expr":"vector(1)"}`))
 	req := httptest.NewRequest(http.MethodPost, "/api/alert-rules", body)
@@ -324,7 +484,7 @@ func TestQueryAuthenticationBothChannels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cookie := sessionCookie(t, store, "reader", "password", "viewer")
+	cookie := projectSessionCookie(t, store, project.ID, "reader", "password", meta.ProjectRoleViewer)
 	projects := make(chan string, 2)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		projects <- r.Header.Get("ProjectID")
@@ -404,7 +564,7 @@ func TestLoginAccountRateLimitAcrossSourceIPs(t *testing.T) {
 
 func TestLoginFailureResponseAndDelayDoNotRevealUsername(t *testing.T) {
 	store := testStore(t)
-	if _, err := store.CreateUser(context.Background(), "known", "secret", "viewer"); err != nil {
+	if _, err := store.CreateUser(context.Background(), "known", "secret", meta.RoleUser); err != nil {
 		t.Fatal(err)
 	}
 	const delay = 20 * time.Millisecond
@@ -461,7 +621,7 @@ func TestLoginReportsAuthenticationServiceFailure(t *testing.T) {
 
 func TestSharedSessionLoginFailureDoesNotLeaveSession(t *testing.T) {
 	store := testStore(t)
-	user, err := store.CreateUser(t.Context(), "partial", "secret", "member")
+	user, err := store.CreateUser(t.Context(), "partial", "secret", meta.RoleUser)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -495,7 +655,7 @@ func TestSharedSessionLoginFailureDoesNotLeaveSession(t *testing.T) {
 
 func TestSharedSessionUsesCurrentUserRole(t *testing.T) {
 	store := testStore(t)
-	user, err := store.CreateUser(t.Context(), "changing-role", "secret", "member")
+	user, err := store.CreateUser(t.Context(), "changing-role", "secret", meta.RoleAdmin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -518,7 +678,7 @@ func TestSharedSessionUsesCurrentUserRole(t *testing.T) {
 	}
 	cookie := resp.Cookies()[0]
 
-	if _, err := store.UpdateUser(t.Context(), user.ID, "", "", "viewer"); err != nil {
+	if _, err := store.UpdateUser(t.Context(), user.ID, "", "", meta.RoleUser); err != nil {
 		t.Fatal(err)
 	}
 	req = httptest.NewRequest(
@@ -530,7 +690,7 @@ func TestSharedSessionUsesCurrentUserRole(t *testing.T) {
 	req.AddCookie(cookie)
 	resp = mustTestRequest(t, app, req)
 	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("stale member role status=%d", resp.StatusCode)
+		t.Fatalf("stale admin role status=%d", resp.StatusCode)
 	}
 
 	if err := store.DeleteUser(t.Context(), user.ID); err != nil {

@@ -489,8 +489,8 @@ func TestIssueAIAnalysisE2ECacheStaleRefreshIsolationAndGuards(t *testing.T) {
 	p2, _ := store.CreateProject(ctx, "P2", "p2")
 	token1, _ := store.CreateProjectAPIToken(ctx, p1.ID)
 	token2, _ := store.CreateProjectAPIToken(ctx, p2.ID)
-	admin := sessionCookie(t, store, "issue-ai-admin", "password", "admin")
-	viewer := sessionCookie(t, store, "issue-ai-viewer", "password", "viewer")
+	admin := sessionCookie(t, store, "issue-ai-admin", "password", meta.RoleAdmin)
+	viewer := projectSessionCookie(t, store, p1.ID, "issue-ai-viewer", "password", meta.ProjectRoleViewer)
 	backendState := &issueAIBackend{}
 	backend := httptest.NewServer(backendState)
 	defer backend.Close()
@@ -675,7 +675,7 @@ func TestIssueAIInvalidOutputRetriesThenReturns422(t *testing.T) {
 	store := testStore(t)
 	p, _ := store.CreateProject(context.Background(), "Default", "default")
 	token, _ := store.CreateProjectAPIToken(context.Background(), p.ID)
-	cookie := sessionCookie(t, store, "issue-ai-422", "password", "member")
+	cookie := projectSessionCookie(t, store, p.ID, "issue-ai-422", "password", meta.ProjectRoleMember)
 	backendState := &issueAIBackend{}
 	backend := httptest.NewServer(backendState)
 	defer backend.Close()
@@ -772,7 +772,7 @@ func TestIssueAIProjectSwitchDailyBudgetAndSplitRateLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	member := sessionCookie(t, store, "p1-member", "password", "member")
+	member := projectSessionCookie(t, store, p1.ID, "p1-member", "password", meta.ProjectRoleMember)
 	backend := httptest.NewServer(&issueAIBackend{})
 	defer backend.Close()
 	var nowMu sync.Mutex
@@ -875,7 +875,7 @@ func TestIssueAIConcurrentCoalescingManualTimeoutGracefulDrainAndPromptIsolation
 	if err != nil {
 		t.Fatal(err)
 	}
-	cookie := sessionCookie(t, store, "coalesce-member", "password", "member")
+	cookie := projectSessionCookie(t, store, p.ID, "coalesce-member", "password", meta.ProjectRoleMember)
 	backend := httptest.NewServer(&issueAIBackend{})
 	defer backend.Close()
 	now := time.Now().UTC().Truncate(time.Second)

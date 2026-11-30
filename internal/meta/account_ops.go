@@ -23,11 +23,6 @@ func IsLastAdminProtected(err error) bool {
 func userRoleRank(role string) int {
 	switch role {
 	case string(user.RoleAdmin):
-		return 4
-	// Transitional 364-A: 364-B removes global member/viewer once gateway and tests cut over.
-	case string(user.RoleMember):
-		return 3
-	case string(user.RoleViewer):
 		return 2
 	case string(user.RoleUser):
 		return 1

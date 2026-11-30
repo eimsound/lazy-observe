@@ -45,7 +45,9 @@ import (
 )
 
 const projectLocal = "lazy-observe.project"
+const projectAccessLocal = "lazy-observe.project-access"
 const userLocal = "lazy-observe.user"
+const subjectLocal = "lazy-observe.subject"
 
 // maxDecodedRequestBody bounds every request body after Content-Encoding is
 // removed. It equals the compressed BodyLimit so compression never raises the
@@ -823,7 +825,7 @@ func (g *Gateway) registerPlatformRoutes() {
 		routePolicy{auth: authSessionOnly},
 		g.webSelfMonitoringConfig,
 	)
-	g.route(fiber.MethodGet, "/api/system/info", routePolicy{auth: authUser, projectScope: true}, g.systemInfo)
+	g.route(fiber.MethodGet, "/api/system/info", routePolicy{auth: authUser}, g.systemInfo)
 	g.route(
 		fiber.MethodGet,
 		"/api/system/error-inbox",
@@ -998,29 +1000,34 @@ func (g *Gateway) registerSessionAPI() {
 	g.route(
 		fiber.MethodPost,
 		"/api/ai/assistant/explain",
-		routePolicy{auth: authUser, csrf: true},
+		routePolicy{auth: authUser, csrf: true, projectScope: true},
 		g.aiAssistantExplain,
 	)
 
 	g.route(fiber.MethodGet, "/api/projects", routePolicy{auth: authUser}, g.listProjects)
-	g.route(fiber.MethodGet, "/api/projects/:id", routePolicy{auth: authUser}, g.getProject)
+	g.route(fiber.MethodGet, "/api/projects/:id", routePolicy{auth: authUser, projectIDParam: true}, g.getProject)
 	g.route(
 		fiber.MethodGet,
 		"/api/projects/:id/alert-config",
-		routePolicy{auth: authUser, role: roleMember},
+		routePolicy{auth: authUser, role: roleMember, projectIDParam: true},
 		g.getProjectAlertConfig,
 	)
 	g.route(
 		fiber.MethodPut,
 		"/api/projects/:id/alert-config",
-		routePolicy{auth: authUser, role: roleMember, csrf: true},
+		routePolicy{auth: authUser, role: roleMember, csrf: true, projectIDParam: true},
 		g.putProjectAlertConfig,
 	)
-	g.route(fiber.MethodGet, "/api/projects/:id/ai-config", routePolicy{auth: authUser}, g.getProjectAIConfig)
+	g.route(
+		fiber.MethodGet,
+		"/api/projects/:id/ai-config",
+		routePolicy{auth: authUser, projectIDParam: true},
+		g.getProjectAIConfig,
+	)
 	g.route(
 		fiber.MethodPut,
 		"/api/projects/:id/ai-config",
-		routePolicy{auth: authUser, role: roleMember, csrf: true},
+		routePolicy{auth: authUser, role: roleMember, csrf: true, projectIDParam: true},
 		g.putProjectAIConfig,
 	)
 	g.route(
@@ -1032,50 +1039,73 @@ func (g *Gateway) registerSessionAPI() {
 	g.route(
 		fiber.MethodPatch,
 		"/api/projects/:id",
-		routePolicy{auth: authUser, role: roleAdmin, csrf: true},
+		routePolicy{auth: authUser, role: roleAdmin, csrf: true, projectIDParam: true},
 		g.updateProject,
 	)
 	g.route(
 		fiber.MethodPut,
 		"/api/projects/:id",
-		routePolicy{auth: authUser, role: roleAdmin, csrf: true},
+		routePolicy{auth: authUser, role: roleAdmin, csrf: true, projectIDParam: true},
 		g.updateProject,
 	)
 	g.route(
 		fiber.MethodDelete,
 		"/api/projects/:id",
-		routePolicy{auth: authUser, role: roleAdmin, csrf: true},
+		routePolicy{auth: authUser, role: roleAdmin, csrf: true, projectIDParam: true},
 		g.deleteProject,
 	)
-	g.route(fiber.MethodGet, "/api/projects/:id/tokens", routePolicy{auth: authUser}, g.listProjectAPITokens)
+	g.route(
+		fiber.MethodGet,
+		"/api/projects/:id/members",
+		routePolicy{auth: authUser, role: roleAdmin, projectIDParam: true},
+		g.listProjectMembers,
+	)
+	g.route(
+		fiber.MethodPut,
+		"/api/projects/:id/members/:userID",
+		routePolicy{auth: authUser, role: roleAdmin, csrf: true, projectIDParam: true},
+		g.upsertProjectMember,
+	)
+	g.route(
+		fiber.MethodDelete,
+		"/api/projects/:id/members/:userID",
+		routePolicy{auth: authUser, role: roleAdmin, csrf: true, projectIDParam: true},
+		g.removeProjectMember,
+	)
+	g.route(
+		fiber.MethodGet,
+		"/api/projects/:id/tokens",
+		routePolicy{auth: authUser, projectIDParam: true},
+		g.listProjectAPITokens,
+	)
 	g.route(
 		fiber.MethodPost,
 		"/api/projects/:id/tokens",
-		routePolicy{auth: authUser, role: roleAdmin, csrf: true},
+		routePolicy{auth: authUser, role: roleAdmin, csrf: true, projectIDParam: true},
 		g.createProjectAPIToken,
 	)
 	g.route(
 		fiber.MethodDelete,
 		"/api/projects/:id/tokens/:tokenID",
-		routePolicy{auth: authUser, role: roleAdmin, csrf: true},
+		routePolicy{auth: authUser, role: roleAdmin, csrf: true, projectIDParam: true},
 		g.revokeProjectAPIToken,
 	)
 	g.route(
 		fiber.MethodGet,
 		"/api/projects/:id/source-map-upload-tokens",
-		routePolicy{auth: authUser, role: roleAdmin},
+		routePolicy{auth: authUser, role: roleAdmin, projectIDParam: true},
 		g.listSourceMapUploadTokens,
 	)
 	g.route(
 		fiber.MethodPost,
 		"/api/projects/:id/source-map-upload-tokens",
-		routePolicy{auth: authUser, role: roleAdmin, csrf: true},
+		routePolicy{auth: authUser, role: roleAdmin, csrf: true, projectIDParam: true},
 		g.createSourceMapUploadToken,
 	)
 	g.route(
 		fiber.MethodDelete,
 		"/api/projects/:id/source-map-upload-tokens/:tokenID",
-		routePolicy{auth: authUser, role: roleAdmin, csrf: true},
+		routePolicy{auth: authUser, role: roleAdmin, csrf: true, projectIDParam: true},
 		g.revokeSourceMapUploadToken,
 	)
 
@@ -1138,7 +1168,12 @@ func (g *Gateway) registerSessionAPI() {
 		routePolicy{auth: authUser, role: roleMember, csrf: true, projectScope: true},
 		g.requeueNotification,
 	)
-	g.route(fiber.MethodGet, "/api/channels", routePolicy{auth: authUser, role: roleMember}, g.listChannels)
+	g.route(
+		fiber.MethodGet,
+		"/api/channels",
+		routePolicy{auth: authUser, role: roleMember, projectScopeIfNonAdmin: true},
+		g.listChannels,
+	)
 	g.route(
 		fiber.MethodPost,
 		"/api/channels",
@@ -1528,4 +1563,20 @@ func unauthorized(c fiber.Ctx) error {
 func currentProject(c fiber.Ctx) meta.ProjectInfo {
 	p, _ := c.Locals(projectLocal).(meta.ProjectInfo)
 	return p
+}
+
+func currentProjectAccess(c fiber.Ctx) account.ProjectAccess {
+	access, _ := c.Locals(projectAccessLocal).(account.ProjectAccess)
+	return access
+}
+
+func currentSubject(c fiber.Ctx) account.AccessSubject {
+	if subject, ok := c.Locals(subjectLocal).(account.AccessSubject); ok && subject.UserID > 0 {
+		return subject
+	}
+	u, _ := c.Locals(userLocal).(meta.UserInfo)
+	return account.AccessSubject{
+		UserID:     u.ID,
+		GlobalRole: u.Role,
+	}
 }

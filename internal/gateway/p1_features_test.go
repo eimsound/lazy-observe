@@ -43,7 +43,7 @@ func TestIssueBatchStatusUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	foreign := mustCreateIssue(t, store, otherProject.ID, "fp-3", "Foreign")
-	cookie := sessionCookie(t, store, "batcher", "password", "member")
+	cookie := projectSessionCookie(t, store, project.ID, "batcher", "password", meta.ProjectRoleMember)
 	app := newMetadataTestGateway(store, Config{Store: store, Tokens: store}).App()
 
 	body, _ := json.Marshal(map[string]any{"ids": []int{first, second, foreign}, "status": "resolved"})
@@ -109,7 +109,7 @@ func TestNotificationHistoryAndRequeue(t *testing.T) {
 	enqueue("pending", nil)
 	_ = enqueue
 
-	cookie := sessionCookie(t, store, "notifier", "password", "member")
+	cookie := projectSessionCookie(t, store, project.ID, "notifier", "password", meta.ProjectRoleMember)
 	app := newMetadataTestGateway(store, Config{Store: store, Tokens: store}).App()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/notifications", nil)

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/eimsound/lazy-observe/internal/ai"
+	"github.com/eimsound/lazy-observe/internal/meta"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
@@ -44,8 +45,8 @@ func TestAIStatusTestAndRBAC(t *testing.T) {
 	}
 
 	store := testStore(t)
-	admin := sessionCookie(t, store, "ai-admin", "password", "admin")
-	viewer := sessionCookie(t, store, "ai-viewer", "password", "viewer")
+	admin := sessionCookie(t, store, "ai-admin", "password", meta.RoleAdmin)
+	viewer := sessionCookie(t, store, "ai-viewer", "password", meta.RoleUser)
 	app := newMetadataTestGateway(store,
 		Config{
 			Tokens:     store,

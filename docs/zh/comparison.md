@@ -31,7 +31,7 @@ lazy-observe 的目标不是超大规模多租户 SaaS 或替代 Grafana 的大�
   - VictoriaLogs / VictoriaTraces：读写请求统一移除并覆盖上游 `AccountID` / `ProjectID` 原生租户头。
 - **三类凭据严格分权**（详见[版本兼容矩阵](version-matrix.md)）：
   - 项目 API Token（`lo_`）：随 SDK DSN 下发（包含公开的浏览器页面），只能用于遥测写入；携带 `lo_` 访问任何读路由（含 `/mcp`、`/api/system/info`）一律返回 `403 ingest_only_token`。
-  - 用户 API Token（`lou_`）：绑定用户当前 RBAC 角色（`admin` / `member` / `viewer`），配合 `X-LO-Project` 请求头供 Grafana / Perses / MCP / CLI 使用，不能用于遥测写入。
+  - 用户 API Token（`lou_`）：绑定签发用户的全局角色（`admin` / `user`）与显式项目成员角色（`member` / `viewer`），创建时可选限定为指定项目子集（`selected_projects`），配合 `X-LO-Project` 请求头供 Grafana / Perses / MCP / CLI 使用，不能用于遥测写入。
   - Source Map 上传 Token（`los_`）：物理分表存储的项目级保密凭据，仅放进 CI Secret 用于 `POST /api/releases/:release/sourcemaps`；既避免公开页面里的 `lo_` Token 被用来篡改已发布版本的 Source Map，也避免将个人 `lou_` Token 绑定到 CI 流水线。用于任何其他路由返回 `403 upload_only_token`。
 
 ### 1.4 单主租约告警引擎、持久化 Outbox 与开箱即用国内 IM 渠道

@@ -14,16 +14,18 @@ import (
 	"time"
 
 	"github.com/eimsound/lazy-observe/internal/alert"
+	"github.com/eimsound/lazy-observe/internal/meta"
 	"github.com/eimsound/lazy-observe/internal/scrape"
 	"github.com/gofiber/fiber/v3"
 )
 
 func TestScrapeTargetHTTPContract(t *testing.T) {
 	store := testStore(t)
-	if _, err := store.CreateProject(context.Background(), "Default", "default"); err != nil {
+	proj, err := store.CreateProject(context.Background(), "Default", "default")
+	if err != nil {
 		t.Fatal(err)
 	}
-	member := sessionCookie(t, store, "scrape-contract", "password", "member")
+	member := projectSessionCookie(t, store, proj.ID, "scrape-contract", "password", meta.ProjectRoleMember)
 	metrics := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Query().Get("query"), "timestamp(") {
 			_, _ = w.Write(
@@ -145,7 +147,7 @@ func TestProjectAlertConfigHTTPContractUsesStringChannelIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	member := sessionCookie(t, store, "alert-config-contract", "password", "member")
+	member := projectSessionCookie(t, store, project.ID, "alert-config-contract", "password", meta.ProjectRoleMember)
 	service := alert.NewService(alert.Config{Store: store, GroupWait: time.Millisecond})
 	t.Cleanup(service.Close)
 	channel, err := service.CreateChannel(context.Background(), alert.ChannelInput{

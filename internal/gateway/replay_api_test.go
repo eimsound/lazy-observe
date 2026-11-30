@@ -279,8 +279,11 @@ func TestReplayEndToEnd(t *testing.T) {
 		t.Fatalf("cross-project direct GET status=%d", direct.StatusCode)
 	}
 
-	viewer, err := store.CreateUser(ctx, "replay-viewer", "password", "viewer")
+	viewer, err := store.CreateUser(ctx, "replay-viewer", "password", meta.RoleUser)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertProjectMember(ctx, p2.ID, viewer.ID, meta.ProjectRoleViewer); err != nil {
 		t.Fatal(err)
 	}
 	cookieToken := metadataSession(

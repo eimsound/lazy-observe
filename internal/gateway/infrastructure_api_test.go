@@ -18,16 +18,18 @@ import (
 
 	alertpkg "github.com/eimsound/lazy-observe/internal/alert"
 	"github.com/eimsound/lazy-observe/internal/management"
+	"github.com/eimsound/lazy-observe/internal/meta"
 	"github.com/eimsound/lazy-observe/internal/scrape"
 	storagepkg "github.com/eimsound/lazy-observe/internal/storage"
 )
 
 func TestScrapeTargetViewerForbidden(t *testing.T) {
 	store := testStore(t)
-	if _, err := store.CreateProject(context.Background(), "Default", "default"); err != nil {
+	proj, err := store.CreateProject(context.Background(), "Default", "default")
+	if err != nil {
 		t.Fatal(err)
 	}
-	viewer := sessionCookie(t, store, "scrape-viewer", "password", "viewer")
+	viewer := projectSessionCookie(t, store, proj.ID, "scrape-viewer", "password", meta.ProjectRoleViewer)
 	service := scrape.NewService(scrape.Config{Store: store, ConfigPath: filepath.Join(t.TempDir(), "scrape.yml")})
 	app := newMetadataTestGateway(store, Config{Tokens: store, Store: store, Scrapes: service}).App()
 	req := httptest.NewRequest(
@@ -45,13 +47,16 @@ func TestScrapeTargetViewerForbidden(t *testing.T) {
 
 func TestHostsUseProjectFilter(t *testing.T) {
 	store := testStore(t)
-	if _, err := store.CreateProject(context.Background(), "Default", "default"); err != nil {
+	defaultProj, err := store.CreateProject(context.Background(), "Default", "default")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.CreateProject(context.Background(), "Project Two", "p2"); err != nil {
+	p2, err := store.CreateProject(context.Background(), "Project Two", "p2")
+	if err != nil {
 		t.Fatal(err)
 	}
-	cookie := sessionCookie(t, store, "infra-reader", "password", "viewer")
+	cookie := projectSessionCookie(t, store, defaultProj.ID, "infra-reader", "password", meta.ProjectRoleViewer)
+	grantProjectMembership(t, store, p2.ID, "infra-reader", meta.ProjectRoleViewer)
 	queries := make(chan url.Values, 16)
 	metrics := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -103,10 +108,11 @@ func TestHostsUseProjectFilter(t *testing.T) {
 
 func TestHostsFiltersNaNInfGuardsZeroDivisionAndExcludesNonHostExporters(t *testing.T) {
 	store := testStore(t)
-	if _, err := store.CreateProject(context.Background(), "Default", "default"); err != nil {
+	proj, err := store.CreateProject(context.Background(), "Default", "default")
+	if err != nil {
 		t.Fatal(err)
 	}
-	cookie := sessionCookie(t, store, "infra-nan", "password", "viewer")
+	cookie := projectSessionCookie(t, store, proj.ID, "infra-nan", "password", meta.ProjectRoleViewer)
 	var sawMemZeroGuard, sawDiskZeroGuard atomic.Bool
 	metrics := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		expr := r.URL.Query().Get("query")

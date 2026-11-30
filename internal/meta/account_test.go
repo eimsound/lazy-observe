@@ -9,7 +9,7 @@ import (
 func TestChangePassword(t *testing.T) {
 	forEachDialect(t, func(t *testing.T, store *Store) {
 		ctx := context.Background()
-		u, err := store.CreateUser(ctx, "changer", "old-password", "member")
+		u, err := store.CreateUser(ctx, "changer", "old-password", RoleUser)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -31,7 +31,7 @@ func TestChangePassword(t *testing.T) {
 func TestUpdateUserProfileSetAndClear(t *testing.T) {
 	forEachDialect(t, func(t *testing.T, store *Store) {
 		ctx := context.Background()
-		u, err := store.CreateUser(ctx, "profiler", "password", "member")
+		u, err := store.CreateUser(ctx, "profiler", "password", RoleUser)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -57,7 +57,7 @@ func TestUpdateUserProfileSetAndClear(t *testing.T) {
 func TestMarkLoginStampsLastLoginAt(t *testing.T) {
 	forEachDialect(t, func(t *testing.T, store *Store) {
 		ctx := context.Background()
-		u, err := store.CreateUser(ctx, "stamper", "password", "member")
+		u, err := store.CreateUser(ctx, "stamper", "password", RoleUser)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -196,7 +196,7 @@ func TestAuthenticateCredentialsPropagatesStoreError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.CreateUser(context.Background(), "alice", "password-123", "member"); err != nil {
+	if _, err := store.CreateUser(context.Background(), "alice", "password-123", RoleUser); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Close(); err != nil {
@@ -227,7 +227,7 @@ func TestLastAdminProtectionAndSessionRevocationInStore(t *testing.T) {
 
 		// Demoting or deleting the sole admin must be rejected.
 		if _, err := store.UpdateManagedUser(ctx, ManagedUserUpdate{
-			ID: firstAdmin.ID, Role: "member",
+			ID: firstAdmin.ID, Role: RoleUser,
 		}); !IsLastAdminProtected(err) {
 			t.Fatalf("demoting sole admin err = %v, want ErrLastAdminProtected", err)
 		}
@@ -240,12 +240,12 @@ func TestLastAdminProtectionAndSessionRevocationInStore(t *testing.T) {
 		}
 
 		// Adding a second admin allows demoting the first and revokes its sessions.
-		secondAdmin, err := store.CreateUser(ctx, "admin-two", "password-123", "admin")
+		secondAdmin, err := store.CreateUser(ctx, "admin-two", "password-123", RoleAdmin)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if _, err := store.UpdateManagedUser(ctx, ManagedUserUpdate{
-			ID: firstAdmin.ID, Role: "member",
+			ID: firstAdmin.ID, Role: RoleUser,
 		}); err != nil {
 			t.Fatalf("demote first admin with second present: %v", err)
 		}

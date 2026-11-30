@@ -27,10 +27,15 @@ func TestAccountAuditFactsExcludeSecretsAndClassifyFailures(t *testing.T) {
 	)
 
 	store := testStore(t)
-	if _, err := store.CreateUser(context.Background(), "audit-admin", adminPassword, "admin"); err != nil {
+	if _, err := store.CreateUser(context.Background(), "audit-admin", adminPassword, meta.RoleAdmin); err != nil {
 		t.Fatal(err)
 	}
-	emailOwner, err := store.CreateUser(context.Background(), "audit-email-owner", "email-owner-password", "member")
+	emailOwner, err := store.CreateUser(
+		context.Background(),
+		"audit-email-owner",
+		"email-owner-password",
+		meta.RoleUser,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +186,7 @@ func TestAccountAuditFactsExcludeSecretsAndClassifyFailures(t *testing.T) {
 	createdUser := request(
 		http.MethodPost,
 		"/api/users",
-		`{"username":"audited-user","password":"`+createPassword+`","role":"member"}`,
+		`{"username":"audited-user","password":"`+createPassword+`","role":"user"}`,
 		session,
 		http.StatusCreated,
 	)
@@ -199,7 +204,7 @@ func TestAccountAuditFactsExcludeSecretsAndClassifyFailures(t *testing.T) {
 	request(
 		http.MethodPatch,
 		"/api/users/"+strconvI(user.ID),
-		`{"password":"`+updatePassword+`","role":"viewer"}`,
+		`{"password":"`+updatePassword+`","role":"admin"}`,
 		session,
 		http.StatusOK,
 	)
