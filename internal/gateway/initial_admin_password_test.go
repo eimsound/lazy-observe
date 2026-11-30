@@ -44,11 +44,7 @@ func changeOwnPassword(t *testing.T, cfg Config, store *meta.Store, cookie *http
 	)
 	req.Header.Set("Content-Type", "application/json")
 	req.AddCookie(cookie)
-	resp, err := app.Test(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return resp
+	return mustTestRequest(t, app, req)
 }
 
 // The generated first-admin password is useless once the admin replaced it, so

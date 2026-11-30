@@ -63,10 +63,7 @@ func TestAccountAuditFactsExcludeSecretsAndClassifyFailures(t *testing.T) {
 		if cookie != nil {
 			req.AddCookie(cookie)
 		}
-		resp, err := app.Test(req)
-		if err != nil {
-			t.Fatal(err)
-		}
+		resp := mustTestRequest(t, app, req)
 		defer resp.Body.Close()
 		responseBody, err := io.ReadAll(resp.Body)
 		if err != nil {
