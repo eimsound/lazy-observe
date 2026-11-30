@@ -272,7 +272,7 @@ services:
 
   victoria-logs:
     profiles: ["standalone"]
-    image: ${LO_VICTORIA_LOGS_IMAGE:-quay.io/victoriametrics/victoria-logs:v1.54.0}
+    image: ${LO_VICTORIA_LOGS_IMAGE:-quay.io/victoriametrics/victoria-logs:v1.55.0}
     restart: unless-stopped
     read_only: true
     security_opt:
