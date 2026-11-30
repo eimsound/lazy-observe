@@ -14,6 +14,7 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/predicate"
 	"github.com/eimsound/lazy-observe/internal/db/ent/user"
 	"github.com/eimsound/lazy-observe/internal/db/ent/userapitoken"
+	"github.com/eimsound/lazy-observe/internal/db/ent/userapitokenproject"
 )
 
 // UserAPITokenUpdate is the builder for updating UserAPIToken entities.
@@ -105,6 +106,20 @@ func (_u *UserAPITokenUpdate) ClearLastUsedAt() *UserAPITokenUpdate {
 	return _u
 }
 
+// SetProjectScope sets the "project_scope" field.
+func (_u *UserAPITokenUpdate) SetProjectScope(v userapitoken.ProjectScope) *UserAPITokenUpdate {
+	_u.mutation.SetProjectScope(v)
+	return _u
+}
+
+// SetNillableProjectScope sets the "project_scope" field if the given value is not nil.
+func (_u *UserAPITokenUpdate) SetNillableProjectScope(v *userapitoken.ProjectScope) *UserAPITokenUpdate {
+	if v != nil {
+		_u.SetProjectScope(*v)
+	}
+	return _u
+}
+
 // SetUserID sets the "user_id" field.
 func (_u *UserAPITokenUpdate) SetUserID(v int) *UserAPITokenUpdate {
 	_u.mutation.SetUserID(v)
@@ -124,6 +139,21 @@ func (_u *UserAPITokenUpdate) SetUser(v *User) *UserAPITokenUpdate {
 	return _u.SetUserID(v.ID)
 }
 
+// AddTokenProjectIDs adds the "token_projects" edge to the UserAPITokenProject entity by IDs.
+func (_u *UserAPITokenUpdate) AddTokenProjectIDs(ids ...int) *UserAPITokenUpdate {
+	_u.mutation.AddTokenProjectIDs(ids...)
+	return _u
+}
+
+// AddTokenProjects adds the "token_projects" edges to the UserAPITokenProject entity.
+func (_u *UserAPITokenUpdate) AddTokenProjects(v ...*UserAPITokenProject) *UserAPITokenUpdate {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddTokenProjectIDs(ids...)
+}
+
 // Mutation returns the UserAPITokenMutation object of the builder.
 func (_u *UserAPITokenUpdate) Mutation() *UserAPITokenMutation {
 	return _u.mutation
@@ -133,6 +163,27 @@ func (_u *UserAPITokenUpdate) Mutation() *UserAPITokenMutation {
 func (_u *UserAPITokenUpdate) ClearUser() *UserAPITokenUpdate {
 	_u.mutation.ClearUser()
 	return _u
+}
+
+// ClearTokenProjects clears all "token_projects" edges to the UserAPITokenProject entity.
+func (_u *UserAPITokenUpdate) ClearTokenProjects() *UserAPITokenUpdate {
+	_u.mutation.ClearTokenProjects()
+	return _u
+}
+
+// RemoveTokenProjectIDs removes the "token_projects" edge to UserAPITokenProject entities by IDs.
+func (_u *UserAPITokenUpdate) RemoveTokenProjectIDs(ids ...int) *UserAPITokenUpdate {
+	_u.mutation.RemoveTokenProjectIDs(ids...)
+	return _u
+}
+
+// RemoveTokenProjects removes "token_projects" edges to UserAPITokenProject entities.
+func (_u *UserAPITokenUpdate) RemoveTokenProjects(v ...*UserAPITokenProject) *UserAPITokenUpdate {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveTokenProjectIDs(ids...)
 }
 
 // Save executes the query and returns the number of nodes affected by the update operation.
@@ -179,6 +230,11 @@ func (_u *UserAPITokenUpdate) check() error {
 			return &ValidationError{Name: "prefix", err: fmt.Errorf(`ent: validator failed for field "UserAPIToken.prefix": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.ProjectScope(); ok {
+		if err := userapitoken.ProjectScopeValidator(v); err != nil {
+			return &ValidationError{Name: "project_scope", err: fmt.Errorf(`ent: validator failed for field "UserAPIToken.project_scope": %w`, err)}
+		}
+	}
 	if _u.mutation.UserCleared() && len(_u.mutation.UserIDs()) > 0 {
 		return errors.New(`ent: clearing a required unique edge "UserAPIToken.user"`)
 	}
@@ -215,6 +271,9 @@ func (_u *UserAPITokenUpdate) sqlSave(ctx context.Context) (_node int, err error
 	if _u.mutation.LastUsedAtCleared() {
 		_spec.ClearField(userapitoken.FieldLastUsedAt, field.TypeTime)
 	}
+	if value, ok := _u.mutation.ProjectScope(); ok {
+		_spec.SetField(userapitoken.FieldProjectScope, field.TypeEnum, value)
+	}
 	if _u.mutation.UserCleared() {
 		edge := &sqlgraph.EdgeSpec{
 			Rel:     sqlgraph.M2O,
@@ -237,6 +296,51 @@ func (_u *UserAPITokenUpdate) sqlSave(ctx context.Context) (_node int, err error
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(user.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.TokenProjectsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   userapitoken.TokenProjectsTable,
+			Columns: []string{userapitoken.TokenProjectsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(userapitokenproject.FieldID, field.TypeInt),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedTokenProjectsIDs(); len(nodes) > 0 && !_u.mutation.TokenProjectsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   userapitoken.TokenProjectsTable,
+			Columns: []string{userapitoken.TokenProjectsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(userapitokenproject.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.TokenProjectsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   userapitoken.TokenProjectsTable,
+			Columns: []string{userapitoken.TokenProjectsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(userapitokenproject.FieldID, field.TypeInt),
 			},
 		}
 		for _, k := range nodes {
@@ -340,6 +444,20 @@ func (_u *UserAPITokenUpdateOne) ClearLastUsedAt() *UserAPITokenUpdateOne {
 	return _u
 }
 
+// SetProjectScope sets the "project_scope" field.
+func (_u *UserAPITokenUpdateOne) SetProjectScope(v userapitoken.ProjectScope) *UserAPITokenUpdateOne {
+	_u.mutation.SetProjectScope(v)
+	return _u
+}
+
+// SetNillableProjectScope sets the "project_scope" field if the given value is not nil.
+func (_u *UserAPITokenUpdateOne) SetNillableProjectScope(v *userapitoken.ProjectScope) *UserAPITokenUpdateOne {
+	if v != nil {
+		_u.SetProjectScope(*v)
+	}
+	return _u
+}
+
 // SetUserID sets the "user_id" field.
 func (_u *UserAPITokenUpdateOne) SetUserID(v int) *UserAPITokenUpdateOne {
 	_u.mutation.SetUserID(v)
@@ -359,6 +477,21 @@ func (_u *UserAPITokenUpdateOne) SetUser(v *User) *UserAPITokenUpdateOne {
 	return _u.SetUserID(v.ID)
 }
 
+// AddTokenProjectIDs adds the "token_projects" edge to the UserAPITokenProject entity by IDs.
+func (_u *UserAPITokenUpdateOne) AddTokenProjectIDs(ids ...int) *UserAPITokenUpdateOne {
+	_u.mutation.AddTokenProjectIDs(ids...)
+	return _u
+}
+
+// AddTokenProjects adds the "token_projects" edges to the UserAPITokenProject entity.
+func (_u *UserAPITokenUpdateOne) AddTokenProjects(v ...*UserAPITokenProject) *UserAPITokenUpdateOne {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddTokenProjectIDs(ids...)
+}
+
 // Mutation returns the UserAPITokenMutation object of the builder.
 func (_u *UserAPITokenUpdateOne) Mutation() *UserAPITokenMutation {
 	return _u.mutation
@@ -368,6 +501,27 @@ func (_u *UserAPITokenUpdateOne) Mutation() *UserAPITokenMutation {
 func (_u *UserAPITokenUpdateOne) ClearUser() *UserAPITokenUpdateOne {
 	_u.mutation.ClearUser()
 	return _u
+}
+
+// ClearTokenProjects clears all "token_projects" edges to the UserAPITokenProject entity.
+func (_u *UserAPITokenUpdateOne) ClearTokenProjects() *UserAPITokenUpdateOne {
+	_u.mutation.ClearTokenProjects()
+	return _u
+}
+
+// RemoveTokenProjectIDs removes the "token_projects" edge to UserAPITokenProject entities by IDs.
+func (_u *UserAPITokenUpdateOne) RemoveTokenProjectIDs(ids ...int) *UserAPITokenUpdateOne {
+	_u.mutation.RemoveTokenProjectIDs(ids...)
+	return _u
+}
+
+// RemoveTokenProjects removes "token_projects" edges to UserAPITokenProject entities.
+func (_u *UserAPITokenUpdateOne) RemoveTokenProjects(v ...*UserAPITokenProject) *UserAPITokenUpdateOne {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveTokenProjectIDs(ids...)
 }
 
 // Where appends a list predicates to the UserAPITokenUpdate builder.
@@ -427,6 +581,11 @@ func (_u *UserAPITokenUpdateOne) check() error {
 			return &ValidationError{Name: "prefix", err: fmt.Errorf(`ent: validator failed for field "UserAPIToken.prefix": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.ProjectScope(); ok {
+		if err := userapitoken.ProjectScopeValidator(v); err != nil {
+			return &ValidationError{Name: "project_scope", err: fmt.Errorf(`ent: validator failed for field "UserAPIToken.project_scope": %w`, err)}
+		}
+	}
 	if _u.mutation.UserCleared() && len(_u.mutation.UserIDs()) > 0 {
 		return errors.New(`ent: clearing a required unique edge "UserAPIToken.user"`)
 	}
@@ -480,6 +639,9 @@ func (_u *UserAPITokenUpdateOne) sqlSave(ctx context.Context) (_node *UserAPITok
 	if _u.mutation.LastUsedAtCleared() {
 		_spec.ClearField(userapitoken.FieldLastUsedAt, field.TypeTime)
 	}
+	if value, ok := _u.mutation.ProjectScope(); ok {
+		_spec.SetField(userapitoken.FieldProjectScope, field.TypeEnum, value)
+	}
 	if _u.mutation.UserCleared() {
 		edge := &sqlgraph.EdgeSpec{
 			Rel:     sqlgraph.M2O,
@@ -502,6 +664,51 @@ func (_u *UserAPITokenUpdateOne) sqlSave(ctx context.Context) (_node *UserAPITok
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(user.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.TokenProjectsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   userapitoken.TokenProjectsTable,
+			Columns: []string{userapitoken.TokenProjectsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(userapitokenproject.FieldID, field.TypeInt),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedTokenProjectsIDs(); len(nodes) > 0 && !_u.mutation.TokenProjectsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   userapitoken.TokenProjectsTable,
+			Columns: []string{userapitoken.TokenProjectsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(userapitokenproject.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.TokenProjectsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   userapitoken.TokenProjectsTable,
+			Columns: []string{userapitoken.TokenProjectsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(userapitokenproject.FieldID, field.TypeInt),
 			},
 		}
 		for _, k := range nodes {

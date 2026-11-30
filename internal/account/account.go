@@ -43,6 +43,8 @@ const (
 	CodeInvalidCurrentPassword ErrorCode = "invalid_current_password"
 	CodeInvalidEmail           ErrorCode = "invalid_email"
 	CodePasswordChangeRequired ErrorCode = "password_change_required"
+	CodeProjectNotFound        ErrorCode = "project_not_found"
+	CodeProjectForbidden       ErrorCode = "project_forbidden"
 )
 
 type Error struct {
@@ -108,12 +110,14 @@ type User struct {
 }
 
 type Token struct {
-	ID         int        `json:"id"`
-	Name       string     `json:"name"`
-	Prefix     string     `json:"prefix"`
-	Revoked    bool       `json:"revoked"`
-	CreatedAt  time.Time  `json:"created_at"`
-	LastUsedAt *time.Time `json:"last_used_at"`
+	ID           int        `json:"id"`
+	Name         string     `json:"name"`
+	Prefix       string     `json:"prefix"`
+	Revoked      bool       `json:"revoked"`
+	CreatedAt    time.Time  `json:"created_at"`
+	LastUsedAt   *time.Time `json:"last_used_at"`
+	ProjectScope string     `json:"project_scope"`
+	ProjectIDs   []int      `json:"project_ids"`
 }
 
 type IssuedToken struct {
@@ -159,9 +163,16 @@ type Metadata interface {
 	ChangePassword(context.Context, int, string, string) error
 	UpdateUserProfile(context.Context, int, *string, *string) (meta.UserInfo, error)
 	AuthenticateUserAPIToken(context.Context, string) (meta.UserInfo, error)
+	AuthenticateScopedUserAPIToken(context.Context, string) (meta.AuthenticatedUserAPIToken, error)
 	ListUserAPITokens(context.Context, int) ([]meta.UserAPITokenInfo, error)
 	CreateUserAPIToken(context.Context, int, string) (meta.UserAPITokenInfo, string, error)
+	CreateScopedUserAPIToken(context.Context, int, string, string, []int) (meta.UserAPITokenInfo, string, error)
 	RevokeUserAPITokenByID(context.Context, int, int) error
+	GetProject(context.Context, int) (*meta.Project, error)
+	ProjectBySlug(context.Context, string) (meta.ProjectInfo, error)
+	ListProjects(context.Context) ([]*meta.Project, error)
+	GetProjectMember(context.Context, int, int) (meta.ProjectMemberInfo, error)
+	ListUserProjectMemberships(context.Context, int) ([]meta.ProjectMemberInfo, error)
 }
 
 type Behavior interface {
@@ -514,6 +525,10 @@ func unavailable(stage string, facts AuditFacts, cause error) error {
 
 func classify(stage string, facts AuditFacts, err error) error {
 	switch {
+	case meta.IsInvalidArgument(err):
+		facts.Success = false
+		facts.FailureReason = "invalid_request"
+		return &Error{Code: CodeInvalidRequest, Stage: stage, Facts: facts, Cause: err}
 	case meta.IsNotFound(err):
 		facts.Success = false
 		facts.FailureReason = "not_found"
@@ -534,6 +549,9 @@ func failure(facts AuditFacts, code ErrorCode, reason string, cause error) (Audi
 }
 
 func errorReason(err error) string {
+	if meta.IsInvalidArgument(err) {
+		return "invalid_request"
+	}
 	if meta.IsNotFound(err) {
 		return "not_found"
 	}
@@ -558,9 +576,11 @@ func userFromMeta(user meta.UserInfo) User {
 }
 
 func tokenFromMeta(token meta.UserAPITokenInfo) Token {
+	projectIDs := make([]int, len(token.ProjectIDs))
+	copy(projectIDs, token.ProjectIDs)
 	return Token{
 		ID: token.ID, Name: token.Name, Prefix: token.Prefix, Revoked: token.Revoked, CreatedAt: token.CreatedAt,
-		LastUsedAt: token.LastUsedAt,
+		LastUsedAt: token.LastUsedAt, ProjectScope: token.ProjectScope, ProjectIDs: projectIDs,
 	}
 }
 

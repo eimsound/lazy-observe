@@ -19,6 +19,7 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/project"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectalertconfig"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectapitoken"
+	"github.com/eimsound/lazy-observe/internal/db/ent/projectmember"
 	"github.com/eimsound/lazy-observe/internal/db/ent/replaysegment"
 	"github.com/eimsound/lazy-observe/internal/db/ent/replaysession"
 	"github.com/eimsound/lazy-observe/internal/db/ent/scrapetarget"
@@ -26,6 +27,7 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/sourcemapartifact"
 	"github.com/eimsound/lazy-observe/internal/db/ent/sourcemapuploadtoken"
 	"github.com/eimsound/lazy-observe/internal/db/ent/telemetryinbox"
+	"github.com/eimsound/lazy-observe/internal/db/ent/userapitokenproject"
 )
 
 // ProjectUpdate is the builder for updating Project entities.
@@ -281,6 +283,36 @@ func (_u *ProjectUpdate) AddIssueLifecycleEvents(v ...*IssueLifecycleEvent) *Pro
 		ids[i] = v[i].ID
 	}
 	return _u.AddIssueLifecycleEventIDs(ids...)
+}
+
+// AddProjectMemberIDs adds the "project_members" edge to the ProjectMember entity by IDs.
+func (_u *ProjectUpdate) AddProjectMemberIDs(ids ...int) *ProjectUpdate {
+	_u.mutation.AddProjectMemberIDs(ids...)
+	return _u
+}
+
+// AddProjectMembers adds the "project_members" edges to the ProjectMember entity.
+func (_u *ProjectUpdate) AddProjectMembers(v ...*ProjectMember) *ProjectUpdate {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddProjectMemberIDs(ids...)
+}
+
+// AddUserAPITokenProjectIDs adds the "user_api_token_projects" edge to the UserAPITokenProject entity by IDs.
+func (_u *ProjectUpdate) AddUserAPITokenProjectIDs(ids ...int) *ProjectUpdate {
+	_u.mutation.AddUserAPITokenProjectIDs(ids...)
+	return _u
+}
+
+// AddUserAPITokenProjects adds the "user_api_token_projects" edges to the UserAPITokenProject entity.
+func (_u *ProjectUpdate) AddUserAPITokenProjects(v ...*UserAPITokenProject) *ProjectUpdate {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddUserAPITokenProjectIDs(ids...)
 }
 
 // Mutation returns the ProjectMutation object of the builder.
@@ -565,6 +597,48 @@ func (_u *ProjectUpdate) RemoveIssueLifecycleEvents(v ...*IssueLifecycleEvent) *
 		ids[i] = v[i].ID
 	}
 	return _u.RemoveIssueLifecycleEventIDs(ids...)
+}
+
+// ClearProjectMembers clears all "project_members" edges to the ProjectMember entity.
+func (_u *ProjectUpdate) ClearProjectMembers() *ProjectUpdate {
+	_u.mutation.ClearProjectMembers()
+	return _u
+}
+
+// RemoveProjectMemberIDs removes the "project_members" edge to ProjectMember entities by IDs.
+func (_u *ProjectUpdate) RemoveProjectMemberIDs(ids ...int) *ProjectUpdate {
+	_u.mutation.RemoveProjectMemberIDs(ids...)
+	return _u
+}
+
+// RemoveProjectMembers removes "project_members" edges to ProjectMember entities.
+func (_u *ProjectUpdate) RemoveProjectMembers(v ...*ProjectMember) *ProjectUpdate {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveProjectMemberIDs(ids...)
+}
+
+// ClearUserAPITokenProjects clears all "user_api_token_projects" edges to the UserAPITokenProject entity.
+func (_u *ProjectUpdate) ClearUserAPITokenProjects() *ProjectUpdate {
+	_u.mutation.ClearUserAPITokenProjects()
+	return _u
+}
+
+// RemoveUserAPITokenProjectIDs removes the "user_api_token_projects" edge to UserAPITokenProject entities by IDs.
+func (_u *ProjectUpdate) RemoveUserAPITokenProjectIDs(ids ...int) *ProjectUpdate {
+	_u.mutation.RemoveUserAPITokenProjectIDs(ids...)
+	return _u
+}
+
+// RemoveUserAPITokenProjects removes "user_api_token_projects" edges to UserAPITokenProject entities.
+func (_u *ProjectUpdate) RemoveUserAPITokenProjects(v ...*UserAPITokenProject) *ProjectUpdate {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveUserAPITokenProjectIDs(ids...)
 }
 
 // Save executes the query and returns the number of nodes affected by the update operation.
@@ -1241,6 +1315,96 @@ func (_u *ProjectUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 		}
 		_spec.Edges.Add = append(_spec.Edges.Add, edge)
 	}
+	if _u.mutation.ProjectMembersCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.ProjectMembersTable,
+			Columns: []string{project.ProjectMembersColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(projectmember.FieldID, field.TypeInt),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedProjectMembersIDs(); len(nodes) > 0 && !_u.mutation.ProjectMembersCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.ProjectMembersTable,
+			Columns: []string{project.ProjectMembersColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(projectmember.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.ProjectMembersIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.ProjectMembersTable,
+			Columns: []string{project.ProjectMembersColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(projectmember.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.UserAPITokenProjectsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.UserAPITokenProjectsTable,
+			Columns: []string{project.UserAPITokenProjectsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(userapitokenproject.FieldID, field.TypeInt),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedUserAPITokenProjectsIDs(); len(nodes) > 0 && !_u.mutation.UserAPITokenProjectsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.UserAPITokenProjectsTable,
+			Columns: []string{project.UserAPITokenProjectsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(userapitokenproject.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.UserAPITokenProjectsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.UserAPITokenProjectsTable,
+			Columns: []string{project.UserAPITokenProjectsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(userapitokenproject.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
 			err = &NotFoundError{project.Label}
@@ -1501,6 +1665,36 @@ func (_u *ProjectUpdateOne) AddIssueLifecycleEvents(v ...*IssueLifecycleEvent) *
 		ids[i] = v[i].ID
 	}
 	return _u.AddIssueLifecycleEventIDs(ids...)
+}
+
+// AddProjectMemberIDs adds the "project_members" edge to the ProjectMember entity by IDs.
+func (_u *ProjectUpdateOne) AddProjectMemberIDs(ids ...int) *ProjectUpdateOne {
+	_u.mutation.AddProjectMemberIDs(ids...)
+	return _u
+}
+
+// AddProjectMembers adds the "project_members" edges to the ProjectMember entity.
+func (_u *ProjectUpdateOne) AddProjectMembers(v ...*ProjectMember) *ProjectUpdateOne {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddProjectMemberIDs(ids...)
+}
+
+// AddUserAPITokenProjectIDs adds the "user_api_token_projects" edge to the UserAPITokenProject entity by IDs.
+func (_u *ProjectUpdateOne) AddUserAPITokenProjectIDs(ids ...int) *ProjectUpdateOne {
+	_u.mutation.AddUserAPITokenProjectIDs(ids...)
+	return _u
+}
+
+// AddUserAPITokenProjects adds the "user_api_token_projects" edges to the UserAPITokenProject entity.
+func (_u *ProjectUpdateOne) AddUserAPITokenProjects(v ...*UserAPITokenProject) *ProjectUpdateOne {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddUserAPITokenProjectIDs(ids...)
 }
 
 // Mutation returns the ProjectMutation object of the builder.
@@ -1785,6 +1979,48 @@ func (_u *ProjectUpdateOne) RemoveIssueLifecycleEvents(v ...*IssueLifecycleEvent
 		ids[i] = v[i].ID
 	}
 	return _u.RemoveIssueLifecycleEventIDs(ids...)
+}
+
+// ClearProjectMembers clears all "project_members" edges to the ProjectMember entity.
+func (_u *ProjectUpdateOne) ClearProjectMembers() *ProjectUpdateOne {
+	_u.mutation.ClearProjectMembers()
+	return _u
+}
+
+// RemoveProjectMemberIDs removes the "project_members" edge to ProjectMember entities by IDs.
+func (_u *ProjectUpdateOne) RemoveProjectMemberIDs(ids ...int) *ProjectUpdateOne {
+	_u.mutation.RemoveProjectMemberIDs(ids...)
+	return _u
+}
+
+// RemoveProjectMembers removes "project_members" edges to ProjectMember entities.
+func (_u *ProjectUpdateOne) RemoveProjectMembers(v ...*ProjectMember) *ProjectUpdateOne {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveProjectMemberIDs(ids...)
+}
+
+// ClearUserAPITokenProjects clears all "user_api_token_projects" edges to the UserAPITokenProject entity.
+func (_u *ProjectUpdateOne) ClearUserAPITokenProjects() *ProjectUpdateOne {
+	_u.mutation.ClearUserAPITokenProjects()
+	return _u
+}
+
+// RemoveUserAPITokenProjectIDs removes the "user_api_token_projects" edge to UserAPITokenProject entities by IDs.
+func (_u *ProjectUpdateOne) RemoveUserAPITokenProjectIDs(ids ...int) *ProjectUpdateOne {
+	_u.mutation.RemoveUserAPITokenProjectIDs(ids...)
+	return _u
+}
+
+// RemoveUserAPITokenProjects removes "user_api_token_projects" edges to UserAPITokenProject entities.
+func (_u *ProjectUpdateOne) RemoveUserAPITokenProjects(v ...*UserAPITokenProject) *ProjectUpdateOne {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveUserAPITokenProjectIDs(ids...)
 }
 
 // Where appends a list predicates to the ProjectUpdate builder.
@@ -2484,6 +2720,96 @@ func (_u *ProjectUpdateOne) sqlSave(ctx context.Context) (_node *Project, err er
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(issuelifecycleevent.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.ProjectMembersCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.ProjectMembersTable,
+			Columns: []string{project.ProjectMembersColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(projectmember.FieldID, field.TypeInt),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedProjectMembersIDs(); len(nodes) > 0 && !_u.mutation.ProjectMembersCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.ProjectMembersTable,
+			Columns: []string{project.ProjectMembersColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(projectmember.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.ProjectMembersIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.ProjectMembersTable,
+			Columns: []string{project.ProjectMembersColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(projectmember.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.UserAPITokenProjectsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.UserAPITokenProjectsTable,
+			Columns: []string{project.UserAPITokenProjectsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(userapitokenproject.FieldID, field.TypeInt),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedUserAPITokenProjectsIDs(); len(nodes) > 0 && !_u.mutation.UserAPITokenProjectsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.UserAPITokenProjectsTable,
+			Columns: []string{project.UserAPITokenProjectsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(userapitokenproject.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.UserAPITokenProjectsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.UserAPITokenProjectsTable,
+			Columns: []string{project.UserAPITokenProjectsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(userapitokenproject.FieldID, field.TypeInt),
 			},
 		}
 		for _, k := range nodes {

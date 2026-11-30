@@ -19,6 +19,7 @@ func (UserAPIToken) Fields() []ent.Field {
 		field.Bool("revoked").Default(false),
 		field.Time("created_at").Default(UTCNow).Immutable(),
 		field.Time("last_used_at").Optional().Nillable(),
+		field.Enum("project_scope").Values("all_accessible", "selected_projects").Default("all_accessible"),
 		field.Int("user_id"),
 	}
 }
@@ -30,5 +31,6 @@ func (UserAPIToken) Edges() []ent.Edge {
 			Field("user_id").
 			Unique().
 			Required(),
+		edge.To("token_projects", UserAPITokenProject.Type),
 	}
 }

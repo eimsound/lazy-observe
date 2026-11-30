@@ -32,9 +32,11 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/predicate"
 	"github.com/eimsound/lazy-observe/internal/db/ent/project"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectapitoken"
+	"github.com/eimsound/lazy-observe/internal/db/ent/projectmember"
 	"github.com/eimsound/lazy-observe/internal/db/ent/session"
 	"github.com/eimsound/lazy-observe/internal/db/ent/user"
 	"github.com/eimsound/lazy-observe/internal/db/ent/userapitoken"
+	"github.com/eimsound/lazy-observe/internal/db/ent/userapitokenproject"
 	"github.com/eimsound/lazy-observe/internal/secret"
 	pgxstdlib "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
@@ -155,12 +157,14 @@ type ProjectAPITokenInfo struct {
 }
 
 type UserAPITokenInfo struct {
-	ID         int        `json:"id"`
-	Name       string     `json:"name"`
-	Prefix     string     `json:"prefix"`
-	Revoked    bool       `json:"revoked"`
-	CreatedAt  time.Time  `json:"created_at"`
-	LastUsedAt *time.Time `json:"last_used_at"`
+	ID           int        `json:"id"`
+	Name         string     `json:"name"`
+	Prefix       string     `json:"prefix"`
+	Revoked      bool       `json:"revoked"`
+	CreatedAt    time.Time  `json:"created_at"`
+	LastUsedAt   *time.Time `json:"last_used_at"`
+	ProjectScope string     `json:"project_scope"`
+	ProjectIDs   []int      `json:"project_ids"`
 }
 
 const (
@@ -536,15 +540,26 @@ func (s *Store) AuthenticateProjectAPIToken(ctx context.Context, token string) (
 }
 
 func (s *Store) AuthenticateUserAPIToken(ctx context.Context, token string) (UserInfo, error) {
+	authenticated, err := s.AuthenticateScopedUserAPIToken(ctx, token)
+	if err != nil {
+		return UserInfo{}, err
+	}
+	return authenticated.User, nil
+}
+
+// AuthenticateScopedUserAPIToken verifies a user API token and returns its owner
+// along with its immutable project scope and currently bound project IDs.
+func (s *Store) AuthenticateScopedUserAPIToken(ctx context.Context, token string) (AuthenticatedUserAPIToken, error) {
 	t, err := s.client.UserAPIToken.Query().
 		Where(userapitoken.TokenEQ(storedCredential(token)), userapitoken.RevokedEQ(false)).
 		WithUser().
+		WithTokenProjects().
 		Only(ctx)
 	if err != nil {
 		if IsNotFound(err) {
-			return UserInfo{}, ErrInvalidUserAPIToken
+			return AuthenticatedUserAPIToken{}, ErrInvalidUserAPIToken
 		}
-		return UserInfo{}, err
+		return AuthenticatedUserAPIToken{}, err
 	}
 	now := time.Now().UTC()
 	cutoff := now.Add(-apiTokenLastUsedInterval)
@@ -559,9 +574,18 @@ func (s *Store) AuthenticateUserAPIToken(ctx context.Context, token string) (Use
 	}
 	u, err := t.Edges.UserOrErr()
 	if err != nil {
-		return UserInfo{}, err
+		return AuthenticatedUserAPIToken{}, err
 	}
-	return userInfo(u), nil
+	links, err := t.Edges.TokenProjectsOrErr()
+	if err != nil {
+		return AuthenticatedUserAPIToken{}, err
+	}
+	return AuthenticatedUserAPIToken{
+		User:         userInfo(u),
+		TokenID:      t.ID,
+		ProjectScope: string(t.ProjectScope),
+		ProjectIDs:   extractSortedTokenProjectIDs(links),
+	}, nil
 }
 
 func hashProjectSlugLock(slug string) int32 {
@@ -748,6 +772,8 @@ func (s *Store) DeleteProject(ctx context.Context, id int) error {
 		`DELETE FROM platform_error_rate_buckets WHERE project_id = ?`,
 		`DELETE FROM platform_alert_states WHERE project_id = ?`,
 		`DELETE FROM platform_alert_transitions WHERE project_id = ?`,
+		`DELETE FROM project_members WHERE project_id = ?`,
+		`DELETE FROM user_api_token_projects WHERE project_id = ?`,
 		`DELETE FROM project_api_tokens WHERE project_id = ?`,
 		`DELETE FROM source_map_upload_tokens WHERE project_id = ?`,
 		`DELETE FROM silences WHERE project_id = ?`,
@@ -956,6 +982,7 @@ func (s *Store) RevokeProjectAPITokenByID(ctx context.Context, projectID, tokenI
 func (s *Store) ListUserAPITokens(ctx context.Context, userID int) ([]UserAPITokenInfo, error) {
 	tokens, err := s.client.UserAPIToken.Query().
 		Where(userapitoken.UserIDEQ(userID)).
+		WithTokenProjects().
 		Order(orderAsc(userapitoken.FieldID)).
 		All(ctx)
 	if err != nil {
@@ -963,16 +990,58 @@ func (s *Store) ListUserAPITokens(ctx context.Context, userID int) ([]UserAPITok
 	}
 	result := make([]UserAPITokenInfo, 0, len(tokens))
 	for _, token := range tokens {
-		result = append(result, userAPITokenInfo(token))
+		result = append(result, userAPITokenInfo(token, nil))
 	}
 	return result, nil
 }
 
 func (s *Store) CreateUserAPIToken(ctx context.Context, userID int, name string) (UserAPITokenInfo, string, error) {
+	return s.CreateScopedUserAPIToken(ctx, userID, name, TokenScopeAllAccessible, nil)
+}
+
+// CreateScopedUserAPIToken atomically creates a user API token with the given
+// project scope and bound project IDs.
+func (s *Store) CreateScopedUserAPIToken(
+	ctx context.Context,
+	userID int,
+	name, projectScope string,
+	projectIDs []int,
+) (UserAPITokenInfo, string, error) {
 	name = strings.TrimSpace(name)
-	if name == "" {
-		return UserAPITokenInfo{}, "", errors.New("user API token name is required")
+	projectScope = strings.TrimSpace(projectScope)
+	if userID <= 0 {
+		return UserAPITokenInfo{}, "", fmt.Errorf("%w: user_id must be positive", ErrInvalidArgument)
 	}
+	if name == "" {
+		return UserAPITokenInfo{}, "", fmt.Errorf("%w: user API token name is required", ErrInvalidArgument)
+	}
+	if !validTokenScope(projectScope) {
+		return UserAPITokenInfo{}, "", fmt.Errorf("%w: invalid user API token project_scope", ErrInvalidArgument)
+	}
+
+	var deduped []int
+	if projectScope == TokenScopeAllAccessible {
+		if len(projectIDs) > 0 {
+			return UserAPITokenInfo{}, "", fmt.Errorf(
+				"%w: project_ids must be empty for all_accessible scope",
+				ErrInvalidArgument,
+			)
+		}
+		deduped = []int{}
+	} else {
+		var err error
+		deduped, err = normalizeScopedProjectIDs(projectIDs)
+		if err != nil {
+			return UserAPITokenInfo{}, "", err
+		}
+		if len(deduped) == 0 {
+			return UserAPITokenInfo{}, "", fmt.Errorf(
+				"%w: selected_projects scope requires at least one project_id",
+				ErrInvalidArgument,
+			)
+		}
+	}
+
 	token, err := randomOpaqueToken("lou_", 24)
 	if err != nil {
 		return UserAPITokenInfo{}, "", err
@@ -981,17 +1050,54 @@ func (s *Store) CreateUserAPIToken(ctx context.Context, userID int, name string)
 	if len(prefix) > userAPITokenPrefixLength {
 		prefix = prefix[:userAPITokenPrefixLength]
 	}
-	created, err := s.client.UserAPIToken.Create().
+
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return UserAPITokenInfo{}, "", err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	userExists, err := tx.User.Query().Where(user.IDEQ(userID)).Exist(ctx)
+	if err != nil {
+		return UserAPITokenInfo{}, "", err
+	}
+	if !userExists {
+		return UserAPITokenInfo{}, "", &NotFoundError{user.Label}
+	}
+
+	if len(deduped) > 0 {
+		foundCount, countErr := tx.Project.Query().Where(project.IDIn(deduped...)).Count(ctx)
+		if countErr != nil {
+			return UserAPITokenInfo{}, "", countErr
+		}
+		if foundCount != len(deduped) {
+			return UserAPITokenInfo{}, "", &NotFoundError{project.Label}
+		}
+	}
+
+	created, err := tx.UserAPIToken.Create().
 		SetToken(storedCredential(token)).
 		SetName(name).
 		SetPrefix(prefix).
+		SetProjectScope(userapitoken.ProjectScope(projectScope)).
 		SetUserID(userID).
 		Save(ctx)
 	if err != nil {
 		return UserAPITokenInfo{}, "", err
 	}
+	for _, pid := range deduped {
+		if err := tx.UserAPITokenProject.Create().
+			SetTokenID(created.ID).
+			SetProjectID(pid).
+			Exec(ctx); err != nil {
+			return UserAPITokenInfo{}, "", err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return UserAPITokenInfo{}, "", err
+	}
 	s.revision.Add(1)
-	return userAPITokenInfo(created), token, nil
+	return userAPITokenInfo(created, deduped), token, nil
 }
 
 func (s *Store) RevokeUserAPITokenByID(ctx context.Context, userID, tokenID int) error {
@@ -1009,14 +1115,24 @@ func (s *Store) RevokeUserAPITokenByID(ctx context.Context, userID, tokenID int)
 	return nil
 }
 
-func userAPITokenInfo(token *dbent.UserAPIToken) UserAPITokenInfo {
+func userAPITokenInfo(token *dbent.UserAPIToken, projectIDs []int) UserAPITokenInfo {
+	ids := projectIDs
+	if ids == nil {
+		if links, err := token.Edges.TokenProjectsOrErr(); err == nil {
+			ids = extractSortedTokenProjectIDs(links)
+		} else {
+			ids = []int{}
+		}
+	}
 	return UserAPITokenInfo{
-		ID:         token.ID,
-		Name:       token.Name,
-		Prefix:     token.Prefix,
-		Revoked:    token.Revoked,
-		CreatedAt:  token.CreatedAt,
-		LastUsedAt: token.LastUsedAt,
+		ID:           token.ID,
+		Name:         token.Name,
+		Prefix:       token.Prefix,
+		Revoked:      token.Revoked,
+		CreatedAt:    token.CreatedAt,
+		LastUsedAt:   token.LastUsedAt,
+		ProjectScope: string(token.ProjectScope),
+		ProjectIDs:   ids,
 	}
 }
 
@@ -1195,15 +1311,25 @@ func (s *Store) CreateManagedUser(ctx context.Context, input ManagedUserCreate) 
 }
 
 func (s *Store) UpdateUser(ctx context.Context, id int, username, password, role string) (UserInfo, error) {
-	b := s.client.User.UpdateOneID(id)
-	if username != "" {
-		b.SetUsername(username)
-	}
+	var hash string
 	if password != "" {
-		hash, err := HashPassword(password)
+		var err error
+		hash, err = HashPassword(password)
 		if err != nil {
 			return UserInfo{}, err
 		}
+	}
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return UserInfo{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	b := tx.User.UpdateOneID(id)
+	if username != "" {
+		b.SetUsername(username)
+	}
+	if hash != "" {
 		b.SetPasswordHash(hash)
 	}
 	if role != "" {
@@ -1212,6 +1338,17 @@ func (s *Store) UpdateUser(ctx context.Context, id int, username, password, role
 	u, err := b.Save(ctx)
 	if err != nil {
 		return UserInfo{}, err
+	}
+	if role == RoleAdmin {
+		if _, err := tx.ProjectMember.Delete().Where(projectmember.UserIDEQ(id)).Exec(ctx); err != nil {
+			return UserInfo{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return UserInfo{}, err
+	}
+	if role == RoleAdmin {
+		s.revision.Add(1)
 	}
 	return userInfo(u), nil
 }
@@ -1284,9 +1421,17 @@ func (s *Store) UpdateManagedUser(ctx context.Context, input ManagedUserUpdate) 
 			return UserInfo{}, err
 		}
 	}
+	if input.Role == RoleAdmin {
+		if _, err := tx.ProjectMember.Delete().Where(projectmember.UserIDEQ(input.ID)).Exec(ctx); err != nil {
+			return UserInfo{}, err
+		}
+	}
 	result = userInfo(updated)
 	if err := tx.Commit(); err != nil {
 		return UserInfo{}, err
+	}
+	if input.Role == RoleAdmin {
+		s.revision.Add(1)
 	}
 	return result, nil
 }
@@ -1313,13 +1458,28 @@ func (s *Store) DeleteUser(ctx context.Context, id int) (err error) {
 			return err
 		}
 	}
+	if _, err := tx.ProjectMember.Delete().Where(projectmember.UserIDEQ(id)).Exec(ctx); err != nil {
+		return err
+	}
+	if _, err := tx.UserAPITokenProject.Delete().
+		Where(userapitokenproject.HasTokenWith(userapitoken.UserIDEQ(id))).
+		Exec(ctx); err != nil {
+		return err
+	}
+	if _, err := tx.UserAPIToken.Delete().Where(userapitoken.UserIDEQ(id)).Exec(ctx); err != nil {
+		return err
+	}
 	if _, err := tx.Session.Delete().Where(session.UserIDEQ(id)).Exec(ctx); err != nil {
 		return err
 	}
 	if err := tx.User.DeleteOneID(id).Exec(ctx); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.revision.Add(1)
+	return nil
 }
 
 // ChangePassword verifies the current password and stores the new hash.

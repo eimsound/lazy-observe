@@ -15,7 +15,8 @@ func (User) Fields() []ent.Field {
 	return []ent.Field{
 		field.String("username").NotEmpty().Unique(),
 		field.String("password_hash").NotEmpty().Sensitive(),
-		field.Enum("role").Values("admin", "member", "viewer"),
+		// Transitional 364-A: 364-B narrows users.role to ("admin", "user") after gateway and gateway tests cut over.
+		field.Enum("role").Values("admin", "user", "member", "viewer"),
 		field.String("display_name").Optional(),
 		field.String("email").Optional().Unique(),
 		field.Time("created_at").Default(UTCNow).Immutable(),
@@ -30,5 +31,6 @@ func (User) Edges() []ent.Edge {
 	return []ent.Edge{
 		edge.To("sessions", Session.Type),
 		edge.To("api_tokens", UserAPIToken.Type),
+		edge.To("project_members", ProjectMember.Type),
 	}
 }

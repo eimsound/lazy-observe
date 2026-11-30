@@ -70,6 +70,8 @@ func TestBaselineSQLDeclarationsMatchAcrossDialects(t *testing.T) {
 		"deleted_project_slugs",
 		"notification_outbox",
 		"source_map_upload_pins",
+		"project_members",
+		"user_api_token_projects",
 	} {
 		if !tableSet[required] {
 			t.Fatalf("baseline missing required table %q", required)
@@ -887,5 +889,21 @@ func assertSchemaCRUD(t *testing.T, store *Store) {
 	profile, err := store.client.ProfileMeta.Query().Where(profilemeta.BlobKeyEQ("schema-profile")).Only(ctx)
 	if err != nil || !profile.Start.Equal(now) {
 		t.Fatalf("timestamp round trip profile=%#v err=%v", profile, err)
+	}
+	schemaUser, err := store.CreateUser(ctx, "schema-user", "password", RoleUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertProjectMember(ctx, p.ID, schemaUser.ID, ProjectRoleViewer); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.CreateScopedUserAPIToken(
+		ctx,
+		schemaUser.ID,
+		"schema-scoped-token",
+		TokenScopeSelectedProjects,
+		[]int{p.ID},
+	); err != nil {
+		t.Fatal(err)
 	}
 }

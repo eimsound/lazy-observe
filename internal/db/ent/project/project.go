@@ -48,6 +48,10 @@ const (
 	EdgeTelemetryInbox = "telemetry_inbox"
 	// EdgeIssueLifecycleEvents holds the string denoting the issue_lifecycle_events edge name in mutations.
 	EdgeIssueLifecycleEvents = "issue_lifecycle_events"
+	// EdgeProjectMembers holds the string denoting the project_members edge name in mutations.
+	EdgeProjectMembers = "project_members"
+	// EdgeUserAPITokenProjects holds the string denoting the user_api_token_projects edge name in mutations.
+	EdgeUserAPITokenProjects = "user_api_token_projects"
 	// Table holds the table name of the project in the database.
 	Table = "projects"
 	// APITokensTable is the table that holds the api_tokens relation/edge.
@@ -148,6 +152,20 @@ const (
 	IssueLifecycleEventsInverseTable = "issue_lifecycle_events"
 	// IssueLifecycleEventsColumn is the table column denoting the issue_lifecycle_events relation/edge.
 	IssueLifecycleEventsColumn = "project_id"
+	// ProjectMembersTable is the table that holds the project_members relation/edge.
+	ProjectMembersTable = "project_members"
+	// ProjectMembersInverseTable is the table name for the ProjectMember entity.
+	// It exists in this package in order to avoid circular dependency with the "projectmember" package.
+	ProjectMembersInverseTable = "project_members"
+	// ProjectMembersColumn is the table column denoting the project_members relation/edge.
+	ProjectMembersColumn = "project_id"
+	// UserAPITokenProjectsTable is the table that holds the user_api_token_projects relation/edge.
+	UserAPITokenProjectsTable = "user_api_token_projects"
+	// UserAPITokenProjectsInverseTable is the table name for the UserAPITokenProject entity.
+	// It exists in this package in order to avoid circular dependency with the "userapitokenproject" package.
+	UserAPITokenProjectsInverseTable = "user_api_token_projects"
+	// UserAPITokenProjectsColumn is the table column denoting the user_api_token_projects relation/edge.
+	UserAPITokenProjectsColumn = "project_id"
 )
 
 // Columns holds all SQL columns for project fields.
@@ -388,6 +406,34 @@ func ByIssueLifecycleEvents(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOpt
 		sqlgraph.OrderByNeighborTerms(s, newIssueLifecycleEventsStep(), append([]sql.OrderTerm{term}, terms...)...)
 	}
 }
+
+// ByProjectMembersCount orders the results by project_members count.
+func ByProjectMembersCount(opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborsCount(s, newProjectMembersStep(), opts...)
+	}
+}
+
+// ByProjectMembers orders the results by project_members terms.
+func ByProjectMembers(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newProjectMembersStep(), append([]sql.OrderTerm{term}, terms...)...)
+	}
+}
+
+// ByUserAPITokenProjectsCount orders the results by user_api_token_projects count.
+func ByUserAPITokenProjectsCount(opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborsCount(s, newUserAPITokenProjectsStep(), opts...)
+	}
+}
+
+// ByUserAPITokenProjects orders the results by user_api_token_projects terms.
+func ByUserAPITokenProjects(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newUserAPITokenProjectsStep(), append([]sql.OrderTerm{term}, terms...)...)
+	}
+}
 func newAPITokensStep() *sqlgraph.Step {
 	return sqlgraph.NewStep(
 		sqlgraph.From(Table, FieldID),
@@ -484,5 +530,19 @@ func newIssueLifecycleEventsStep() *sqlgraph.Step {
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(IssueLifecycleEventsInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.O2M, false, IssueLifecycleEventsTable, IssueLifecycleEventsColumn),
+	)
+}
+func newProjectMembersStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(ProjectMembersInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.O2M, false, ProjectMembersTable, ProjectMembersColumn),
+	)
+}
+func newUserAPITokenProjectsStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(UserAPITokenProjectsInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.O2M, false, UserAPITokenProjectsTable, UserAPITokenProjectsColumn),
 	)
 }

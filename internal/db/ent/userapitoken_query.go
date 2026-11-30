@@ -4,6 +4,7 @@ package ent
 
 import (
 	"context"
+	"database/sql/driver"
 	"fmt"
 	"math"
 
@@ -14,16 +15,18 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/predicate"
 	"github.com/eimsound/lazy-observe/internal/db/ent/user"
 	"github.com/eimsound/lazy-observe/internal/db/ent/userapitoken"
+	"github.com/eimsound/lazy-observe/internal/db/ent/userapitokenproject"
 )
 
 // UserAPITokenQuery is the builder for querying UserAPIToken entities.
 type UserAPITokenQuery struct {
 	config
-	ctx        *QueryContext
-	order      []userapitoken.OrderOption
-	inters     []Interceptor
-	predicates []predicate.UserAPIToken
-	withUser   *UserQuery
+	ctx               *QueryContext
+	order             []userapitoken.OrderOption
+	inters            []Interceptor
+	predicates        []predicate.UserAPIToken
+	withUser          *UserQuery
+	withTokenProjects *UserAPITokenProjectQuery
 	// intermediate query (i.e. traversal path).
 	sql  *sql.Selector
 	path func(context.Context) (*sql.Selector, error)
@@ -75,6 +78,28 @@ func (_q *UserAPITokenQuery) QueryUser() *UserQuery {
 			sqlgraph.From(userapitoken.Table, userapitoken.FieldID, selector),
 			sqlgraph.To(user.Table, user.FieldID),
 			sqlgraph.Edge(sqlgraph.M2O, true, userapitoken.UserTable, userapitoken.UserColumn),
+		)
+		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
+		return fromU, nil
+	}
+	return query
+}
+
+// QueryTokenProjects chains the current query on the "token_projects" edge.
+func (_q *UserAPITokenQuery) QueryTokenProjects() *UserAPITokenProjectQuery {
+	query := (&UserAPITokenProjectClient{config: _q.config}).Query()
+	query.path = func(ctx context.Context) (fromU *sql.Selector, err error) {
+		if err := _q.prepareQuery(ctx); err != nil {
+			return nil, err
+		}
+		selector := _q.sqlQuery(ctx)
+		if err := selector.Err(); err != nil {
+			return nil, err
+		}
+		step := sqlgraph.NewStep(
+			sqlgraph.From(userapitoken.Table, userapitoken.FieldID, selector),
+			sqlgraph.To(userapitokenproject.Table, userapitokenproject.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, userapitoken.TokenProjectsTable, userapitoken.TokenProjectsColumn),
 		)
 		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
 		return fromU, nil
@@ -269,12 +294,13 @@ func (_q *UserAPITokenQuery) Clone() *UserAPITokenQuery {
 		return nil
 	}
 	return &UserAPITokenQuery{
-		config:     _q.config,
-		ctx:        _q.ctx.Clone(),
-		order:      append([]userapitoken.OrderOption{}, _q.order...),
-		inters:     append([]Interceptor{}, _q.inters...),
-		predicates: append([]predicate.UserAPIToken{}, _q.predicates...),
-		withUser:   _q.withUser.Clone(),
+		config:            _q.config,
+		ctx:               _q.ctx.Clone(),
+		order:             append([]userapitoken.OrderOption{}, _q.order...),
+		inters:            append([]Interceptor{}, _q.inters...),
+		predicates:        append([]predicate.UserAPIToken{}, _q.predicates...),
+		withUser:          _q.withUser.Clone(),
+		withTokenProjects: _q.withTokenProjects.Clone(),
 		// clone intermediate query.
 		sql:  _q.sql.Clone(),
 		path: _q.path,
@@ -289,6 +315,17 @@ func (_q *UserAPITokenQuery) WithUser(opts ...func(*UserQuery)) *UserAPITokenQue
 		opt(query)
 	}
 	_q.withUser = query
+	return _q
+}
+
+// WithTokenProjects tells the query-builder to eager-load the nodes that are connected to
+// the "token_projects" edge. The optional arguments are used to configure the query builder of the edge.
+func (_q *UserAPITokenQuery) WithTokenProjects(opts ...func(*UserAPITokenProjectQuery)) *UserAPITokenQuery {
+	query := (&UserAPITokenProjectClient{config: _q.config}).Query()
+	for _, opt := range opts {
+		opt(query)
+	}
+	_q.withTokenProjects = query
 	return _q
 }
 
@@ -370,8 +407,9 @@ func (_q *UserAPITokenQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]
 	var (
 		nodes       = []*UserAPIToken{}
 		_spec       = _q.querySpec()
-		loadedTypes = [1]bool{
+		loadedTypes = [2]bool{
 			_q.withUser != nil,
+			_q.withTokenProjects != nil,
 		}
 	)
 	_spec.ScanValues = func(columns []string) ([]any, error) {
@@ -395,6 +433,15 @@ func (_q *UserAPITokenQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]
 	if query := _q.withUser; query != nil {
 		if err := _q.loadUser(ctx, query, nodes, nil,
 			func(n *UserAPIToken, e *User) { n.Edges.User = e }); err != nil {
+			return nil, err
+		}
+	}
+	if query := _q.withTokenProjects; query != nil {
+		if err := _q.loadTokenProjects(ctx, query, nodes,
+			func(n *UserAPIToken) { n.Edges.TokenProjects = []*UserAPITokenProject{} },
+			func(n *UserAPIToken, e *UserAPITokenProject) {
+				n.Edges.TokenProjects = append(n.Edges.TokenProjects, e)
+			}); err != nil {
 			return nil, err
 		}
 	}
@@ -427,6 +474,36 @@ func (_q *UserAPITokenQuery) loadUser(ctx context.Context, query *UserQuery, nod
 		for i := range nodes {
 			assign(nodes[i], n)
 		}
+	}
+	return nil
+}
+func (_q *UserAPITokenQuery) loadTokenProjects(ctx context.Context, query *UserAPITokenProjectQuery, nodes []*UserAPIToken, init func(*UserAPIToken), assign func(*UserAPIToken, *UserAPITokenProject)) error {
+	fks := make([]driver.Value, 0, len(nodes))
+	nodeids := make(map[int]*UserAPIToken)
+	for i := range nodes {
+		fks = append(fks, nodes[i].ID)
+		nodeids[nodes[i].ID] = nodes[i]
+		if init != nil {
+			init(nodes[i])
+		}
+	}
+	if len(query.ctx.Fields) > 0 {
+		query.ctx.AppendFieldOnce(userapitokenproject.FieldTokenID)
+	}
+	query.Where(predicate.UserAPITokenProject(func(s *sql.Selector) {
+		s.Where(sql.InValues(s.C(userapitoken.TokenProjectsColumn), fks...))
+	}))
+	neighbors, err := query.All(ctx)
+	if err != nil {
+		return err
+	}
+	for _, n := range neighbors {
+		fk := n.TokenID
+		node, ok := nodeids[fk]
+		if !ok {
+			return fmt.Errorf(`unexpected referenced foreign-key "token_id" returned %v for node %v`, fk, n.ID)
+		}
+		assign(node, n)
 	}
 	return nil
 }

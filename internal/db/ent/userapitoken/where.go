@@ -385,6 +385,26 @@ func LastUsedAtNotNil() predicate.UserAPIToken {
 	return predicate.UserAPIToken(sql.FieldNotNull(FieldLastUsedAt))
 }
 
+// ProjectScopeEQ applies the EQ predicate on the "project_scope" field.
+func ProjectScopeEQ(v ProjectScope) predicate.UserAPIToken {
+	return predicate.UserAPIToken(sql.FieldEQ(FieldProjectScope, v))
+}
+
+// ProjectScopeNEQ applies the NEQ predicate on the "project_scope" field.
+func ProjectScopeNEQ(v ProjectScope) predicate.UserAPIToken {
+	return predicate.UserAPIToken(sql.FieldNEQ(FieldProjectScope, v))
+}
+
+// ProjectScopeIn applies the In predicate on the "project_scope" field.
+func ProjectScopeIn(vs ...ProjectScope) predicate.UserAPIToken {
+	return predicate.UserAPIToken(sql.FieldIn(FieldProjectScope, vs...))
+}
+
+// ProjectScopeNotIn applies the NotIn predicate on the "project_scope" field.
+func ProjectScopeNotIn(vs ...ProjectScope) predicate.UserAPIToken {
+	return predicate.UserAPIToken(sql.FieldNotIn(FieldProjectScope, vs...))
+}
+
 // UserIDEQ applies the EQ predicate on the "user_id" field.
 func UserIDEQ(v int) predicate.UserAPIToken {
 	return predicate.UserAPIToken(sql.FieldEQ(FieldUserID, v))
@@ -420,6 +440,29 @@ func HasUser() predicate.UserAPIToken {
 func HasUserWith(preds ...predicate.User) predicate.UserAPIToken {
 	return predicate.UserAPIToken(func(s *sql.Selector) {
 		step := newUserStep()
+		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
+			for _, p := range preds {
+				p(s)
+			}
+		})
+	})
+}
+
+// HasTokenProjects applies the HasEdge predicate on the "token_projects" edge.
+func HasTokenProjects() predicate.UserAPIToken {
+	return predicate.UserAPIToken(func(s *sql.Selector) {
+		step := sqlgraph.NewStep(
+			sqlgraph.From(Table, FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, TokenProjectsTable, TokenProjectsColumn),
+		)
+		sqlgraph.HasNeighbors(s, step)
+	})
+}
+
+// HasTokenProjectsWith applies the HasEdge predicate on the "token_projects" edge with a given conditions (other predicates).
+func HasTokenProjectsWith(preds ...predicate.UserAPITokenProject) predicate.UserAPIToken {
+	return predicate.UserAPIToken(func(s *sql.Selector) {
+		step := newTokenProjectsStep()
 		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
 			for _, p := range preds {
 				p(s)

@@ -45,6 +45,9 @@ type ProjectAPIToken func(*sql.Selector)
 // ProjectAlertConfig is the predicate function for projectalertconfig builders.
 type ProjectAlertConfig func(*sql.Selector)
 
+// ProjectMember is the predicate function for projectmember builders.
+type ProjectMember func(*sql.Selector)
+
 // ReplaySegment is the predicate function for replaysegment builders.
 type ReplaySegment func(*sql.Selector)
 
@@ -77,3 +80,6 @@ type User func(*sql.Selector)
 
 // UserAPIToken is the predicate function for userapitoken builders.
 type UserAPIToken func(*sql.Selector)
+
+// UserAPITokenProject is the predicate function for userapitokenproject builders.
+type UserAPITokenProject func(*sql.Selector)

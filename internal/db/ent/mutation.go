@@ -25,6 +25,7 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/project"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectalertconfig"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectapitoken"
+	"github.com/eimsound/lazy-observe/internal/db/ent/projectmember"
 	"github.com/eimsound/lazy-observe/internal/db/ent/replaysegment"
 	"github.com/eimsound/lazy-observe/internal/db/ent/replaysession"
 	"github.com/eimsound/lazy-observe/internal/db/ent/scrapetarget"
@@ -36,6 +37,7 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/telemetryinboxstate"
 	"github.com/eimsound/lazy-observe/internal/db/ent/user"
 	"github.com/eimsound/lazy-observe/internal/db/ent/userapitoken"
+	"github.com/eimsound/lazy-observe/internal/db/ent/userapitokenproject"
 )
 
 const (
@@ -60,6 +62,7 @@ const (
 	TypeProject                = "Project"
 	TypeProjectAPIToken        = "ProjectAPIToken"
 	TypeProjectAlertConfig     = "ProjectAlertConfig"
+	TypeProjectMember          = "ProjectMember"
 	TypeReplaySegment          = "ReplaySegment"
 	TypeReplaySession          = "ReplaySession"
 	TypeScrapeTarget           = "ScrapeTarget"
@@ -71,6 +74,7 @@ const (
 	TypeTelemetryInboxState    = "TelemetryInboxState"
 	TypeUser                   = "User"
 	TypeUserAPIToken           = "UserAPIToken"
+	TypeUserAPITokenProject    = "UserAPITokenProject"
 )
 
 // AISettingMutation represents an operation that mutates the AISetting nodes in the graph.
@@ -10016,6 +10020,12 @@ type ProjectMutation struct {
 	issue_lifecycle_events          map[int]struct{}
 	removedissue_lifecycle_events   map[int]struct{}
 	clearedissue_lifecycle_events   bool
+	project_members                 map[int]struct{}
+	removedproject_members          map[int]struct{}
+	clearedproject_members          bool
+	user_api_token_projects         map[int]struct{}
+	removeduser_api_token_projects  map[int]struct{}
+	cleareduser_api_token_projects  bool
 	done                            bool
 	oldValue                        func(context.Context) (*Project, error)
 	predicates                      []predicate.Project
@@ -10968,6 +10978,114 @@ func (m *ProjectMutation) ResetIssueLifecycleEvents() {
 	m.removedissue_lifecycle_events = nil
 }
 
+// AddProjectMemberIDs adds the "project_members" edge to the ProjectMember entity by ids.
+func (m *ProjectMutation) AddProjectMemberIDs(ids ...int) {
+	if m.project_members == nil {
+		m.project_members = make(map[int]struct{})
+	}
+	for i := range ids {
+		m.project_members[ids[i]] = struct{}{}
+	}
+}
+
+// ClearProjectMembers clears the "project_members" edge to the ProjectMember entity.
+func (m *ProjectMutation) ClearProjectMembers() {
+	m.clearedproject_members = true
+}
+
+// ProjectMembersCleared reports if the "project_members" edge to the ProjectMember entity was cleared.
+func (m *ProjectMutation) ProjectMembersCleared() bool {
+	return m.clearedproject_members
+}
+
+// RemoveProjectMemberIDs removes the "project_members" edge to the ProjectMember entity by IDs.
+func (m *ProjectMutation) RemoveProjectMemberIDs(ids ...int) {
+	if m.removedproject_members == nil {
+		m.removedproject_members = make(map[int]struct{})
+	}
+	for i := range ids {
+		delete(m.project_members, ids[i])
+		m.removedproject_members[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedProjectMembers returns the removed IDs of the "project_members" edge to the ProjectMember entity.
+func (m *ProjectMutation) RemovedProjectMembersIDs() (ids []int) {
+	for id := range m.removedproject_members {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ProjectMembersIDs returns the "project_members" edge IDs in the mutation.
+func (m *ProjectMutation) ProjectMembersIDs() (ids []int) {
+	for id := range m.project_members {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetProjectMembers resets all changes to the "project_members" edge.
+func (m *ProjectMutation) ResetProjectMembers() {
+	m.project_members = nil
+	m.clearedproject_members = false
+	m.removedproject_members = nil
+}
+
+// AddUserAPITokenProjectIDs adds the "user_api_token_projects" edge to the UserAPITokenProject entity by ids.
+func (m *ProjectMutation) AddUserAPITokenProjectIDs(ids ...int) {
+	if m.user_api_token_projects == nil {
+		m.user_api_token_projects = make(map[int]struct{})
+	}
+	for i := range ids {
+		m.user_api_token_projects[ids[i]] = struct{}{}
+	}
+}
+
+// ClearUserAPITokenProjects clears the "user_api_token_projects" edge to the UserAPITokenProject entity.
+func (m *ProjectMutation) ClearUserAPITokenProjects() {
+	m.cleareduser_api_token_projects = true
+}
+
+// UserAPITokenProjectsCleared reports if the "user_api_token_projects" edge to the UserAPITokenProject entity was cleared.
+func (m *ProjectMutation) UserAPITokenProjectsCleared() bool {
+	return m.cleareduser_api_token_projects
+}
+
+// RemoveUserAPITokenProjectIDs removes the "user_api_token_projects" edge to the UserAPITokenProject entity by IDs.
+func (m *ProjectMutation) RemoveUserAPITokenProjectIDs(ids ...int) {
+	if m.removeduser_api_token_projects == nil {
+		m.removeduser_api_token_projects = make(map[int]struct{})
+	}
+	for i := range ids {
+		delete(m.user_api_token_projects, ids[i])
+		m.removeduser_api_token_projects[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedUserAPITokenProjects returns the removed IDs of the "user_api_token_projects" edge to the UserAPITokenProject entity.
+func (m *ProjectMutation) RemovedUserAPITokenProjectsIDs() (ids []int) {
+	for id := range m.removeduser_api_token_projects {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// UserAPITokenProjectsIDs returns the "user_api_token_projects" edge IDs in the mutation.
+func (m *ProjectMutation) UserAPITokenProjectsIDs() (ids []int) {
+	for id := range m.user_api_token_projects {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetUserAPITokenProjects resets all changes to the "user_api_token_projects" edge.
+func (m *ProjectMutation) ResetUserAPITokenProjects() {
+	m.user_api_token_projects = nil
+	m.cleareduser_api_token_projects = false
+	m.removeduser_api_token_projects = nil
+}
+
 // Where appends a list predicates to the ProjectMutation builder.
 func (m *ProjectMutation) Where(ps ...predicate.Project) {
 	m.predicates = append(m.predicates, ps...)
@@ -11135,7 +11253,7 @@ func (m *ProjectMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *ProjectMutation) AddedEdges() []string {
-	edges := make([]string, 0, 14)
+	edges := make([]string, 0, 16)
 	if m.api_tokens != nil {
 		edges = append(edges, project.EdgeAPITokens)
 	}
@@ -11177,6 +11295,12 @@ func (m *ProjectMutation) AddedEdges() []string {
 	}
 	if m.issue_lifecycle_events != nil {
 		edges = append(edges, project.EdgeIssueLifecycleEvents)
+	}
+	if m.project_members != nil {
+		edges = append(edges, project.EdgeProjectMembers)
+	}
+	if m.user_api_token_projects != nil {
+		edges = append(edges, project.EdgeUserAPITokenProjects)
 	}
 	return edges
 }
@@ -11267,13 +11391,25 @@ func (m *ProjectMutation) AddedIDs(name string) []ent.Value {
 			ids = append(ids, id)
 		}
 		return ids
+	case project.EdgeProjectMembers:
+		ids := make([]ent.Value, 0, len(m.project_members))
+		for id := range m.project_members {
+			ids = append(ids, id)
+		}
+		return ids
+	case project.EdgeUserAPITokenProjects:
+		ids := make([]ent.Value, 0, len(m.user_api_token_projects))
+		for id := range m.user_api_token_projects {
+			ids = append(ids, id)
+		}
+		return ids
 	}
 	return nil
 }
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *ProjectMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 14)
+	edges := make([]string, 0, 16)
 	if m.removedapi_tokens != nil {
 		edges = append(edges, project.EdgeAPITokens)
 	}
@@ -11312,6 +11448,12 @@ func (m *ProjectMutation) RemovedEdges() []string {
 	}
 	if m.removedissue_lifecycle_events != nil {
 		edges = append(edges, project.EdgeIssueLifecycleEvents)
+	}
+	if m.removedproject_members != nil {
+		edges = append(edges, project.EdgeProjectMembers)
+	}
+	if m.removeduser_api_token_projects != nil {
+		edges = append(edges, project.EdgeUserAPITokenProjects)
 	}
 	return edges
 }
@@ -11398,13 +11540,25 @@ func (m *ProjectMutation) RemovedIDs(name string) []ent.Value {
 			ids = append(ids, id)
 		}
 		return ids
+	case project.EdgeProjectMembers:
+		ids := make([]ent.Value, 0, len(m.removedproject_members))
+		for id := range m.removedproject_members {
+			ids = append(ids, id)
+		}
+		return ids
+	case project.EdgeUserAPITokenProjects:
+		ids := make([]ent.Value, 0, len(m.removeduser_api_token_projects))
+		for id := range m.removeduser_api_token_projects {
+			ids = append(ids, id)
+		}
+		return ids
 	}
 	return nil
 }
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *ProjectMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 14)
+	edges := make([]string, 0, 16)
 	if m.clearedapi_tokens {
 		edges = append(edges, project.EdgeAPITokens)
 	}
@@ -11447,6 +11601,12 @@ func (m *ProjectMutation) ClearedEdges() []string {
 	if m.clearedissue_lifecycle_events {
 		edges = append(edges, project.EdgeIssueLifecycleEvents)
 	}
+	if m.clearedproject_members {
+		edges = append(edges, project.EdgeProjectMembers)
+	}
+	if m.cleareduser_api_token_projects {
+		edges = append(edges, project.EdgeUserAPITokenProjects)
+	}
 	return edges
 }
 
@@ -11482,6 +11642,10 @@ func (m *ProjectMutation) EdgeCleared(name string) bool {
 		return m.clearedtelemetry_inbox
 	case project.EdgeIssueLifecycleEvents:
 		return m.clearedissue_lifecycle_events
+	case project.EdgeProjectMembers:
+		return m.clearedproject_members
+	case project.EdgeUserAPITokenProjects:
+		return m.cleareduser_api_token_projects
 	}
 	return false
 }
@@ -11542,6 +11706,12 @@ func (m *ProjectMutation) ResetEdge(name string) error {
 		return nil
 	case project.EdgeIssueLifecycleEvents:
 		m.ResetIssueLifecycleEvents()
+		return nil
+	case project.EdgeProjectMembers:
+		m.ResetProjectMembers()
+		return nil
+	case project.EdgeUserAPITokenProjects:
+		m.ResetUserAPITokenProjects()
 		return nil
 	}
 	return fmt.Errorf("unknown Project edge %s", name)
@@ -13045,6 +13215,651 @@ func (m *ProjectAlertConfigMutation) ResetEdge(name string) error {
 		return nil
 	}
 	return fmt.Errorf("unknown ProjectAlertConfig edge %s", name)
+}
+
+// ProjectMemberMutation represents an operation that mutates the ProjectMember nodes in the graph.
+type ProjectMemberMutation struct {
+	config
+	op             Op
+	typ            string
+	id             *int
+	role           *projectmember.Role
+	created_at     *time.Time
+	updated_at     *time.Time
+	clearedFields  map[string]struct{}
+	project        *int
+	clearedproject bool
+	user           *int
+	cleareduser    bool
+	done           bool
+	oldValue       func(context.Context) (*ProjectMember, error)
+	predicates     []predicate.ProjectMember
+}
+
+var _ ent.Mutation = (*ProjectMemberMutation)(nil)
+
+// projectmemberOption allows management of the mutation configuration using functional options.
+type projectmemberOption func(*ProjectMemberMutation)
+
+// newProjectMemberMutation creates new mutation for the ProjectMember entity.
+func newProjectMemberMutation(c config, op Op, opts ...projectmemberOption) *ProjectMemberMutation {
+	m := &ProjectMemberMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeProjectMember,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withProjectMemberID sets the ID field of the mutation.
+func withProjectMemberID(id int) projectmemberOption {
+	return func(m *ProjectMemberMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *ProjectMember
+		)
+		m.oldValue = func(ctx context.Context) (*ProjectMember, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().ProjectMember.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withProjectMember sets the old ProjectMember of the mutation.
+func withProjectMember(node *ProjectMember) projectmemberOption {
+	return func(m *ProjectMemberMutation) {
+		m.oldValue = func(context.Context) (*ProjectMember, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m ProjectMemberMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m ProjectMemberMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *ProjectMemberMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *ProjectMemberMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().ProjectMember.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetProjectID sets the "project_id" field.
+func (m *ProjectMemberMutation) SetProjectID(i int) {
+	m.project = &i
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *ProjectMemberMutation) ProjectID() (r int, exists bool) {
+	v := m.project
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the ProjectMember entity.
+// If the ProjectMember object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectMemberMutation) OldProjectID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *ProjectMemberMutation) ResetProjectID() {
+	m.project = nil
+}
+
+// SetUserID sets the "user_id" field.
+func (m *ProjectMemberMutation) SetUserID(i int) {
+	m.user = &i
+}
+
+// UserID returns the value of the "user_id" field in the mutation.
+func (m *ProjectMemberMutation) UserID() (r int, exists bool) {
+	v := m.user
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUserID returns the old "user_id" field's value of the ProjectMember entity.
+// If the ProjectMember object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectMemberMutation) OldUserID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUserID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUserID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUserID: %w", err)
+	}
+	return oldValue.UserID, nil
+}
+
+// ResetUserID resets all changes to the "user_id" field.
+func (m *ProjectMemberMutation) ResetUserID() {
+	m.user = nil
+}
+
+// SetRole sets the "role" field.
+func (m *ProjectMemberMutation) SetRole(pr projectmember.Role) {
+	m.role = &pr
+}
+
+// Role returns the value of the "role" field in the mutation.
+func (m *ProjectMemberMutation) Role() (r projectmember.Role, exists bool) {
+	v := m.role
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRole returns the old "role" field's value of the ProjectMember entity.
+// If the ProjectMember object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectMemberMutation) OldRole(ctx context.Context) (v projectmember.Role, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRole is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRole requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRole: %w", err)
+	}
+	return oldValue.Role, nil
+}
+
+// ResetRole resets all changes to the "role" field.
+func (m *ProjectMemberMutation) ResetRole() {
+	m.role = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *ProjectMemberMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *ProjectMemberMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the ProjectMember entity.
+// If the ProjectMember object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectMemberMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *ProjectMemberMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *ProjectMemberMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *ProjectMemberMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the ProjectMember entity.
+// If the ProjectMember object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectMemberMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *ProjectMemberMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// ClearProject clears the "project" edge to the Project entity.
+func (m *ProjectMemberMutation) ClearProject() {
+	m.clearedproject = true
+	m.clearedFields[projectmember.FieldProjectID] = struct{}{}
+}
+
+// ProjectCleared reports if the "project" edge to the Project entity was cleared.
+func (m *ProjectMemberMutation) ProjectCleared() bool {
+	return m.clearedproject
+}
+
+// ProjectIDs returns the "project" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// ProjectID instead. It exists only for internal usage by the builders.
+func (m *ProjectMemberMutation) ProjectIDs() (ids []int) {
+	if id := m.project; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetProject resets all changes to the "project" edge.
+func (m *ProjectMemberMutation) ResetProject() {
+	m.project = nil
+	m.clearedproject = false
+}
+
+// ClearUser clears the "user" edge to the User entity.
+func (m *ProjectMemberMutation) ClearUser() {
+	m.cleareduser = true
+	m.clearedFields[projectmember.FieldUserID] = struct{}{}
+}
+
+// UserCleared reports if the "user" edge to the User entity was cleared.
+func (m *ProjectMemberMutation) UserCleared() bool {
+	return m.cleareduser
+}
+
+// UserIDs returns the "user" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// UserID instead. It exists only for internal usage by the builders.
+func (m *ProjectMemberMutation) UserIDs() (ids []int) {
+	if id := m.user; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetUser resets all changes to the "user" edge.
+func (m *ProjectMemberMutation) ResetUser() {
+	m.user = nil
+	m.cleareduser = false
+}
+
+// Where appends a list predicates to the ProjectMemberMutation builder.
+func (m *ProjectMemberMutation) Where(ps ...predicate.ProjectMember) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the ProjectMemberMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *ProjectMemberMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.ProjectMember, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *ProjectMemberMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *ProjectMemberMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (ProjectMember).
+func (m *ProjectMemberMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *ProjectMemberMutation) Fields() []string {
+	fields := make([]string, 0, 5)
+	if m.project != nil {
+		fields = append(fields, projectmember.FieldProjectID)
+	}
+	if m.user != nil {
+		fields = append(fields, projectmember.FieldUserID)
+	}
+	if m.role != nil {
+		fields = append(fields, projectmember.FieldRole)
+	}
+	if m.created_at != nil {
+		fields = append(fields, projectmember.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, projectmember.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *ProjectMemberMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case projectmember.FieldProjectID:
+		return m.ProjectID()
+	case projectmember.FieldUserID:
+		return m.UserID()
+	case projectmember.FieldRole:
+		return m.Role()
+	case projectmember.FieldCreatedAt:
+		return m.CreatedAt()
+	case projectmember.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *ProjectMemberMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case projectmember.FieldProjectID:
+		return m.OldProjectID(ctx)
+	case projectmember.FieldUserID:
+		return m.OldUserID(ctx)
+	case projectmember.FieldRole:
+		return m.OldRole(ctx)
+	case projectmember.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case projectmember.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown ProjectMember field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *ProjectMemberMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case projectmember.FieldProjectID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
+	case projectmember.FieldUserID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUserID(v)
+		return nil
+	case projectmember.FieldRole:
+		v, ok := value.(projectmember.Role)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRole(v)
+		return nil
+	case projectmember.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case projectmember.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown ProjectMember field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *ProjectMemberMutation) AddedFields() []string {
+	var fields []string
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *ProjectMemberMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *ProjectMemberMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	}
+	return fmt.Errorf("unknown ProjectMember numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *ProjectMemberMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *ProjectMemberMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *ProjectMemberMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown ProjectMember nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *ProjectMemberMutation) ResetField(name string) error {
+	switch name {
+	case projectmember.FieldProjectID:
+		m.ResetProjectID()
+		return nil
+	case projectmember.FieldUserID:
+		m.ResetUserID()
+		return nil
+	case projectmember.FieldRole:
+		m.ResetRole()
+		return nil
+	case projectmember.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case projectmember.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown ProjectMember field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *ProjectMemberMutation) AddedEdges() []string {
+	edges := make([]string, 0, 2)
+	if m.project != nil {
+		edges = append(edges, projectmember.EdgeProject)
+	}
+	if m.user != nil {
+		edges = append(edges, projectmember.EdgeUser)
+	}
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *ProjectMemberMutation) AddedIDs(name string) []ent.Value {
+	switch name {
+	case projectmember.EdgeProject:
+		if id := m.project; id != nil {
+			return []ent.Value{*id}
+		}
+	case projectmember.EdgeUser:
+		if id := m.user; id != nil {
+			return []ent.Value{*id}
+		}
+	}
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *ProjectMemberMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 2)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *ProjectMemberMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *ProjectMemberMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 2)
+	if m.clearedproject {
+		edges = append(edges, projectmember.EdgeProject)
+	}
+	if m.cleareduser {
+		edges = append(edges, projectmember.EdgeUser)
+	}
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *ProjectMemberMutation) EdgeCleared(name string) bool {
+	switch name {
+	case projectmember.EdgeProject:
+		return m.clearedproject
+	case projectmember.EdgeUser:
+		return m.cleareduser
+	}
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *ProjectMemberMutation) ClearEdge(name string) error {
+	switch name {
+	case projectmember.EdgeProject:
+		m.ClearProject()
+		return nil
+	case projectmember.EdgeUser:
+		m.ClearUser()
+		return nil
+	}
+	return fmt.Errorf("unknown ProjectMember unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *ProjectMemberMutation) ResetEdge(name string) error {
+	switch name {
+	case projectmember.EdgeProject:
+		m.ResetProject()
+		return nil
+	case projectmember.EdgeUser:
+		m.ResetUser()
+		return nil
+	}
+	return fmt.Errorf("unknown ProjectMember edge %s", name)
 }
 
 // ReplaySegmentMutation represents an operation that mutates the ReplaySegment nodes in the graph.
@@ -20844,27 +21659,30 @@ func (m *TelemetryInboxStateMutation) ResetEdge(name string) error {
 // UserMutation represents an operation that mutates the User nodes in the graph.
 type UserMutation struct {
 	config
-	op                   Op
-	typ                  string
-	id                   *int
-	username             *string
-	password_hash        *string
-	role                 *user.Role
-	display_name         *string
-	email                *string
-	created_at           *time.Time
-	last_login_at        *time.Time
-	must_change_password *bool
-	clearedFields        map[string]struct{}
-	sessions             map[int]struct{}
-	removedsessions      map[int]struct{}
-	clearedsessions      bool
-	api_tokens           map[int]struct{}
-	removedapi_tokens    map[int]struct{}
-	clearedapi_tokens    bool
-	done                 bool
-	oldValue             func(context.Context) (*User, error)
-	predicates           []predicate.User
+	op                     Op
+	typ                    string
+	id                     *int
+	username               *string
+	password_hash          *string
+	role                   *user.Role
+	display_name           *string
+	email                  *string
+	created_at             *time.Time
+	last_login_at          *time.Time
+	must_change_password   *bool
+	clearedFields          map[string]struct{}
+	sessions               map[int]struct{}
+	removedsessions        map[int]struct{}
+	clearedsessions        bool
+	api_tokens             map[int]struct{}
+	removedapi_tokens      map[int]struct{}
+	clearedapi_tokens      bool
+	project_members        map[int]struct{}
+	removedproject_members map[int]struct{}
+	clearedproject_members bool
+	done                   bool
+	oldValue               func(context.Context) (*User, error)
+	predicates             []predicate.User
 }
 
 var _ ent.Mutation = (*UserMutation)(nil)
@@ -21400,6 +22218,60 @@ func (m *UserMutation) ResetAPITokens() {
 	m.removedapi_tokens = nil
 }
 
+// AddProjectMemberIDs adds the "project_members" edge to the ProjectMember entity by ids.
+func (m *UserMutation) AddProjectMemberIDs(ids ...int) {
+	if m.project_members == nil {
+		m.project_members = make(map[int]struct{})
+	}
+	for i := range ids {
+		m.project_members[ids[i]] = struct{}{}
+	}
+}
+
+// ClearProjectMembers clears the "project_members" edge to the ProjectMember entity.
+func (m *UserMutation) ClearProjectMembers() {
+	m.clearedproject_members = true
+}
+
+// ProjectMembersCleared reports if the "project_members" edge to the ProjectMember entity was cleared.
+func (m *UserMutation) ProjectMembersCleared() bool {
+	return m.clearedproject_members
+}
+
+// RemoveProjectMemberIDs removes the "project_members" edge to the ProjectMember entity by IDs.
+func (m *UserMutation) RemoveProjectMemberIDs(ids ...int) {
+	if m.removedproject_members == nil {
+		m.removedproject_members = make(map[int]struct{})
+	}
+	for i := range ids {
+		delete(m.project_members, ids[i])
+		m.removedproject_members[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedProjectMembers returns the removed IDs of the "project_members" edge to the ProjectMember entity.
+func (m *UserMutation) RemovedProjectMembersIDs() (ids []int) {
+	for id := range m.removedproject_members {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ProjectMembersIDs returns the "project_members" edge IDs in the mutation.
+func (m *UserMutation) ProjectMembersIDs() (ids []int) {
+	for id := range m.project_members {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetProjectMembers resets all changes to the "project_members" edge.
+func (m *UserMutation) ResetProjectMembers() {
+	m.project_members = nil
+	m.clearedproject_members = false
+	m.removedproject_members = nil
+}
+
 // Where appends a list predicates to the UserMutation builder.
 func (m *UserMutation) Where(ps ...predicate.User) {
 	m.predicates = append(m.predicates, ps...)
@@ -21673,12 +22545,15 @@ func (m *UserMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *UserMutation) AddedEdges() []string {
-	edges := make([]string, 0, 2)
+	edges := make([]string, 0, 3)
 	if m.sessions != nil {
 		edges = append(edges, user.EdgeSessions)
 	}
 	if m.api_tokens != nil {
 		edges = append(edges, user.EdgeAPITokens)
+	}
+	if m.project_members != nil {
+		edges = append(edges, user.EdgeProjectMembers)
 	}
 	return edges
 }
@@ -21699,18 +22574,27 @@ func (m *UserMutation) AddedIDs(name string) []ent.Value {
 			ids = append(ids, id)
 		}
 		return ids
+	case user.EdgeProjectMembers:
+		ids := make([]ent.Value, 0, len(m.project_members))
+		for id := range m.project_members {
+			ids = append(ids, id)
+		}
+		return ids
 	}
 	return nil
 }
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *UserMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 2)
+	edges := make([]string, 0, 3)
 	if m.removedsessions != nil {
 		edges = append(edges, user.EdgeSessions)
 	}
 	if m.removedapi_tokens != nil {
 		edges = append(edges, user.EdgeAPITokens)
+	}
+	if m.removedproject_members != nil {
+		edges = append(edges, user.EdgeProjectMembers)
 	}
 	return edges
 }
@@ -21731,18 +22615,27 @@ func (m *UserMutation) RemovedIDs(name string) []ent.Value {
 			ids = append(ids, id)
 		}
 		return ids
+	case user.EdgeProjectMembers:
+		ids := make([]ent.Value, 0, len(m.removedproject_members))
+		for id := range m.removedproject_members {
+			ids = append(ids, id)
+		}
+		return ids
 	}
 	return nil
 }
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *UserMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 2)
+	edges := make([]string, 0, 3)
 	if m.clearedsessions {
 		edges = append(edges, user.EdgeSessions)
 	}
 	if m.clearedapi_tokens {
 		edges = append(edges, user.EdgeAPITokens)
+	}
+	if m.clearedproject_members {
+		edges = append(edges, user.EdgeProjectMembers)
 	}
 	return edges
 }
@@ -21755,6 +22648,8 @@ func (m *UserMutation) EdgeCleared(name string) bool {
 		return m.clearedsessions
 	case user.EdgeAPITokens:
 		return m.clearedapi_tokens
+	case user.EdgeProjectMembers:
+		return m.clearedproject_members
 	}
 	return false
 }
@@ -21777,6 +22672,9 @@ func (m *UserMutation) ResetEdge(name string) error {
 	case user.EdgeAPITokens:
 		m.ResetAPITokens()
 		return nil
+	case user.EdgeProjectMembers:
+		m.ResetProjectMembers()
+		return nil
 	}
 	return fmt.Errorf("unknown User edge %s", name)
 }
@@ -21784,21 +22682,25 @@ func (m *UserMutation) ResetEdge(name string) error {
 // UserAPITokenMutation represents an operation that mutates the UserAPIToken nodes in the graph.
 type UserAPITokenMutation struct {
 	config
-	op            Op
-	typ           string
-	id            *int
-	token         *string
-	name          *string
-	prefix        *string
-	revoked       *bool
-	created_at    *time.Time
-	last_used_at  *time.Time
-	clearedFields map[string]struct{}
-	user          *int
-	cleareduser   bool
-	done          bool
-	oldValue      func(context.Context) (*UserAPIToken, error)
-	predicates    []predicate.UserAPIToken
+	op                    Op
+	typ                   string
+	id                    *int
+	token                 *string
+	name                  *string
+	prefix                *string
+	revoked               *bool
+	created_at            *time.Time
+	last_used_at          *time.Time
+	project_scope         *userapitoken.ProjectScope
+	clearedFields         map[string]struct{}
+	user                  *int
+	cleareduser           bool
+	token_projects        map[int]struct{}
+	removedtoken_projects map[int]struct{}
+	clearedtoken_projects bool
+	done                  bool
+	oldValue              func(context.Context) (*UserAPIToken, error)
+	predicates            []predicate.UserAPIToken
 }
 
 var _ ent.Mutation = (*UserAPITokenMutation)(nil)
@@ -22128,6 +23030,42 @@ func (m *UserAPITokenMutation) ResetLastUsedAt() {
 	delete(m.clearedFields, userapitoken.FieldLastUsedAt)
 }
 
+// SetProjectScope sets the "project_scope" field.
+func (m *UserAPITokenMutation) SetProjectScope(us userapitoken.ProjectScope) {
+	m.project_scope = &us
+}
+
+// ProjectScope returns the value of the "project_scope" field in the mutation.
+func (m *UserAPITokenMutation) ProjectScope() (r userapitoken.ProjectScope, exists bool) {
+	v := m.project_scope
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectScope returns the old "project_scope" field's value of the UserAPIToken entity.
+// If the UserAPIToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserAPITokenMutation) OldProjectScope(ctx context.Context) (v userapitoken.ProjectScope, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectScope is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectScope requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectScope: %w", err)
+	}
+	return oldValue.ProjectScope, nil
+}
+
+// ResetProjectScope resets all changes to the "project_scope" field.
+func (m *UserAPITokenMutation) ResetProjectScope() {
+	m.project_scope = nil
+}
+
 // SetUserID sets the "user_id" field.
 func (m *UserAPITokenMutation) SetUserID(i int) {
 	m.user = &i
@@ -22191,6 +23129,60 @@ func (m *UserAPITokenMutation) ResetUser() {
 	m.cleareduser = false
 }
 
+// AddTokenProjectIDs adds the "token_projects" edge to the UserAPITokenProject entity by ids.
+func (m *UserAPITokenMutation) AddTokenProjectIDs(ids ...int) {
+	if m.token_projects == nil {
+		m.token_projects = make(map[int]struct{})
+	}
+	for i := range ids {
+		m.token_projects[ids[i]] = struct{}{}
+	}
+}
+
+// ClearTokenProjects clears the "token_projects" edge to the UserAPITokenProject entity.
+func (m *UserAPITokenMutation) ClearTokenProjects() {
+	m.clearedtoken_projects = true
+}
+
+// TokenProjectsCleared reports if the "token_projects" edge to the UserAPITokenProject entity was cleared.
+func (m *UserAPITokenMutation) TokenProjectsCleared() bool {
+	return m.clearedtoken_projects
+}
+
+// RemoveTokenProjectIDs removes the "token_projects" edge to the UserAPITokenProject entity by IDs.
+func (m *UserAPITokenMutation) RemoveTokenProjectIDs(ids ...int) {
+	if m.removedtoken_projects == nil {
+		m.removedtoken_projects = make(map[int]struct{})
+	}
+	for i := range ids {
+		delete(m.token_projects, ids[i])
+		m.removedtoken_projects[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedTokenProjects returns the removed IDs of the "token_projects" edge to the UserAPITokenProject entity.
+func (m *UserAPITokenMutation) RemovedTokenProjectsIDs() (ids []int) {
+	for id := range m.removedtoken_projects {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// TokenProjectsIDs returns the "token_projects" edge IDs in the mutation.
+func (m *UserAPITokenMutation) TokenProjectsIDs() (ids []int) {
+	for id := range m.token_projects {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetTokenProjects resets all changes to the "token_projects" edge.
+func (m *UserAPITokenMutation) ResetTokenProjects() {
+	m.token_projects = nil
+	m.clearedtoken_projects = false
+	m.removedtoken_projects = nil
+}
+
 // Where appends a list predicates to the UserAPITokenMutation builder.
 func (m *UserAPITokenMutation) Where(ps ...predicate.UserAPIToken) {
 	m.predicates = append(m.predicates, ps...)
@@ -22225,7 +23217,7 @@ func (m *UserAPITokenMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UserAPITokenMutation) Fields() []string {
-	fields := make([]string, 0, 7)
+	fields := make([]string, 0, 8)
 	if m.token != nil {
 		fields = append(fields, userapitoken.FieldToken)
 	}
@@ -22243,6 +23235,9 @@ func (m *UserAPITokenMutation) Fields() []string {
 	}
 	if m.last_used_at != nil {
 		fields = append(fields, userapitoken.FieldLastUsedAt)
+	}
+	if m.project_scope != nil {
+		fields = append(fields, userapitoken.FieldProjectScope)
 	}
 	if m.user != nil {
 		fields = append(fields, userapitoken.FieldUserID)
@@ -22267,6 +23262,8 @@ func (m *UserAPITokenMutation) Field(name string) (ent.Value, bool) {
 		return m.CreatedAt()
 	case userapitoken.FieldLastUsedAt:
 		return m.LastUsedAt()
+	case userapitoken.FieldProjectScope:
+		return m.ProjectScope()
 	case userapitoken.FieldUserID:
 		return m.UserID()
 	}
@@ -22290,6 +23287,8 @@ func (m *UserAPITokenMutation) OldField(ctx context.Context, name string) (ent.V
 		return m.OldCreatedAt(ctx)
 	case userapitoken.FieldLastUsedAt:
 		return m.OldLastUsedAt(ctx)
+	case userapitoken.FieldProjectScope:
+		return m.OldProjectScope(ctx)
 	case userapitoken.FieldUserID:
 		return m.OldUserID(ctx)
 	}
@@ -22342,6 +23341,13 @@ func (m *UserAPITokenMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetLastUsedAt(v)
+		return nil
+	case userapitoken.FieldProjectScope:
+		v, ok := value.(userapitoken.ProjectScope)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectScope(v)
 		return nil
 	case userapitoken.FieldUserID:
 		v, ok := value.(int)
@@ -22429,6 +23435,9 @@ func (m *UserAPITokenMutation) ResetField(name string) error {
 	case userapitoken.FieldLastUsedAt:
 		m.ResetLastUsedAt()
 		return nil
+	case userapitoken.FieldProjectScope:
+		m.ResetProjectScope()
+		return nil
 	case userapitoken.FieldUserID:
 		m.ResetUserID()
 		return nil
@@ -22438,9 +23447,12 @@ func (m *UserAPITokenMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *UserAPITokenMutation) AddedEdges() []string {
-	edges := make([]string, 0, 1)
+	edges := make([]string, 0, 2)
 	if m.user != nil {
 		edges = append(edges, userapitoken.EdgeUser)
+	}
+	if m.token_projects != nil {
+		edges = append(edges, userapitoken.EdgeTokenProjects)
 	}
 	return edges
 }
@@ -22453,27 +23465,47 @@ func (m *UserAPITokenMutation) AddedIDs(name string) []ent.Value {
 		if id := m.user; id != nil {
 			return []ent.Value{*id}
 		}
+	case userapitoken.EdgeTokenProjects:
+		ids := make([]ent.Value, 0, len(m.token_projects))
+		for id := range m.token_projects {
+			ids = append(ids, id)
+		}
+		return ids
 	}
 	return nil
 }
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *UserAPITokenMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 1)
+	edges := make([]string, 0, 2)
+	if m.removedtoken_projects != nil {
+		edges = append(edges, userapitoken.EdgeTokenProjects)
+	}
 	return edges
 }
 
 // RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
 // the given name in this mutation.
 func (m *UserAPITokenMutation) RemovedIDs(name string) []ent.Value {
+	switch name {
+	case userapitoken.EdgeTokenProjects:
+		ids := make([]ent.Value, 0, len(m.removedtoken_projects))
+		for id := range m.removedtoken_projects {
+			ids = append(ids, id)
+		}
+		return ids
+	}
 	return nil
 }
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *UserAPITokenMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 1)
+	edges := make([]string, 0, 2)
 	if m.cleareduser {
 		edges = append(edges, userapitoken.EdgeUser)
+	}
+	if m.clearedtoken_projects {
+		edges = append(edges, userapitoken.EdgeTokenProjects)
 	}
 	return edges
 }
@@ -22484,6 +23516,8 @@ func (m *UserAPITokenMutation) EdgeCleared(name string) bool {
 	switch name {
 	case userapitoken.EdgeUser:
 		return m.cleareduser
+	case userapitoken.EdgeTokenProjects:
+		return m.clearedtoken_projects
 	}
 	return false
 }
@@ -22506,6 +23540,492 @@ func (m *UserAPITokenMutation) ResetEdge(name string) error {
 	case userapitoken.EdgeUser:
 		m.ResetUser()
 		return nil
+	case userapitoken.EdgeTokenProjects:
+		m.ResetTokenProjects()
+		return nil
 	}
 	return fmt.Errorf("unknown UserAPIToken edge %s", name)
+}
+
+// UserAPITokenProjectMutation represents an operation that mutates the UserAPITokenProject nodes in the graph.
+type UserAPITokenProjectMutation struct {
+	config
+	op             Op
+	typ            string
+	id             *int
+	clearedFields  map[string]struct{}
+	token          *int
+	clearedtoken   bool
+	project        *int
+	clearedproject bool
+	done           bool
+	oldValue       func(context.Context) (*UserAPITokenProject, error)
+	predicates     []predicate.UserAPITokenProject
+}
+
+var _ ent.Mutation = (*UserAPITokenProjectMutation)(nil)
+
+// userapitokenprojectOption allows management of the mutation configuration using functional options.
+type userapitokenprojectOption func(*UserAPITokenProjectMutation)
+
+// newUserAPITokenProjectMutation creates new mutation for the UserAPITokenProject entity.
+func newUserAPITokenProjectMutation(c config, op Op, opts ...userapitokenprojectOption) *UserAPITokenProjectMutation {
+	m := &UserAPITokenProjectMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeUserAPITokenProject,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withUserAPITokenProjectID sets the ID field of the mutation.
+func withUserAPITokenProjectID(id int) userapitokenprojectOption {
+	return func(m *UserAPITokenProjectMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *UserAPITokenProject
+		)
+		m.oldValue = func(ctx context.Context) (*UserAPITokenProject, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().UserAPITokenProject.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withUserAPITokenProject sets the old UserAPITokenProject of the mutation.
+func withUserAPITokenProject(node *UserAPITokenProject) userapitokenprojectOption {
+	return func(m *UserAPITokenProjectMutation) {
+		m.oldValue = func(context.Context) (*UserAPITokenProject, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m UserAPITokenProjectMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m UserAPITokenProjectMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *UserAPITokenProjectMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *UserAPITokenProjectMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().UserAPITokenProject.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetTokenID sets the "token_id" field.
+func (m *UserAPITokenProjectMutation) SetTokenID(i int) {
+	m.token = &i
+}
+
+// TokenID returns the value of the "token_id" field in the mutation.
+func (m *UserAPITokenProjectMutation) TokenID() (r int, exists bool) {
+	v := m.token
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTokenID returns the old "token_id" field's value of the UserAPITokenProject entity.
+// If the UserAPITokenProject object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserAPITokenProjectMutation) OldTokenID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTokenID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTokenID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTokenID: %w", err)
+	}
+	return oldValue.TokenID, nil
+}
+
+// ResetTokenID resets all changes to the "token_id" field.
+func (m *UserAPITokenProjectMutation) ResetTokenID() {
+	m.token = nil
+}
+
+// SetProjectID sets the "project_id" field.
+func (m *UserAPITokenProjectMutation) SetProjectID(i int) {
+	m.project = &i
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *UserAPITokenProjectMutation) ProjectID() (r int, exists bool) {
+	v := m.project
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the UserAPITokenProject entity.
+// If the UserAPITokenProject object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserAPITokenProjectMutation) OldProjectID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *UserAPITokenProjectMutation) ResetProjectID() {
+	m.project = nil
+}
+
+// ClearToken clears the "token" edge to the UserAPIToken entity.
+func (m *UserAPITokenProjectMutation) ClearToken() {
+	m.clearedtoken = true
+	m.clearedFields[userapitokenproject.FieldTokenID] = struct{}{}
+}
+
+// TokenCleared reports if the "token" edge to the UserAPIToken entity was cleared.
+func (m *UserAPITokenProjectMutation) TokenCleared() bool {
+	return m.clearedtoken
+}
+
+// TokenIDs returns the "token" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// TokenID instead. It exists only for internal usage by the builders.
+func (m *UserAPITokenProjectMutation) TokenIDs() (ids []int) {
+	if id := m.token; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetToken resets all changes to the "token" edge.
+func (m *UserAPITokenProjectMutation) ResetToken() {
+	m.token = nil
+	m.clearedtoken = false
+}
+
+// ClearProject clears the "project" edge to the Project entity.
+func (m *UserAPITokenProjectMutation) ClearProject() {
+	m.clearedproject = true
+	m.clearedFields[userapitokenproject.FieldProjectID] = struct{}{}
+}
+
+// ProjectCleared reports if the "project" edge to the Project entity was cleared.
+func (m *UserAPITokenProjectMutation) ProjectCleared() bool {
+	return m.clearedproject
+}
+
+// ProjectIDs returns the "project" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// ProjectID instead. It exists only for internal usage by the builders.
+func (m *UserAPITokenProjectMutation) ProjectIDs() (ids []int) {
+	if id := m.project; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetProject resets all changes to the "project" edge.
+func (m *UserAPITokenProjectMutation) ResetProject() {
+	m.project = nil
+	m.clearedproject = false
+}
+
+// Where appends a list predicates to the UserAPITokenProjectMutation builder.
+func (m *UserAPITokenProjectMutation) Where(ps ...predicate.UserAPITokenProject) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the UserAPITokenProjectMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *UserAPITokenProjectMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.UserAPITokenProject, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *UserAPITokenProjectMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *UserAPITokenProjectMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (UserAPITokenProject).
+func (m *UserAPITokenProjectMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *UserAPITokenProjectMutation) Fields() []string {
+	fields := make([]string, 0, 2)
+	if m.token != nil {
+		fields = append(fields, userapitokenproject.FieldTokenID)
+	}
+	if m.project != nil {
+		fields = append(fields, userapitokenproject.FieldProjectID)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *UserAPITokenProjectMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case userapitokenproject.FieldTokenID:
+		return m.TokenID()
+	case userapitokenproject.FieldProjectID:
+		return m.ProjectID()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *UserAPITokenProjectMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case userapitokenproject.FieldTokenID:
+		return m.OldTokenID(ctx)
+	case userapitokenproject.FieldProjectID:
+		return m.OldProjectID(ctx)
+	}
+	return nil, fmt.Errorf("unknown UserAPITokenProject field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *UserAPITokenProjectMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case userapitokenproject.FieldTokenID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTokenID(v)
+		return nil
+	case userapitokenproject.FieldProjectID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
+	}
+	return fmt.Errorf("unknown UserAPITokenProject field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *UserAPITokenProjectMutation) AddedFields() []string {
+	var fields []string
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *UserAPITokenProjectMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *UserAPITokenProjectMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	}
+	return fmt.Errorf("unknown UserAPITokenProject numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *UserAPITokenProjectMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *UserAPITokenProjectMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *UserAPITokenProjectMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown UserAPITokenProject nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *UserAPITokenProjectMutation) ResetField(name string) error {
+	switch name {
+	case userapitokenproject.FieldTokenID:
+		m.ResetTokenID()
+		return nil
+	case userapitokenproject.FieldProjectID:
+		m.ResetProjectID()
+		return nil
+	}
+	return fmt.Errorf("unknown UserAPITokenProject field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *UserAPITokenProjectMutation) AddedEdges() []string {
+	edges := make([]string, 0, 2)
+	if m.token != nil {
+		edges = append(edges, userapitokenproject.EdgeToken)
+	}
+	if m.project != nil {
+		edges = append(edges, userapitokenproject.EdgeProject)
+	}
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *UserAPITokenProjectMutation) AddedIDs(name string) []ent.Value {
+	switch name {
+	case userapitokenproject.EdgeToken:
+		if id := m.token; id != nil {
+			return []ent.Value{*id}
+		}
+	case userapitokenproject.EdgeProject:
+		if id := m.project; id != nil {
+			return []ent.Value{*id}
+		}
+	}
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *UserAPITokenProjectMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 2)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *UserAPITokenProjectMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *UserAPITokenProjectMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 2)
+	if m.clearedtoken {
+		edges = append(edges, userapitokenproject.EdgeToken)
+	}
+	if m.clearedproject {
+		edges = append(edges, userapitokenproject.EdgeProject)
+	}
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *UserAPITokenProjectMutation) EdgeCleared(name string) bool {
+	switch name {
+	case userapitokenproject.EdgeToken:
+		return m.clearedtoken
+	case userapitokenproject.EdgeProject:
+		return m.clearedproject
+	}
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *UserAPITokenProjectMutation) ClearEdge(name string) error {
+	switch name {
+	case userapitokenproject.EdgeToken:
+		m.ClearToken()
+		return nil
+	case userapitokenproject.EdgeProject:
+		m.ClearProject()
+		return nil
+	}
+	return fmt.Errorf("unknown UserAPITokenProject unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *UserAPITokenProjectMutation) ResetEdge(name string) error {
+	switch name {
+	case userapitokenproject.EdgeToken:
+		m.ResetToken()
+		return nil
+	case userapitokenproject.EdgeProject:
+		m.ResetProject()
+		return nil
+	}
+	return fmt.Errorf("unknown UserAPITokenProject edge %s", name)
 }
