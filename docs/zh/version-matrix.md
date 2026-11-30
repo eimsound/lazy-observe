@@ -105,7 +105,7 @@ http(s)://<host>/p/<project-slug>@<token>
 
 项目 API Token 只能摄取：SDK DSN 里的 Token 只用于 §2.1 列出的摄取端点。所有读路由（含 `/mcp`、`/api/system/info`）收到项目 Token 时返回 `403`，响应体 `code` 为 `ingest_only_token`；读操作只接受会话 Cookie（新签发会话令牌使用 `lss_...` 前缀，与 `los_...` 上传令牌隔离，存量会话按摘要平滑兼容），或用户 API Token（`lou_...`）加 `X-LO-Project` 请求头（以及 `/api/projects/:id*` 路径参数）。
 
-全局账号角色收口为 `admin` 与 `user` 两档。所有项目（包括 `default` 与受保护的自观测项目 `lazy-observe`）对 `user` 均采用显式授权：须由管理员通过 `/api/projects/:id/members/:userID` 分配项目级 `member` 或 `viewer`。请求目标项目不存在返回 `404 project_not_found`，无权限访问返回 `403 project_forbidden`（绝不返回 `401`）；`GET /api/system/info` 在已登录且无项目权限时仍可读。用户 API Token（`lou_...`）默认 `project_scope: "all_accessible"`，创建时（`POST /api/auth/tokens`）可选设置为 `project_scope: "selected_projects"` 与 `project_ids`；实际生效始终取用户当前可访问项目与 `project_ids` 的交集（含全局 `admin` 持有的范围限定 Token），当绑定项目全部被删除时严格降为 0 个可访问项目（fail-closed）。
+全局账号角色收口为 `admin` 与 `user` 两档。所有项目（包括 `default` 与受保护的自观测项目 `lazy-observe`）对 `user` 均采用显式授权：须由管理员通过 `/api/projects/:id/members/:userID` 分配项目级 `member` 或 `viewer`。请求目标项目不存在返回 `404 project_not_found`，无权限访问返回 `403 project_forbidden`（绝不返回 `401`）；`GET /api/system/info` 在已登录且无项目权限时仍可读。用户 API Token（`lou_...`）默认 `project_scope: "all_accessible"`，创建时（`POST /api/auth/tokens`）可选设置为 `project_scope: "selected_projects"` 与 `project_ids`；实际生效始终取用户当前可访问项目与 `project_ids` 的交集（含全局 `admin` 持有的范围限定 Token），当绑定项目全部被删除时严格降为 0 个可访问项目（fail-closed）。此外，`selected_projects` 作用域的 `lou_` Token 即使归属全局 `admin`，在全局管理员端点（包括 `/api/users*`、`/api/audit`、`/api/ai/settings`、`POST /api/ai/test`、`POST /api/projects`、全局通知渠道变更与测试、`/api/system/error-inbox` 以及 `/metrics`）上也会被拒绝（返回 `403` 与 `code: project_forbidden`）。
 
 Source Map 上传使用独立的项目级保密凭据 Source Map 上传 Token（`los_...`）。DSN 形状不变（`http(s)://<host>/p/<project-slug>@<los_...>`），bundler-plugin 与 `lazy-observe-sourcemaps` CLI 照常解析 DSN，只是其中放的是上传 Token；它只放进 CI secret，不下发给浏览器。admin（全局角色，与项目 API Token 的管理权限相同）在 Web UI“系统 → 项目 → 管理令牌”创建与吊销（`GET|POST /api/projects/:id/source-map-upload-tokens`、`DELETE /api/projects/:id/source-map-upload-tokens/:tokenID`，均需 admin；值只在创建响应里返回一次，创建与吊销写审计 `source_map_upload_token.create` / `source_map_upload_token.revoke`）。鉴权规则如下：
 
@@ -143,7 +143,7 @@ Replay 与 Profile 在请求体上限之后按从细到粗的顺序检查配额�
 `GET /metrics` 通过 `metrics_endpoint.enabled` 控制（默认 `false`，关闭时返回 `404` 且不落入前端 SPA 回退）。启用时按 fail-closed 策略鉴权：
 
 - 配置了 `metrics_endpoint.bearer_token`：只接受匹配的 `Authorization: Bearer <token>`（常数时间校验），且禁止与 `allow_unauthenticated: true` 同时配置；其余请求返回 `401`。
-- 未配置 `bearer_token` 且 `allow_unauthenticated: false`（启用后的默认策略）：要求已认证的 `admin` 会话或 `admin` 用户 API Token（`lou_...`）；匿名返回 `401`，项目 API Token 返回 `403` `ingest_only_token`，上传 Token 返回 `403` `upload_only_token`，非管理员角色返回 `403`。
+- 未配置 `bearer_token` 且 `allow_unauthenticated: false`（启用后的默认策略）：要求已认证的 `admin` 会话或 `all_accessible` 作用域的 `admin` 用户 API Token（`lou_...`）；匿名返回 `401`，项目 API Token 返回 `403` `ingest_only_token`，上传 Token 返回 `403` `upload_only_token`，`selected_projects` `lou_` Token（即使归属全局 `admin`）返回 `403` `project_forbidden`，非管理员角色返回 `403`。
 - 未配置 `bearer_token` 且显式设置 `allow_unauthenticated: true`：允许无鉴权抓取（适用于内网或 Pod 采集场景）。
 - 指标标签仅使用有限静态枚举（如 `surface`、`status_class`、`protocol`、`signal`、`outcome`），绝不暴露 `project_id`、`trace_id`、动态 URL 或凭据文本。
 

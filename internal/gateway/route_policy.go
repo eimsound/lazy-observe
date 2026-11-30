@@ -264,7 +264,7 @@ func toAnyHandlers(handlers []fiber.Handler) []any {
 // deterministic security pipeline:
 //  1. Credential classification & authentication (+ must_change_password gate)
 //  2. Double-submit CSRF enforcement (when authenticated via session cookie)
-//  3. Global roleAdmin check (against subject.GlobalRole before project lookup)
+//  3. Global roleAdmin check (against subject.GlobalRole; project-scoped lou_ tokens rejected on instance-wide routes)
 //  4. Project context & access resolution (X-LO-Project or :id, fail-closed 404/403/503)
 //  5. Per-project roleMember check (against resolved effectiveRole)
 func (g *Gateway) policyMiddleware(policy routePolicy) fiber.Handler {
@@ -303,8 +303,16 @@ func (g *Gateway) policyMiddleware(policy routePolicy) fiber.Handler {
 			}
 		}
 
-		if policy.role == roleAdmin && subject.GlobalRole != meta.RoleAdmin {
-			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "forbidden"})
+		if policy.role == roleAdmin {
+			if subject.GlobalRole != meta.RoleAdmin {
+				return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "forbidden"})
+			}
+			if !policy.projectScope && !policy.projectIDParam && isProjectScopedToken(subject) {
+				return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+					"code":  string(account.CodeProjectForbidden),
+					"error": "project-scoped user API tokens cannot access instance-wide admin endpoints",
+				})
+			}
 		}
 
 		switch {
@@ -327,8 +335,7 @@ func (g *Gateway) policyMiddleware(policy routePolicy) fiber.Handler {
 				return err
 			}
 		case policy.projectScopeIfNonAdmin:
-			if subject.GlobalRole != meta.RoleAdmin ||
-				(subject.TokenScope != "" && subject.TokenScope != meta.TokenScopeAllAccessible) {
+			if subject.GlobalRole != meta.RoleAdmin || isProjectScopedToken(subject) {
 				if err := g.resolveRequestProjectAccessBySlug(c, subject); err != nil {
 					if errors.Is(err, errResponseWritten) {
 						return nil
@@ -342,7 +349,7 @@ func (g *Gateway) policyMiddleware(policy routePolicy) fiber.Handler {
 			effectiveRole := currentProjectAccess(c).EffectiveRole
 			if policy.projectScopeIfNonAdmin &&
 				subject.GlobalRole == meta.RoleAdmin &&
-				(subject.TokenScope == "" || subject.TokenScope == meta.TokenScopeAllAccessible) {
+				!isProjectScopedToken(subject) {
 				effectiveRole = meta.RoleAdmin
 			}
 			if !roleSatisfies(effectiveRole, roleMember) {
@@ -352,6 +359,10 @@ func (g *Gateway) policyMiddleware(policy routePolicy) fiber.Handler {
 
 		return c.Next()
 	}
+}
+
+func isProjectScopedToken(subject account.AccessSubject) bool {
+	return subject.TokenScope != "" && subject.TokenScope != meta.TokenScopeAllAccessible
 }
 
 func (g *Gateway) authenticateUser(

@@ -395,6 +395,16 @@ func TestMetricsEndpointModesAndSecurityBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, adminScopedToken, err := store.CreateScopedUserAPIToken(
+		ctx,
+		adminID,
+		"metrics-admin-scoped-tok",
+		meta.TokenScopeSelectedProjects,
+		[]int{project.ID},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	ui := fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<html>SPA</html>")}}
 
@@ -499,6 +509,12 @@ func TestMetricsEndpointModesAndSecurityBoundaries(t *testing.T) {
 				customize:  func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+adminToken) },
 				wantStatus: http.StatusOK,
 			},
+			{
+				name:       "selected_projects admin user token rejected",
+				customize:  func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+adminScopedToken) },
+				wantStatus: http.StatusForbidden,
+				wantCode:   "project_forbidden",
+			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -574,6 +590,11 @@ func TestMetricsEndpointModesAndSecurityBoundaries(t *testing.T) {
 			{
 				name:      "admin token rejected in bearer mode",
 				customize: func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+adminToken) },
+				want:      http.StatusUnauthorized,
+			},
+			{
+				name:      "selected_projects admin token rejected in bearer mode",
+				customize: func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+adminScopedToken) },
 				want:      http.StatusUnauthorized,
 			},
 			{

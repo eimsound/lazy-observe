@@ -298,6 +298,18 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 	if err != nil {
 		t.Fatal(err)
 	}
+	disposableScopedAdminProject, err := store.CreateProject(
+		ctx,
+		"Matrix Disposable Scoped Admin",
+		"matrix-disposable-scoped-admin",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	isolatedProject, err := store.CreateProject(ctx, "Matrix Isolated", "matrix-isolated")
+	if err != nil {
+		t.Fatal(err)
+	}
 	projectToken, err := store.CreateProjectAPIToken(ctx, project.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -353,6 +365,26 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 		t.Fatal(err)
 	}
 	_, adminToken, err := store.CreateUserAPIToken(ctx, adminID, "matrix-admin-tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, adminScopedToken, err := store.CreateScopedUserAPIToken(
+		ctx,
+		adminID,
+		"matrix-admin-scoped-tok",
+		meta.TokenScopeSelectedProjects,
+		[]int{project.ID, disposableScopedAdminProject.ID},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, adminOutOfScopeToken, err := store.CreateScopedUserAPIToken(
+		ctx,
+		adminID,
+		"matrix-admin-out-of-scope-tok",
+		meta.TokenScopeSelectedProjects,
+		[]int{isolatedProject.ID},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -549,19 +581,25 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 				t.Fatalf("unhandled authMode %v", policy.auth)
 			}
 
-			// 4. User API token (lou_...) across viewer / member / unassigned / admin
+			// 4. User API token (lou_...) across viewer / member / unassigned / admin / scoped admin
 			userTokens := []struct {
-				label string
-				role  string
-				token string
+				label  string
+				role   string
+				token  string
+				scoped bool
 			}{
-				{"viewer", meta.ProjectRoleViewer, viewerToken},
-				{"member", meta.ProjectRoleMember, memberToken},
-				{"unassigned", "", unassignedToken},
-				{"admin", meta.RoleAdmin, adminToken},
+				{"viewer", meta.ProjectRoleViewer, viewerToken, false},
+				{"member", meta.ProjectRoleMember, memberToken, false},
+				{"unassigned", "", unassignedToken, false},
+				{"admin", meta.RoleAdmin, adminToken, false},
+				{"admin-selected-projects", meta.RoleAdmin, adminScopedToken, true},
 			}
 			for _, ut := range userTokens {
-				status, code, body = doReq(method, target, withBearer(ut.token, "default"))
+				tokenTarget := target
+				if ut.scoped && method == fiber.MethodDelete && reg.path == "/api/projects/:id" {
+					tokenTarget = samplePathForRoute(reg.path, disposableScopedAdminProject.ID, 0, unassignedID)
+				}
+				status, code, body = doReq(method, tokenTarget, withBearer(ut.token, "default"))
 				switch policy.auth {
 				case authProjectToken:
 					assertDenied(t, "user token "+ut.label, status, code, body, http.StatusUnauthorized, "")
@@ -583,6 +621,16 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 					switch {
 					case policy.role == roleAdmin && ut.role != meta.RoleAdmin:
 						assertDenied(t, "user token "+ut.label, status, code, body, http.StatusForbidden, "")
+					case ut.scoped && policy.role == roleAdmin && !policy.projectScope && !policy.projectIDParam:
+						assertDenied(
+							t,
+							"user token "+ut.label,
+							status,
+							code,
+							body,
+							http.StatusForbidden,
+							"project_forbidden",
+						)
 					case ut.label == "unassigned" && (policy.projectScope || policy.projectIDParam || policy.projectScopeIfNonAdmin):
 						assertDenied(
 							t,
@@ -730,7 +778,7 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 				}
 			}
 
-			// 7. Project context fail-closed boundary (unknown project -> 404 project_not_found)
+			// 7. Project context fail-closed boundary (unknown project -> 404, out-of-scope admin token -> 403)
 			if policy.projectScope {
 				status, code, body = doReq(
 					method,
@@ -738,6 +786,16 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 					withBearer(adminToken, "does-not-exist-"+strconv.Itoa(project.ID)),
 				)
 				assertDenied(t, "unknown project", status, code, body, http.StatusNotFound, "project_not_found")
+				status, code, body = doReq(method, target, withBearer(adminOutOfScopeToken, "default"))
+				assertDenied(
+					t,
+					"out-of-scope admin token",
+					status,
+					code,
+					body,
+					http.StatusForbidden,
+					"project_forbidden",
+				)
 			}
 			if policy.projectScopeIfNonAdmin {
 				status, code, body = doReq(
@@ -754,11 +812,32 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 					http.StatusNotFound,
 					"project_not_found",
 				)
+				status, code, body = doReq(method, target, withBearer(adminOutOfScopeToken, "default"))
+				assertDenied(
+					t,
+					"out-of-scope admin token (projectScopeIfNonAdmin)",
+					status,
+					code,
+					body,
+					http.StatusForbidden,
+					"project_forbidden",
+				)
 			}
 			if policy.projectIDParam {
 				missingTarget := samplePathForRoute(reg.path, routeProjectID, 99999999, unassignedID)
 				status, code, body = doReq(method, missingTarget, withBearer(adminToken, ""))
 				assertDenied(t, "unknown project by id", status, code, body, http.StatusNotFound, "project_not_found")
+				outOfScopeTarget := samplePathForRoute(reg.path, project.ID, 0, unassignedID)
+				status, code, body = doReq(method, outOfScopeTarget, withBearer(adminOutOfScopeToken, ""))
+				assertDenied(
+					t,
+					"out-of-scope admin token by id",
+					status,
+					code,
+					body,
+					http.StatusForbidden,
+					"project_forbidden",
+				)
 			}
 		})
 	}

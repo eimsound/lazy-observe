@@ -12,10 +12,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eimsound/lazy-observe/internal/account"
+	"github.com/eimsound/lazy-observe/internal/ai"
 	alertpkg "github.com/eimsound/lazy-observe/internal/alert"
 	"github.com/eimsound/lazy-observe/internal/blob"
 	"github.com/eimsound/lazy-observe/internal/management"
 	"github.com/eimsound/lazy-observe/internal/meta"
+	"github.com/eimsound/lazy-observe/internal/outbound"
 	"github.com/eimsound/lazy-observe/internal/scrape"
 	"github.com/eimsound/lazy-observe/internal/secret"
 )
@@ -969,5 +972,431 @@ func TestChannelsEndpointProjectScopedRBAC(t *testing.T) {
 	if status, code, _ := getChannels(beta.Slug, nil, adminAlphaTok); status != http.StatusForbidden ||
 		code != "project_forbidden" {
 		t.Fatalf("admin scoped beta GET /api/channels status=%d code=%q want=403 project_forbidden", status, code)
+	}
+}
+
+func TestProjectRBACScopedAdminTokenDeniedOnInstanceWideEndpoints(t *testing.T) {
+	ctx := context.Background()
+	store := testStore(t)
+
+	box, err := secret.LoadOrCreate(t.TempDir() + "/secret.key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.SetSecretBox(box)
+
+	alpha, err := store.CreateProject(ctx, "Alpha", "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta, err := store.CreateProject(ctx, "Beta", "beta")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	adminCookie := sessionCookie(t, store, "scoped-admin", "password-123", meta.RoleAdmin)
+	adminID := mustUserID(t, store, "scoped-admin")
+	_, adminAllTok, err := store.CreateUserAPIToken(ctx, adminID, "admin-all-accessible")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, adminAlphaTok, err := store.CreateScopedUserAPIToken(
+		ctx,
+		adminID,
+		"admin-selected-alpha",
+		meta.TokenScopeSelectedProjects,
+		[]int{alpha.ID},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	targetUser, err := store.CreateUser(ctx, "target-user", "password-123", meta.RoleUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	aiProvider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model":   "gpt-test",
+			"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "pong"}}},
+		})
+	}))
+	defer aiProvider.Close()
+
+	alerts := alertpkg.NewService(alertpkg.Config{Store: store, GroupWait: time.Millisecond, RepeatInterval: time.Hour})
+	t.Cleanup(alerts.Close)
+	enabled := true
+	ch, err := alerts.CreateChannel(ctx, alertpkg.ChannelInput{
+		Type:    "webhook",
+		Name:    "Primary Hook",
+		Enabled: &enabled,
+		Config:  map[string]any{"url": "https://hooks.example.com/hook", "secret": "whsec_secret"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gw := newMetadataTestGateway(store, Config{
+		Store:           store,
+		Tokens:          store,
+		Management:      management.New(store),
+		Alerts:          alerts,
+		AISettingsStore: store,
+		AISecretBox:     box,
+		AIBuildClient:   ai.New,
+		AITimeout:       time.Second,
+		OutboundPolicy:  outbound.Policy{AllowPrivate: true},
+		MetricsEndpoint: MetricsEndpointConfig{Enabled: true},
+		RequireCSRF:     true,
+	})
+	t.Cleanup(func() { _ = gw.Shutdown() })
+	app := gw.App()
+
+	send := func(method, target, projectSlug, body string, cookie *http.Cookie, bearer string) (int, string, []byte) {
+		t.Helper()
+		var reader io.Reader
+		if body != "" {
+			reader = strings.NewReader(body)
+		}
+		req := httptest.NewRequest(method, target, reader)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if projectSlug != "" {
+			req.Header.Set("X-LO-Project", projectSlug)
+		}
+		if cookie != nil {
+			req.AddCookie(cookie)
+			req.AddCookie(&http.Cookie{Name: csrfCookieName, Value: "admin-csrf"})
+			req.Header.Set(csrfHeaderName, "admin-csrf")
+		}
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		resp, reqErr := app.Test(req)
+		if reqErr != nil {
+			t.Fatalf("%s %s failed: %v", method, target, reqErr)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		var decoded struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(raw, &decoded)
+		return resp.StatusCode, decoded.Code, raw
+	}
+
+	// Configure AI settings via admin session so POST /api/ai/test exercises the full happy path for unscoped admins.
+	aiConfigBody, err := json.Marshal(map[string]any{
+		"enabled":  true,
+		"provider": "openai",
+		"base_url": aiProvider.URL,
+		"api_key":  "sk-test-key",
+		"model":    "gpt-test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, _, body := send(
+		http.MethodPut,
+		"/api/ai/settings",
+		"",
+		string(aiConfigBody),
+		adminCookie,
+		"",
+	); status != http.StatusOK {
+		t.Fatalf("seed AI settings status=%d body=%s", status, body)
+	}
+
+	targetUserIDStr := strconv.Itoa(targetUser.ID)
+	channelIDStr := strconv.Itoa(ch.ID)
+
+	// Global admin holding a selected_projects lou_ token MUST receive 403 project_forbidden
+	// on every instance-wide roleAdmin endpoint, including privilege-escalation paths.
+	instanceWideAdminCalls := []struct {
+		name   string
+		method string
+		target string
+		slug   string
+		body   string
+	}{
+		{"list users", http.MethodGet, "/api/users", "", ""},
+		{"get user", http.MethodGet, "/api/users/" + targetUserIDStr, "", ""},
+		{
+			"create admin user escalation",
+			http.MethodPost,
+			"/api/users",
+			"",
+			`{"username":"escalated-admin","password":"password-123","role":"admin"}`,
+		},
+		{
+			"create admin user escalation with alpha header",
+			http.MethodPost,
+			"/api/users",
+			alpha.Slug,
+			`{"username":"escalated-admin-hdr","password":"password-123","role":"admin"}`,
+		},
+		{"patch promote user", http.MethodPatch, "/api/users/" + targetUserIDStr, "", `{"role":"admin"}`},
+		{"put promote user", http.MethodPut, "/api/users/" + targetUserIDStr, "", `{"role":"admin"}`},
+		{"delete user", http.MethodDelete, "/api/users/" + targetUserIDStr, "", ""},
+		{"list audit", http.MethodGet, "/api/audit", "", ""},
+		{"get ai settings", http.MethodGet, "/api/ai/settings", "", ""},
+		{"put ai settings", http.MethodPut, "/api/ai/settings", "", `{"enabled":false}`},
+		{"post ai test", http.MethodPost, "/api/ai/test", "", `{}`},
+		{"create project", http.MethodPost, "/api/projects", "", `{"name":"Gamma","slug":"gamma"}`},
+		{
+			"create project with alpha header",
+			http.MethodPost,
+			"/api/projects",
+			alpha.Slug,
+			`{"name":"Gamma","slug":"gamma"}`,
+		},
+		{
+			"create channel",
+			http.MethodPost,
+			"/api/channels",
+			alpha.Slug,
+			`{"type":"webhook","name":"Escalated","enabled":true,"config":{"url":"https://hooks.example.com/e"}}`,
+		},
+		{"patch channel", http.MethodPatch, "/api/channels/" + channelIDStr, alpha.Slug, `{"name":"Renamed"}`},
+		{
+			"put channel",
+			http.MethodPut,
+			"/api/channels/" + channelIDStr,
+			alpha.Slug,
+			`{"type":"webhook","name":"Renamed","enabled":true,"config":{"url":"https://hooks.example.com/e"}}`,
+		},
+		{"delete channel", http.MethodDelete, "/api/channels/" + channelIDStr, alpha.Slug, ""},
+		{"test channel", http.MethodPost, "/api/channels/" + channelIDStr + "/test", alpha.Slug, `{}`},
+		{"error inbox diagnostics", http.MethodGet, "/api/system/error-inbox", "", ""},
+		{"prometheus metrics", http.MethodGet, "/metrics", "", ""},
+	}
+	for _, tc := range instanceWideAdminCalls {
+		status, code, respBody := send(tc.method, tc.target, tc.slug, tc.body, nil, adminAlphaTok)
+		if status != http.StatusForbidden || code != "project_forbidden" {
+			t.Fatalf(
+				"%s: status=%d code=%q want=403 project_forbidden body=%s",
+				tc.name, status, code, respBody,
+			)
+		}
+	}
+
+	// Verify zero side effects from denied calls (no privilege escalation or mutations).
+	if _, err := store.UserByUsername(ctx, "escalated-admin"); !meta.IsNotFound(err) {
+		t.Fatalf("escalated-admin should not exist, err=%v", err)
+	}
+	if _, err := store.UserByUsername(ctx, "escalated-admin-hdr"); !meta.IsNotFound(err) {
+		t.Fatalf("escalated-admin-hdr should not exist, err=%v", err)
+	}
+	reloadedTarget, err := store.GetUser(ctx, targetUser.ID)
+	if err != nil || reloadedTarget.Role != meta.RoleUser {
+		t.Fatalf("target user mutated: user=%+v err=%v", reloadedTarget, err)
+	}
+	if _, err := store.ProjectBySlug(ctx, "gamma"); !meta.IsNotFound(err) {
+		t.Fatalf("gamma project should not exist, err=%v", err)
+	}
+	channels, err := alerts.ListChannels(ctx)
+	if err != nil || len(channels) != 1 || channels[0].Name != "Primary Hook" {
+		t.Fatalf("channels unexpectedly mutated: channels=%+v err=%v", channels, err)
+	}
+
+	// Scoped admin token still works on allowed non-admin and bound-project routes.
+	if status, _, body := send(
+		http.MethodGet,
+		"/api/system/info",
+		"",
+		"",
+		nil,
+		adminAlphaTok,
+	); status != http.StatusOK {
+		t.Fatalf("scoped admin GET /api/system/info status=%d body=%s", status, body)
+	}
+	status, _, projectsBody := send(http.MethodGet, "/api/projects", "", "", nil, adminAlphaTok)
+	var scopedProjects []projectResponse
+	if status != http.StatusOK || json.Unmarshal(projectsBody, &scopedProjects) != nil ||
+		len(scopedProjects) != 1 || scopedProjects[0].ID != strconv.Itoa(alpha.ID) {
+		t.Fatalf("scoped admin GET /api/projects status=%d body=%s", status, projectsBody)
+	}
+	if status, _, body := send(
+		http.MethodGet,
+		"/api/projects/"+strconv.Itoa(alpha.ID),
+		"", "", nil, adminAlphaTok,
+	); status != http.StatusOK {
+		t.Fatalf("scoped admin GET alpha status=%d body=%s", status, body)
+	}
+	if status, _, body := send(
+		http.MethodGet,
+		"/api/projects/"+strconv.Itoa(alpha.ID)+"/members",
+		"", "", nil, adminAlphaTok,
+	); status != http.StatusOK {
+		t.Fatalf("scoped admin GET alpha members status=%d body=%s", status, body)
+	}
+	if status, _, body := send(
+		http.MethodGet,
+		"/api/channels",
+		alpha.Slug,
+		"",
+		nil,
+		adminAlphaTok,
+	); status != http.StatusOK {
+		t.Fatalf("scoped admin GET /api/channels (alpha) status=%d body=%s", status, body)
+	}
+	for _, outOfScope := range []struct {
+		target string
+		slug   string
+	}{
+		{"/api/projects/" + strconv.Itoa(beta.ID), ""},
+		{"/api/channels", beta.Slug},
+	} {
+		if status, code, body := send(
+			http.MethodGet,
+			outOfScope.target,
+			outOfScope.slug,
+			"",
+			nil,
+			adminAlphaTok,
+		); status != http.StatusForbidden || code != "project_forbidden" {
+			t.Fatalf(
+				"scoped admin out-of-scope %s (%s) status=%d code=%q body=%s",
+				outOfScope.target, outOfScope.slug, status, code, body,
+			)
+		}
+	}
+
+	// Both all_accessible admin lou_ token and admin session continue working on instance-wide admin endpoints.
+	for _, caller := range []struct {
+		name   string
+		cookie *http.Cookie
+		bearer string
+	}{
+		{"all_accessible admin token", nil, adminAllTok},
+		{"admin session", adminCookie, ""},
+	} {
+		for _, target := range []string{
+			"/api/users",
+			"/api/audit",
+			"/api/ai/settings",
+			"/api/system/error-inbox",
+			"/metrics",
+		} {
+			if status, _, body := send(
+				http.MethodGet,
+				target,
+				"",
+				"",
+				caller.cookie,
+				caller.bearer,
+			); status != http.StatusOK {
+				t.Fatalf("%s GET %s status=%d body=%s", caller.name, target, status, body)
+			}
+		}
+		if status, _, body := send(
+			http.MethodPost,
+			"/api/ai/test",
+			"",
+			`{}`,
+			caller.cookie,
+			caller.bearer,
+		); status != http.StatusOK {
+			t.Fatalf("%s POST /api/ai/test status=%d body=%s", caller.name, status, body)
+		}
+	}
+	if status, _, body := send(
+		http.MethodPost,
+		"/api/projects",
+		"",
+		`{"name":"Unscoped Created","slug":"unscoped-created"}`,
+		nil,
+		adminAllTok,
+	); status != http.StatusOK {
+		t.Fatalf("all_accessible admin POST /api/projects status=%d body=%s", status, body)
+	}
+	if status, _, body := send(
+		http.MethodPost,
+		"/api/users",
+		"",
+		`{"username":"created-by-all-tok","password":"password-123","role":"user"}`,
+		nil,
+		adminAllTok,
+	); status != http.StatusCreated {
+		t.Fatalf("all_accessible admin POST /api/users status=%d body=%s", status, body)
+	}
+}
+
+type unknownScopeAccountBehavior struct {
+	account.Behavior
+}
+
+func (b unknownScopeAccountBehavior) AuthenticateScopedUserToken(
+	ctx context.Context,
+	token string,
+) (account.AuthenticatedToken, error) {
+	authTok, err := b.Behavior.AuthenticateScopedUserToken(ctx, token)
+	if err != nil {
+		return authTok, err
+	}
+	authTok.Subject.TokenScope = "unknown_future_scope"
+	return authTok, nil
+}
+
+func TestProjectRBACUnknownTokenScopeFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	store := testStore(t)
+
+	defaultProj, err := store.CreateProject(ctx, "Default", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminUser, err := store.CreateUser(ctx, "unknown-scope-admin", "password-123", meta.RoleAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tok, err := store.CreateUserAPIToken(ctx, adminUser.ID, "unknown-scope-tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	alerts := alertpkg.NewService(alertpkg.Config{Store: store, GroupWait: time.Millisecond, RepeatInterval: time.Hour})
+	t.Cleanup(alerts.Close)
+	baseAccount := account.New(store, account.NewMetadataSessions(store), account.Options{
+		LoginFailureDelay: noLoginFailureDelay,
+	})
+	gw := newMetadataTestGateway(store, Config{
+		Store:           store,
+		Tokens:          store,
+		Management:      management.New(store),
+		Alerts:          alerts,
+		Account:         unknownScopeAccountBehavior{Behavior: baseAccount},
+		MetricsEndpoint: MetricsEndpointConfig{Enabled: true},
+	})
+	t.Cleanup(func() { _ = gw.Shutdown() })
+	app := gw.App()
+
+	for _, target := range []string{
+		"/api/users",
+		"/metrics",
+		"/api/channels",
+		"/api/projects/" + strconv.Itoa(defaultProj.ID),
+	} {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("X-LO-Project", defaultProj.Slug)
+		resp, err := app.Test(req)
+		if err != nil {
+			t.Fatalf("GET %s failed: %v", target, err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		var decoded struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(raw, &decoded)
+		if resp.StatusCode != http.StatusForbidden || decoded.Code != "project_forbidden" {
+			t.Fatalf(
+				"unknown token scope GET %s status=%d code=%q want=403 project_forbidden body=%s",
+				target, resp.StatusCode, decoded.Code, string(raw),
+			)
+		}
 	}
 }
