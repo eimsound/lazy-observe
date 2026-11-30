@@ -12,7 +12,7 @@ pnpm = "12.23.0"
 jq = "1.8.2"
 # 显式使用 aqua:rhysd/actionlint 后端，消除 mise 短名注册表对 actionlint 的 deprecated 警告并保持上游 MIT 仓库不变。
 "aqua:rhysd/actionlint" = "1.7.12"
-rg = "15.2.0"
+rg = "16.0.0"
 air = "1.67.4"
 "go:github.com/golangci/golines" = "0.16.1"
 # uv：check-embedded-artifact.sh、check-release-smoke.sh、e2e-multi-replica.sh 与 sdk-python 任务的受管 Python（scripts/lib/uv-python.sh）。
