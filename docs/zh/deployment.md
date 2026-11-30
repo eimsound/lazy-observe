@@ -256,7 +256,7 @@ Helm Chart 会将单一 Secret 以只读方式挂载到 `/etc/lazy-observe-key/s
 
 轮换不是透明重加密，旧密文不会被重新封装，原有加密数据保持不可读。实操中需重新进入 **Settings > AI** 输入并保存 AI Provider API Key，用新密钥重新加密入库。换用新密钥后，下次启动也会派生新的自监控项目 Token，并由启动引导自动吊销旧密钥派生的 `self-monitoring` Token，旧凭据随即无法再用于上报。
 
-请像备份数据库一样妥善备份该密钥，密钥丢失后旧密文不可找回。`platform_key_fingerprints` 表已并入元数据基线，若元数据数据库（SQLite 文件或 PostgreSQL 库）由更早提交创建，启动会在指纹校验之前先因 `metadata migration 1 checksum mismatch` 失败。请按 [ADR 0003](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0003-pre-release-single-database-baseline.md) 重建该开发库并保留原密钥文件，首次启动即会记下当前密钥指纹。
+请像备份数据库一样妥善备份该密钥，密钥丢失后旧密文不可找回。`platform_key_fingerprints` 表已并入元数据基线，若元数据数据库（SQLite 文件或 PostgreSQL 库）由更早提交创建，启动会在指纹校验之前先因 `metadata migration 1 checksum mismatch` 失败。公开预览期间请按[运维指南](operations.md)重建该开发库并保留原密钥文件，首次启动即会记下当前密钥指纹。
 
 ### 可选 AI 访问层
 
@@ -312,7 +312,7 @@ storage:
     url: "http://victoria-traces:10428"
 ```
 
-发布包已内嵌经过校验的 `vmagent-prod`，最小 Standalone 配置保持 `storage_bin_dir` 为空即可。如果显式配置了开发或离线 `storage_bin_dir` 覆写目录，在设置 `ingest_url` 时该目录必须包含 `vmagent-prod`。未配置 `ingest_url` 时，指标 OTLP 上报与抓取管理均会关闭。外部信号存储必须为 Victoria 家族（VictoriaMetrics、VictoriaLogs、VictoriaTraces），Loki 与 Tempo 按设计不支持（[ADR 0013](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0013-signal-storage-is-victoria-only.md)）。`kind: prometheus` 仍会把查询转发到通用 Prometheus 兼容 API，但不属于官方支持范围，也不在发布验证覆盖内。
+发布包已内嵌经过校验的 `vmagent-prod`，最小 Standalone 配置保持 `storage_bin_dir` 为空即可。如果显式配置了开发或离线 `storage_bin_dir` 覆写目录，在设置 `ingest_url` 时该目录必须包含 `vmagent-prod`。未配置 `ingest_url` 时，指标 OTLP 上报与抓取管理均会关闭。外部信号存储必须为 Victoria 家族（VictoriaMetrics、VictoriaLogs、VictoriaTraces），Loki 与 Tempo 按设计不支持。`kind: prometheus` 目前虽保留兼容转发，但已计划于预发布期内移除，不属于官方支持范围，也不在发布验证覆盖内。
 
 内置 Supervisor 不会启动、发信号或重启外部指标、日志与链路服务。若 lazy-observe 启动了可选的 `vmagent`，该子进程仍由 Supervisor 托管并自动重启。
 
@@ -339,7 +339,7 @@ Standalone 模式下，指标、日志与链路的保留周期由外部存储自
 
 ## 查询 API、MCP 与 Grafana
 
-所有读取请求一律按用户身份鉴权，不按项目身份鉴权。项目 API Token（`lo_...`）仅限遥测上报：任何读取路由收到项目 Token 都会返回 `403` 与 `code: ingest_only_token`，因为 SDK DSN 会直接暴露在公开浏览器页面中（[ADR 0010](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0010-project-api-tokens-are-ingest-only.md)）。`/mcp` 与 `/api/system/info` 同样遵循该规则。Source Map 上传令牌（`los_...`）仅限上传 Source Map。
+所有读取请求一律按用户身份鉴权，不按项目身份鉴权。项目 API Token（`lo_...`）仅限遥测上报：任何读取路由收到项目 Token 都会返回 `403` 与 `code: ingest_only_token`，因为 SDK DSN 会直接暴露在公开浏览器页面中（详见[版本兼容矩阵](version-matrix.md)）。`/mcp` 与 `/api/system/info` 同样遵循该规则。Source Map 上传令牌（`los_...`）仅限上传 Source Map。
 
 读取请求支持以下两种用户凭据之一：
 
@@ -378,7 +378,7 @@ LogsQL、链路、会话回放、Issue、告警与性能读取路由位于 `/api
 
 使用文件预置（Provisioning）时，按 [Grafana Provisioning 文档](https://grafana.com/docs/grafana/latest/administration/provisioning/)的约定，把 Header 名称写在 `jsonData.httpHeaderNameN`，对应值写在 `secureJsonData.httpHeaderValueN`，避免 Token 以明文出现在配置文件中。每个数据源固定一个 `X-LO-Project`，因此一个数据源对应一个项目。Grafana 中会调用其他 Prometheus 端点（如 metadata、exemplars、rules）的功能在网关无对应路由，会返回 `404`；上表列出的五个端点即为完整支持范围。
 
-如需覆盖指标、日志与链路的 Grafana / Perses 完整预置示例（含 LogsQL 与 Jaeger 路径重写代理及 [ADR 0017](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0017-no-built-in-dashboards.md) 看板边界说明），请参见 [Grafana 与 Perses 对接指南](grafana-perses.md)、[`deploy/integrations/grafana/datasources.yaml`](https://github.com/eimsound/lazy-observe/blob/main/deploy/integrations/grafana/datasources.yaml) 以及 [`deploy/integrations/perses/datasources.yaml`](https://github.com/eimsound/lazy-observe/blob/main/deploy/integrations/perses/datasources.yaml)。
+如需覆盖指标、日志与链路的 Grafana / Perses 完整预置示例（含 LogsQL 与 Jaeger 路径重写代理及内置诊断界面与外部看板的职责边界说明），请参见 [Grafana 与 Perses 对接指南](grafana-perses.md)、[`deploy/integrations/grafana/datasources.yaml`](https://github.com/eimsound/lazy-observe/blob/main/deploy/integrations/grafana/datasources.yaml) 以及 [`deploy/integrations/perses/datasources.yaml`](https://github.com/eimsound/lazy-observe/blob/main/deploy/integrations/perses/datasources.yaml)。
 
 ### MCP
 
@@ -466,7 +466,7 @@ YAML 中的 `image.tag` 务必加引号（`tag: "0.1"`）。不加引号时，YA
 
 可选 HPA（`hpa.enabled=true`）仅在 `standalone-ha` 下渲染并基于 CPU 利用率扩缩容，Chart 已默认配置 CPU requests 以确保指标可用。PDB 默认开启且 `minAvailable: 1`。请协同设置 HPA 最小副本数与 PDB，避免主动驱逐同时下线所有就绪副本。Ingress 默认关闭，可通过 `ingress.*` 开启。
 
-[ADR 0001](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0001-nightingale-style-alert-engine.md) 定义了单主告警引擎实现。每个应用副本都运行评估候选者，通过一致性哈希分配与 PostgreSQL 租约/纪元栅栏，保证同一条规则的状态提交和 Outbox 通知始终只由唯一主副本执行。调整网关副本数只会转移规则归属，不会产生并发重复告警。该机制要求所有副本共享同一可写 PostgreSQL。
+lazy-observe 网关内置单主（single-owner）告警引擎。每个应用副本都运行评估候选者，通过一致性哈希分配与 PostgreSQL 租约/纪元栅栏，保证同一条规则的状态提交和 Outbox 通知始终只由唯一主副本执行。调整网关副本数只会转移规则归属，不会产生并发重复告警。该机制要求所有副本共享同一可写 PostgreSQL。
 
 应用变更前，先校验两种模式的模板：
 
@@ -497,7 +497,7 @@ meta:
 
 迁移协调完成后，第二把 PostgreSQL 咨询锁会串行化首次启动的 `admin`、`default` 项目与自监控初始化。多副本因此可以同时连接空库启动，不会在种子数据或凭据上发生竞态。
 
-首个受支持版本发布前，SQLite 与 PostgreSQL 各只维护一份可变的 `001_baseline.sql`。遇到不兼容 Schema 变更后需重建开发库；早期提交生成的数据库不属于受支持的升级来源。详见 [ADR 0003](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0003-pre-release-single-database-baseline.md)。
+首个受支持版本发布前，SQLite 与 PostgreSQL 各只维护一份可变的 `001_baseline.sql`。遇到不兼容 Schema 变更后需重建开发库；早期提交生成的数据库不属于受支持的升级来源，操作细节详见[运维手册](operations.md)。
 
 ## S3 兼容对象存储
 
@@ -558,7 +558,7 @@ Helm 的 `startupProbe` 总时长必须大于 `meta.migration_lock_timeout` 与�
 
 推送 `v*` 标签会触发 `.github/workflows/release.yml`，在 GitHub Releases 发布 Linux `amd64`/`arm64` 归档与校验和，并把多架构容器镜像推至 `ghcr.io/eimsound/lazy-observe`。镜像推送完成后，工作流会用 `scripts/render-helm-release-values.sh` 按刚推送的镜像 digest 生成 `helm-values-lazy-observe-<version>.yaml` 并附到同一 Release 下，让 Helm 部署无需手工拷贝 digest。在构建归档之前，工作流要求双架构容器冒烟（含容器镜像与内嵌 Victoria 二进制的 Trivy 漏洞扫描）以及全套性能门禁（`bench`、`perf-release`、`perf-ha`、`perf-results-check`）全部通过；维护者也可手动触发该工作流重跑门禁而不发布。PR CI 不跑性能门禁（共享 Runner 抖动大），性能门禁只在手动触发 `bench.yml`、其每周定时运行与正式发版前执行。
 
-PR CI 采用增量执行：`changes` 任务按 diff 分类，只跑受影响的任务。`ci-ok` 汇总所有任务（跳过计为通过），是 `main` 分支规则集里唯一的必过检查。纯文档改动（`*.md`、`docs/**`、`.agents/**`、`LICENSE`）不触发业务任务；服务端改动会加跑 `e2e-ha`，`internal/**` 或 `cmd/**` 改动会触发单副本 `e2e` 与 `e2e-restart`。分类器的全量回退规则由 `mise run ci-changes-test` 验证。
+PR CI 采用增量执行：`changes` 任务按 diff 分类，只跑受影响的任务。`ci-ok` 汇总所有任务（跳过计为通过），是 `main` 分支规则集里唯一的必过检查。纯文档与仓库元数据改动不触发业务任务；服务端改动会加跑 `e2e-ha`，`internal/**` 或 `cmd/**` 改动会触发单副本 `e2e` 与 `e2e-restart`。分类器的全量回退规则由 `mise run ci-changes-test` 验证。
 
 全部工作流运行在 GitHub 托管 Runner（`ubuntu-24.04` 与原生 `ubuntu-24.04-arm`）上。仓库刻意不注册自托管 Runner，防止 Fork PR 在维护者硬件上执行代码。发布流程使用工作流内置的 `GITHUB_TOKEN`（`contents: write` 与 `packages: write`），不需要个人访问令牌。四端 SDK 在同一仓库内以带前缀的标签发版：`sdk/go/vX.Y.Z`（Go 嵌套模块约定）、`sdk-node-vX.Y.Z`、`sdk-browser-vX.Y.Z` 和 `sdk-python-vX.Y.Z`。
 

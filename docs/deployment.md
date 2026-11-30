@@ -256,7 +256,7 @@ A fingerprint mismatch means the configured key differs from the key this deploy
 
 Key rotation does not re-encrypt existing ciphertext, so values sealed with the previous key remain unreadable. Re-enter the AI provider API key in **Settings > AI** to seal it under the new key. A new key also derives a new self-monitoring project token on the next startup, and that startup automatically revokes the `self-monitoring` token derived from the previous key, so the old credential stops authenticating ingest immediately.
 
-Back up the key with the same care as the metadata database, because losing it makes sealed values unrecoverable. Because the `platform_key_fingerprints` table is part of the metadata baseline, a SQLite or PostgreSQL database created by an earlier commit refuses to start with `metadata migration 1 checksum mismatch` before the fingerprint check runs. Recreate the development database per [ADR 0003](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0003-pre-release-single-database-baseline.md) while keeping the same key file so the first startup records the matching fingerprint.
+Back up the key with the same care as the metadata database, because losing it makes sealed values unrecoverable. Because the `platform_key_fingerprints` table is part of the metadata baseline, a SQLite or PostgreSQL database created by an earlier commit refuses to start with `metadata migration 1 checksum mismatch` before the fingerprint check runs. During public preview, recreate the development database (see [Operations](operations.md)) while keeping the same key file so the first startup records the matching fingerprint.
 
 ### Optional AI access layer
 
@@ -312,7 +312,7 @@ storage:
     url: "http://victoria-traces:10428"
 ```
 
-Release archives embed the verified `vmagent-prod` binary, so leave `storage_bin_dir` empty in minimal standalone setups. If you set a development or offline `storage_bin_dir` override, that directory must contain `vmagent-prod` whenever `ingest_url` is set. Without `ingest_url`, metric OTLP ingest and scrape management are disabled. External signal storage must use the Victoria family (VictoriaMetrics, VictoriaLogs, and VictoriaTraces); Loki and Tempo are not supported by design ([ADR 0013](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0013-signal-storage-is-victoria-only.md)). Setting `kind: prometheus` routes queries to a generic Prometheus-compatible API, but that mode is not officially supported or covered by release verification.
+Release archives embed the verified `vmagent-prod` binary, so leave `storage_bin_dir` empty in minimal standalone setups. If you set a development or offline `storage_bin_dir` override, that directory must contain `vmagent-prod` whenever `ingest_url` is set. Without `ingest_url`, metric OTLP ingest and scrape management are disabled. External signal storage must use the Victoria family (VictoriaMetrics, VictoriaLogs, and VictoriaTraces); Loki and Tempo are not supported by design. Setting `kind: prometheus` routes queries to a generic Prometheus-compatible API, but that mode is deprecated and is neither officially supported nor covered by release verification.
 
 The supervisor never starts, signals, or restarts external metrics, logs, or traces services. If lazy-observe starts the optional `vmagent`, the supervisor manages and restarts that child process.
 
@@ -339,7 +339,7 @@ External storage owns metrics, logs, and traces retention in standalone mode, so
 
 ## Query API, MCP, and Grafana
 
-Every read authenticates as a user, never as a project. A project API token (`lo_...`) can only ingest telemetry. Any read route receiving one returns `403` with `code: ingest_only_token`, because SDK DSNs sit inside public browser pages ([ADR 0010](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0010-project-api-tokens-are-ingest-only.md)). This applies to `/mcp` and `/api/system/info` as well. Source map upload tokens (`los_...`) are restricted to source-map uploads.
+Every read authenticates as a user, never as a project. A project API token (`lo_...`) can only ingest telemetry. Any read route receiving one returns `403` with `code: ingest_only_token`, because SDK DSNs sit inside public browser pages (see [the version compatibility matrix](version-matrix.md)). This applies to `/mcp` and `/api/system/info` as well. Source map upload tokens (`los_...`) are restricted to source-map uploads.
 
 Reads accept one of two user credentials:
 
@@ -378,7 +378,7 @@ Add a Prometheus data source pointing at the gateway root URL, such as `http://l
 
 For file provisioning, store header names under `jsonData.httpHeaderNameN` and values under `secureJsonData.httpHeaderValueN`, following [Grafana provisioning](https://grafana.com/docs/grafana/latest/administration/provisioning/), so tokens stay out of plain-text config files. Each data source fixes one `X-LO-Project` value and queries one project. Grafana panels calling other Prometheus endpoints, such as metadata, exemplars, and rules, hit unregistered routes and return `404`. Only the five endpoints in the table above are supported.
 
-See [Grafana and Perses](grafana-perses.md), [`deploy/integrations/grafana/datasources.yaml`](https://github.com/eimsound/lazy-observe/blob/main/deploy/integrations/grafana/datasources.yaml), and [`deploy/integrations/perses/datasources.yaml`](https://github.com/eimsound/lazy-observe/blob/main/deploy/integrations/perses/datasources.yaml) for provisioning examples covering metrics, logs, and traces, including the path-rewrite proxy and the [ADR 0017](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0017-no-built-in-dashboards.md) dashboard boundary.
+See [Grafana and Perses](grafana-perses.md), [`deploy/integrations/grafana/datasources.yaml`](https://github.com/eimsound/lazy-observe/blob/main/deploy/integrations/grafana/datasources.yaml), and [`deploy/integrations/perses/datasources.yaml`](https://github.com/eimsound/lazy-observe/blob/main/deploy/integrations/perses/datasources.yaml) for provisioning examples covering metrics, logs, and traces, including the path-rewrite proxy and the built-in diagnostic UI vs. external dashboard boundaries.
 
 ### MCP
 
@@ -466,7 +466,7 @@ The chart is consumed directly from `deploy/helm/lazy-observe` in the repository
 
 The optional HPA (`hpa.enabled=true`) renders only in `standalone-ha` mode and scales on CPU utilization; default CPU requests are set so the metric works out of the box. The PDB is enabled by default with `minAvailable: 1`. Size the HPA minimum and PDB together so voluntary disruptions never remove all ready replicas. Ingress is opt-in under `ingress.*`.
 
-[ADR 0001](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0001-nightingale-style-alert-engine.md) defines the single-owner alert engine. Every application replica runs an evaluator candidate, while rendezvous assignment and a PostgreSQL lease and fencing epoch let only one candidate commit each rule's state and Outbox work. Changing gateway replica count shifts ownership without creating duplicate notification authority. This mechanism requires one shared writable PostgreSQL database.
+lazy-observe embeds a single-owner alert engine inside the gateway. Every application replica runs an evaluator candidate, while rendezvous assignment and a PostgreSQL lease and fencing epoch let only one candidate commit each rule's state and Outbox work. Changing gateway replica count shifts ownership without creating duplicate notification authority. This mechanism requires one shared writable PostgreSQL database.
 
 Validate both chart modes before applying changes:
 
@@ -497,7 +497,7 @@ Startup coordinates schema initialization using a PostgreSQL advisory lock, boun
 
 After migration coordination finishes, a second PostgreSQL advisory lock serializes first-run `admin`, `default` project, and self-monitoring bootstrap. Multiple replicas can therefore start together against an empty database without racing seed records or credentials.
 
-Before the first supported release, SQLite and PostgreSQL each maintain one mutable `001_baseline.sql`. Recreate the development database after an incompatible schema change; databases created by earlier commits are not a supported upgrade source. See [ADR 0003](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0003-pre-release-single-database-baseline.md).
+Before the first supported release, SQLite and PostgreSQL each maintain one mutable `001_baseline.sql`. Recreate the development database after an incompatible schema change; databases created by earlier commits are not a supported upgrade source. See [Operations](operations.md) for backup and reset steps.
 
 ## S3-compatible blob storage
 
@@ -558,7 +558,7 @@ The release and performance validation entry points are:
 
 Pushing a `v*` tag triggers `.github/workflows/release.yml`, which builds Linux `amd64` and `arm64` archives and checksums on GitHub Releases and pushes the multi-architecture container image to `ghcr.io/eimsound/lazy-observe`. After the image push, the workflow attaches `helm-values-lazy-observe-<version>.yaml`, rendered by `scripts/render-helm-release-values.sh` from the published digest, so Helm users can pin the image without copying digests manually. Before building archives, the workflow requires passing dual-architecture container smoke tests (including Trivy scans of the container image and embedded Victoria binaries) and the full performance gates (`bench`, `perf-release`, `perf-ha`, `perf-results-check`). Maintainers can also trigger the workflow manually to rerun gates without publishing. Pull request CI skips the performance gates because shared runners add noise; they run on manual `bench.yml` dispatch, on its weekly schedule, and during releases.
 
-Pull request CI runs incrementally. A `changes` job classifies modified paths and runs only the matching jobs. `ci-ok` aggregates all jobs, treats skipped jobs as passed, and is the single required check on `main`. Pure documentation changes (`*.md`, `docs/**`, `.agents/**`, `LICENSE`) run no business jobs. Server changes also run `e2e-ha`, and `internal/**` or `cmd/**` changes run the single-replica `e2e` and `e2e-restart` jobs. `mise run ci-changes-test` tests the classifier's full-run fallback rules.
+Pull request CI runs incrementally. A `changes` job classifies modified paths and runs only the matching jobs. `ci-ok` aggregates all jobs, treats skipped jobs as passed, and is the single required check on `main`. Pure documentation and repository metadata changes run no business jobs. Server changes also run `e2e-ha`, and `internal/**` or `cmd/**` changes run the single-replica `e2e` and `e2e-restart` jobs. `mise run ci-changes-test` tests the classifier's full-run fallback rules.
 
 All workflows run on GitHub-hosted runners (`ubuntu-24.04` and native `ubuntu-24.04-arm`). The repository registers no self-hosted runners so fork pull requests cannot run code on maintainer hardware. Release publication uses the workflow's built-in `GITHUB_TOKEN` with `contents: write` and `packages: write`; no personal access token is needed. Client SDKs release from the same repository using prefixed tags: `sdk/go/vX.Y.Z`, `sdk-node-vX.Y.Z`, `sdk-browser-vX.Y.Z`, and `sdk-python-vX.Y.Z`.
 

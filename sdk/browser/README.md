@@ -158,7 +158,7 @@ platform-side query persistence.
 
 - `LO_E2E_PLATFORM_URL`: base URL of the running platform.
 - `LO_E2E_TOKEN`: the `default` project's API token (`lo_…`). It only builds the
-  ingest DSN; project tokens are ingest-only (ADR 0010) and get `403` on read routes.
+  ingest DSN; project tokens are ingest-only and get `403` on read routes.
 - `LO_E2E_ADMIN_PASSWORD`: the `admin` password. Every read in the journey uses the
   admin session cookie plus `X-LO-Project: default`.
 

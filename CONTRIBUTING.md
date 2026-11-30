@@ -176,7 +176,7 @@ business job.
 | Trigger | Workflow | Scope |
 | --- | --- | --- |
 | Pull request, push to `main` or `integration/**` | `ci.yml` | Change-scoped jobs above, aggregated by `ci-ok` |
-| `v*` tag or manual release dispatch | `release.yml` | amd64/arm64 container smoke, a Trivy image scan, a Trivy scan of the embedded Victoria binaries (`mise run storage-bin-vulns`), and the performance gates, all before archives are built. Fixable CRITICAL/HIGH findings fail the image scan; findings in the embedded upstream binaries only warn (ADR 0016: we embed the official upstream binaries and never rebuild them), and that scan fails only when it could not run (Trivy error, not exactly four Go binaries analyzed, report and exit code disagree) |
+| `v*` tag or manual release dispatch | `release.yml` | amd64/arm64 container smoke, a Trivy image scan, a Trivy scan of the embedded Victoria binaries (`mise run storage-bin-vulns`), and the performance gates, all before archives are built. Fixable CRITICAL/HIGH findings fail the image scan; findings in the embedded upstream binaries only warn (ADR 0014: we embed the official upstream binaries and never rebuild them), and that scan fails only when it could not run (Trivy error, not exactly four Go binaries analyzed, report and exit code disagree) |
 | Manual dispatch, weekly schedule on `main` | `bench.yml` | Performance gates on demand and weekly |
 
 Performance gates are noisy on shared runners, so they run only on manual
@@ -187,8 +187,8 @@ locally when your change is performance-sensitive.
 The embedded-binary scan never blocks a release because of a CVE: findings show up as `::warning::` annotations and
 in the job's step summary, and upstream decides when they go away. The scan does not check whether the pins are
 outdated either. Dependency upgrades, including the hand-pinned points (Victoria, Trivy, the mise bootstrap, the E2E
-images), come from Renovate (`.github/renovate.json`, ADR 0015), which waits 7 days after a release is published
-(`scripts/release-age.env`; registries that publish no timestamps are exempt, see ADR 0015). Before tagging a release, re-run Renovate from its Dependency Dashboard and
+images), come from Renovate (`.github/renovate.json`, ADR 0014), which waits 7 days after a release is published
+(`scripts/release-age.env`; registries that publish no timestamps are exempt, see ADR 0014). Before tagging a release, check the Mend Web Portal (`https://developer.mend.io/github/eimsound/lazy-observe`) and
 confirm that no upgrade for a hand-pinned point is waiting to be merged. When bumping a pin by hand, change the version
 and every sha256 line together, including the trailing `# <tag>` marker Renovate uses to sync digests (Trivy has no marker: Renovate only bumps `trivy_version` there, and the two sha256 values are filled in from the release's `*_checksums.txt`, see `.agents/docs/plans/renovate.md`); Renovate does
 not run `gh release verify`, so review the diff of the first pin PR and the first Actions PR yourself

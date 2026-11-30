@@ -4,7 +4,7 @@ lazy-observe 是纯 Go 静态编译（`CGO_ENABLED=0`，支持 Linux `amd64` 与
 
 默认形态下，单个二进制内嵌 VictoriaMetrics、VictoriaLogs、VictoriaTraces、`vmagent` 与 Web UI，无需外部依赖即可启动。单机容量不足或需要多副本高可用时，同一份二进制可切换到外置 Victoria 集群，并搭配 PostgreSQL、Valkey 或 Redis 以及 S3 兼容对象存储运行。
 
-> **公开预览期（v0.x）。** 当前尚未发布带版本号的正式 Release（`v0.1.0`）。发布前阶段元数据仅维护一份可变的基线（`001_baseline.sql`，见 [ADR 0003](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0003-pre-release-single-database-baseline.md)）。跨不兼容 schema 变更升级可能需要重建元数据数据库，协议面与 SDK 也可能发生不兼容调整。升级前请先查阅[版本兼容矩阵](version-matrix.md)。
+> **公开预览期（v0.x）。** 当前尚未发布带版本号的正式 Release（`v0.1.0`）。发布前阶段元数据仅维护一份可变的基线（`001_baseline.sql`）。跨不兼容 schema 变更升级可能需要重建元数据数据库，协议面与 SDK 也可能发生不兼容调整。升级前请先查阅[版本兼容矩阵](version-matrix.md)。
 
 ## 架构总览
 
@@ -77,7 +77,7 @@ flowchart LR
 - **错误追踪与 Source Map。** 持久化元数据 Error Inbox 在满载时返回 `503` 与 `Retry-After` 背压，不会驱逐已接收事件。服务端按堆栈指纹归并 Issue、识别回归，并通过专用 CI Source Map 上传令牌（`los_...`）还原压缩后的前端堆栈。
 - **浏览器 RUM 与隐私优先会话回放。** 采集 LCP、CLS、INP、TTFB、FCP 五项 Web Vitals，并附带低基数地理与设备维度（`country`、`device_type`、`browser_family`、`os_family`），绝不将原始 IP 或原始 User-Agent 写入指标标签。SDK 自动为 `fetch` 与 `XHR` 注入 W3C `traceparent`，DOM 会话回放默认遮蔽所有输入值，支持 `[data-lo-block]` 子树屏蔽，并在时间线上标注错误、HTTP 请求与 Web Vitals。
 - **持续性能剖析。** 提供 Go（CPU、heap、goroutine）、Node.js（V8 CPU 与 sampled-heap）以及 Python（实验性，仅限 Linux 无 GIL 的 free-threaded CPython 3.15t 及以上版本进程内 CPU 采样，详见 [Python SDK 文档](sdk/python.md)）的 pprof 火焰图。
-- **单主租约告警引擎与内置 IM 渠道。** 网关进程内置 PromQL/MetricsQL 规则、LogsQL 阈值规则以及新 Issue 与回归等平台事件评估器，无需额外部署 `vmalert` 或 Alertmanager。HA 模式使用 Rendezvous 一致性哈希、PostgreSQL fencing 租约（[ADR 0001](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0001-nightingale-style-alert-engine.md)、[ADR 0011](https://github.com/eimsound/lazy-observe/blob/main/.agents/docs/adr/0011-sqlite-alert-lease-millisecond-clock.md)）和事务级持久化 Outbox。支持分组、去重、风暴合并、静默、告警抑制规则管理页面与按渠道限流，内置飞书（Lark）、钉钉、企业微信、Slack、Webhook（带 `Idempotency-Key`）和 SMTP/Email 渠道。
+- **单主租约告警引擎与内置 IM 渠道。** 网关进程内置 PromQL/MetricsQL 规则、LogsQL 阈值规则以及新 Issue 与回归等平台事件评估器，无需额外部署 `vmalert` 或 Alertmanager。HA 模式使用 Rendezvous 一致性哈希、基于数据库时钟的 PostgreSQL fencing 租约和事务级持久化 Outbox。支持分组、去重、风暴合并、静默、告警抑制规则管理页面与按渠道限流，内置飞书（Lark）、钉钉、企业微信、Slack、Webhook（带 `Idempotency-Key`）和 SMTP/Email 渠道。
 - **GenAI 用量与成本、可选 BYO AI 与只读 MCP。** 基于 VictoriaTraces 中的 `gen_ai.*` Span 与内置定价表，默认常开统计 LLM Token 用量与估算费用，无需外部 LLM API Key。管理员可在 **Settings** 下的 **AI** 页面按需配置 BYO LLM（OpenAI、Anthropic、DeepSeek 或 Ollama，密钥经 256-bit 平台密钥加密存储且不回传浏览器），启用自然语言 MetricsQL/LogsQL 辅助与新 Issue 异步跨信号分析。外部 AI 客户端可通过只读 MCP 端点（`/mcp` 与 `lazy-observe mcp`）配合 `lou_...` 用户 API Token 查询项目数据。
 - **生产安全护栏与自监控。** 严格区分四类隔离凭据（`lo_` 仅摄取、`lou_` 配合 `X-LO-Project` 用于用户读与 API、`los_` 仅用于 CI 上传 Source Map、`lss_` 用于 HTTP-only 浏览器会话 Cookie），提供按项目统一摄入限速（`ingest_rate_limit`，HTTP `429` 加 `Retry-After`、gRPC `ResourceExhausted` 加 `RetryInfo`）、可选 Prometheus `GET /metrics` 端点（`metrics_endpoint`，默认 fail-closed 鉴权）以及内置自监控。
 
