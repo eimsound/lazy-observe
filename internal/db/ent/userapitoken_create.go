@@ -12,6 +12,7 @@ import (
 	"entgo.io/ent/schema/field"
 	"github.com/eimsound/lazy-observe/internal/db/ent/user"
 	"github.com/eimsound/lazy-observe/internal/db/ent/userapitoken"
+	"github.com/eimsound/lazy-observe/internal/db/ent/userapitokenproject"
 )
 
 // UserAPITokenCreate is the builder for creating a UserAPIToken entity.
@@ -81,6 +82,20 @@ func (_c *UserAPITokenCreate) SetNillableLastUsedAt(v *time.Time) *UserAPITokenC
 	return _c
 }
 
+// SetProjectScope sets the "project_scope" field.
+func (_c *UserAPITokenCreate) SetProjectScope(v userapitoken.ProjectScope) *UserAPITokenCreate {
+	_c.mutation.SetProjectScope(v)
+	return _c
+}
+
+// SetNillableProjectScope sets the "project_scope" field if the given value is not nil.
+func (_c *UserAPITokenCreate) SetNillableProjectScope(v *userapitoken.ProjectScope) *UserAPITokenCreate {
+	if v != nil {
+		_c.SetProjectScope(*v)
+	}
+	return _c
+}
+
 // SetUserID sets the "user_id" field.
 func (_c *UserAPITokenCreate) SetUserID(v int) *UserAPITokenCreate {
 	_c.mutation.SetUserID(v)
@@ -90,6 +105,21 @@ func (_c *UserAPITokenCreate) SetUserID(v int) *UserAPITokenCreate {
 // SetUser sets the "user" edge to the User entity.
 func (_c *UserAPITokenCreate) SetUser(v *User) *UserAPITokenCreate {
 	return _c.SetUserID(v.ID)
+}
+
+// AddTokenProjectIDs adds the "token_projects" edge to the UserAPITokenProject entity by IDs.
+func (_c *UserAPITokenCreate) AddTokenProjectIDs(ids ...int) *UserAPITokenCreate {
+	_c.mutation.AddTokenProjectIDs(ids...)
+	return _c
+}
+
+// AddTokenProjects adds the "token_projects" edges to the UserAPITokenProject entity.
+func (_c *UserAPITokenCreate) AddTokenProjects(v ...*UserAPITokenProject) *UserAPITokenCreate {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _c.AddTokenProjectIDs(ids...)
 }
 
 // Mutation returns the UserAPITokenMutation object of the builder.
@@ -135,6 +165,10 @@ func (_c *UserAPITokenCreate) defaults() {
 		v := userapitoken.DefaultCreatedAt()
 		_c.mutation.SetCreatedAt(v)
 	}
+	if _, ok := _c.mutation.ProjectScope(); !ok {
+		v := userapitoken.DefaultProjectScope
+		_c.mutation.SetProjectScope(v)
+	}
 }
 
 // check runs all checks and user-defined validators on the builder.
@@ -168,6 +202,14 @@ func (_c *UserAPITokenCreate) check() error {
 	}
 	if _, ok := _c.mutation.CreatedAt(); !ok {
 		return &ValidationError{Name: "created_at", err: errors.New(`ent: missing required field "UserAPIToken.created_at"`)}
+	}
+	if _, ok := _c.mutation.ProjectScope(); !ok {
+		return &ValidationError{Name: "project_scope", err: errors.New(`ent: missing required field "UserAPIToken.project_scope"`)}
+	}
+	if v, ok := _c.mutation.ProjectScope(); ok {
+		if err := userapitoken.ProjectScopeValidator(v); err != nil {
+			return &ValidationError{Name: "project_scope", err: fmt.Errorf(`ent: validator failed for field "UserAPIToken.project_scope": %w`, err)}
+		}
 	}
 	if _, ok := _c.mutation.UserID(); !ok {
 		return &ValidationError{Name: "user_id", err: errors.New(`ent: missing required field "UserAPIToken.user_id"`)}
@@ -225,6 +267,10 @@ func (_c *UserAPITokenCreate) createSpec() (*UserAPIToken, *sqlgraph.CreateSpec)
 		_spec.SetField(userapitoken.FieldLastUsedAt, field.TypeTime, value)
 		_node.LastUsedAt = &value
 	}
+	if value, ok := _c.mutation.ProjectScope(); ok {
+		_spec.SetField(userapitoken.FieldProjectScope, field.TypeEnum, value)
+		_node.ProjectScope = value
+	}
 	if nodes := _c.mutation.UserIDs(); len(nodes) > 0 {
 		edge := &sqlgraph.EdgeSpec{
 			Rel:     sqlgraph.M2O,
@@ -240,6 +286,22 @@ func (_c *UserAPITokenCreate) createSpec() (*UserAPIToken, *sqlgraph.CreateSpec)
 			edge.Target.Nodes = append(edge.Target.Nodes, k)
 		}
 		_node.UserID = nodes[0]
+		_spec.Edges = append(_spec.Edges, edge)
+	}
+	if nodes := _c.mutation.TokenProjectsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   userapitoken.TokenProjectsTable,
+			Columns: []string{userapitoken.TokenProjectsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(userapitokenproject.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
 		_spec.Edges = append(_spec.Edges, edge)
 	}
 	return _node, _spec

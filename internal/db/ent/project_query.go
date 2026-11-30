@@ -21,6 +21,7 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/project"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectalertconfig"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectapitoken"
+	"github.com/eimsound/lazy-observe/internal/db/ent/projectmember"
 	"github.com/eimsound/lazy-observe/internal/db/ent/replaysegment"
 	"github.com/eimsound/lazy-observe/internal/db/ent/replaysession"
 	"github.com/eimsound/lazy-observe/internal/db/ent/scrapetarget"
@@ -28,6 +29,7 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/sourcemapartifact"
 	"github.com/eimsound/lazy-observe/internal/db/ent/sourcemapuploadtoken"
 	"github.com/eimsound/lazy-observe/internal/db/ent/telemetryinbox"
+	"github.com/eimsound/lazy-observe/internal/db/ent/userapitokenproject"
 )
 
 // ProjectQuery is the builder for querying Project entities.
@@ -51,6 +53,8 @@ type ProjectQuery struct {
 	withProfileMetas          *ProfileMetaQuery
 	withTelemetryInbox        *TelemetryInboxQuery
 	withIssueLifecycleEvents  *IssueLifecycleEventQuery
+	withProjectMembers        *ProjectMemberQuery
+	withUserAPITokenProjects  *UserAPITokenProjectQuery
 	// intermediate query (i.e. traversal path).
 	sql  *sql.Selector
 	path func(context.Context) (*sql.Selector, error)
@@ -395,6 +399,50 @@ func (_q *ProjectQuery) QueryIssueLifecycleEvents() *IssueLifecycleEventQuery {
 	return query
 }
 
+// QueryProjectMembers chains the current query on the "project_members" edge.
+func (_q *ProjectQuery) QueryProjectMembers() *ProjectMemberQuery {
+	query := (&ProjectMemberClient{config: _q.config}).Query()
+	query.path = func(ctx context.Context) (fromU *sql.Selector, err error) {
+		if err := _q.prepareQuery(ctx); err != nil {
+			return nil, err
+		}
+		selector := _q.sqlQuery(ctx)
+		if err := selector.Err(); err != nil {
+			return nil, err
+		}
+		step := sqlgraph.NewStep(
+			sqlgraph.From(project.Table, project.FieldID, selector),
+			sqlgraph.To(projectmember.Table, projectmember.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, project.ProjectMembersTable, project.ProjectMembersColumn),
+		)
+		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
+		return fromU, nil
+	}
+	return query
+}
+
+// QueryUserAPITokenProjects chains the current query on the "user_api_token_projects" edge.
+func (_q *ProjectQuery) QueryUserAPITokenProjects() *UserAPITokenProjectQuery {
+	query := (&UserAPITokenProjectClient{config: _q.config}).Query()
+	query.path = func(ctx context.Context) (fromU *sql.Selector, err error) {
+		if err := _q.prepareQuery(ctx); err != nil {
+			return nil, err
+		}
+		selector := _q.sqlQuery(ctx)
+		if err := selector.Err(); err != nil {
+			return nil, err
+		}
+		step := sqlgraph.NewStep(
+			sqlgraph.From(project.Table, project.FieldID, selector),
+			sqlgraph.To(userapitokenproject.Table, userapitokenproject.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, project.UserAPITokenProjectsTable, project.UserAPITokenProjectsColumn),
+		)
+		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
+		return fromU, nil
+	}
+	return query
+}
+
 // First returns the first Project entity from the query.
 // Returns a *NotFoundError when no Project was found.
 func (_q *ProjectQuery) First(ctx context.Context) (*Project, error) {
@@ -601,6 +649,8 @@ func (_q *ProjectQuery) Clone() *ProjectQuery {
 		withProfileMetas:          _q.withProfileMetas.Clone(),
 		withTelemetryInbox:        _q.withTelemetryInbox.Clone(),
 		withIssueLifecycleEvents:  _q.withIssueLifecycleEvents.Clone(),
+		withProjectMembers:        _q.withProjectMembers.Clone(),
+		withUserAPITokenProjects:  _q.withUserAPITokenProjects.Clone(),
 		// clone intermediate query.
 		sql:  _q.sql.Clone(),
 		path: _q.path,
@@ -761,6 +811,28 @@ func (_q *ProjectQuery) WithIssueLifecycleEvents(opts ...func(*IssueLifecycleEve
 	return _q
 }
 
+// WithProjectMembers tells the query-builder to eager-load the nodes that are connected to
+// the "project_members" edge. The optional arguments are used to configure the query builder of the edge.
+func (_q *ProjectQuery) WithProjectMembers(opts ...func(*ProjectMemberQuery)) *ProjectQuery {
+	query := (&ProjectMemberClient{config: _q.config}).Query()
+	for _, opt := range opts {
+		opt(query)
+	}
+	_q.withProjectMembers = query
+	return _q
+}
+
+// WithUserAPITokenProjects tells the query-builder to eager-load the nodes that are connected to
+// the "user_api_token_projects" edge. The optional arguments are used to configure the query builder of the edge.
+func (_q *ProjectQuery) WithUserAPITokenProjects(opts ...func(*UserAPITokenProjectQuery)) *ProjectQuery {
+	query := (&UserAPITokenProjectClient{config: _q.config}).Query()
+	for _, opt := range opts {
+		opt(query)
+	}
+	_q.withUserAPITokenProjects = query
+	return _q
+}
+
 // GroupBy is used to group vertices by one or more fields/columns.
 // It is often used with aggregate functions, like: count, max, mean, min, sum.
 //
@@ -839,7 +911,7 @@ func (_q *ProjectQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*Proj
 	var (
 		nodes       = []*Project{}
 		_spec       = _q.querySpec()
-		loadedTypes = [14]bool{
+		loadedTypes = [16]bool{
 			_q.withAPITokens != nil,
 			_q.withSourceMapUploadTokens != nil,
 			_q.withAlertRules != nil,
@@ -854,6 +926,8 @@ func (_q *ProjectQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*Proj
 			_q.withProfileMetas != nil,
 			_q.withTelemetryInbox != nil,
 			_q.withIssueLifecycleEvents != nil,
+			_q.withProjectMembers != nil,
+			_q.withUserAPITokenProjects != nil,
 		}
 	)
 	_spec.ScanValues = func(columns []string) ([]any, error) {
@@ -973,6 +1047,22 @@ func (_q *ProjectQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*Proj
 			func(n *Project) { n.Edges.IssueLifecycleEvents = []*IssueLifecycleEvent{} },
 			func(n *Project, e *IssueLifecycleEvent) {
 				n.Edges.IssueLifecycleEvents = append(n.Edges.IssueLifecycleEvents, e)
+			}); err != nil {
+			return nil, err
+		}
+	}
+	if query := _q.withProjectMembers; query != nil {
+		if err := _q.loadProjectMembers(ctx, query, nodes,
+			func(n *Project) { n.Edges.ProjectMembers = []*ProjectMember{} },
+			func(n *Project, e *ProjectMember) { n.Edges.ProjectMembers = append(n.Edges.ProjectMembers, e) }); err != nil {
+			return nil, err
+		}
+	}
+	if query := _q.withUserAPITokenProjects; query != nil {
+		if err := _q.loadUserAPITokenProjects(ctx, query, nodes,
+			func(n *Project) { n.Edges.UserAPITokenProjects = []*UserAPITokenProject{} },
+			func(n *Project, e *UserAPITokenProject) {
+				n.Edges.UserAPITokenProjects = append(n.Edges.UserAPITokenProjects, e)
 			}); err != nil {
 			return nil, err
 		}
@@ -1382,6 +1472,66 @@ func (_q *ProjectQuery) loadIssueLifecycleEvents(ctx context.Context, query *Iss
 	}
 	query.Where(predicate.IssueLifecycleEvent(func(s *sql.Selector) {
 		s.Where(sql.InValues(s.C(project.IssueLifecycleEventsColumn), fks...))
+	}))
+	neighbors, err := query.All(ctx)
+	if err != nil {
+		return err
+	}
+	for _, n := range neighbors {
+		fk := n.ProjectID
+		node, ok := nodeids[fk]
+		if !ok {
+			return fmt.Errorf(`unexpected referenced foreign-key "project_id" returned %v for node %v`, fk, n.ID)
+		}
+		assign(node, n)
+	}
+	return nil
+}
+func (_q *ProjectQuery) loadProjectMembers(ctx context.Context, query *ProjectMemberQuery, nodes []*Project, init func(*Project), assign func(*Project, *ProjectMember)) error {
+	fks := make([]driver.Value, 0, len(nodes))
+	nodeids := make(map[int]*Project)
+	for i := range nodes {
+		fks = append(fks, nodes[i].ID)
+		nodeids[nodes[i].ID] = nodes[i]
+		if init != nil {
+			init(nodes[i])
+		}
+	}
+	if len(query.ctx.Fields) > 0 {
+		query.ctx.AppendFieldOnce(projectmember.FieldProjectID)
+	}
+	query.Where(predicate.ProjectMember(func(s *sql.Selector) {
+		s.Where(sql.InValues(s.C(project.ProjectMembersColumn), fks...))
+	}))
+	neighbors, err := query.All(ctx)
+	if err != nil {
+		return err
+	}
+	for _, n := range neighbors {
+		fk := n.ProjectID
+		node, ok := nodeids[fk]
+		if !ok {
+			return fmt.Errorf(`unexpected referenced foreign-key "project_id" returned %v for node %v`, fk, n.ID)
+		}
+		assign(node, n)
+	}
+	return nil
+}
+func (_q *ProjectQuery) loadUserAPITokenProjects(ctx context.Context, query *UserAPITokenProjectQuery, nodes []*Project, init func(*Project), assign func(*Project, *UserAPITokenProject)) error {
+	fks := make([]driver.Value, 0, len(nodes))
+	nodeids := make(map[int]*Project)
+	for i := range nodes {
+		fks = append(fks, nodes[i].ID)
+		nodeids[nodes[i].ID] = nodes[i]
+		if init != nil {
+			init(nodes[i])
+		}
+	}
+	if len(query.ctx.Fields) > 0 {
+		query.ctx.AppendFieldOnce(userapitokenproject.FieldProjectID)
+	}
+	query.Where(predicate.UserAPITokenProject(func(s *sql.Selector) {
+		s.Where(sql.InValues(s.C(project.UserAPITokenProjectsColumn), fks...))
 	}))
 	neighbors, err := query.All(ctx)
 	if err != nil {

@@ -60,9 +60,13 @@ type ProjectEdges struct {
 	TelemetryInbox []*TelemetryInbox `json:"telemetry_inbox,omitempty"`
 	// IssueLifecycleEvents holds the value of the issue_lifecycle_events edge.
 	IssueLifecycleEvents []*IssueLifecycleEvent `json:"issue_lifecycle_events,omitempty"`
+	// ProjectMembers holds the value of the project_members edge.
+	ProjectMembers []*ProjectMember `json:"project_members,omitempty"`
+	// UserAPITokenProjects holds the value of the user_api_token_projects edge.
+	UserAPITokenProjects []*UserAPITokenProject `json:"user_api_token_projects,omitempty"`
 	// loadedTypes holds the information for reporting if a
 	// type was loaded (or requested) in eager-loading or not.
-	loadedTypes [14]bool
+	loadedTypes [16]bool
 }
 
 // APITokensOrErr returns the APITokens value or an error if the edge
@@ -191,6 +195,24 @@ func (e ProjectEdges) IssueLifecycleEventsOrErr() ([]*IssueLifecycleEvent, error
 		return e.IssueLifecycleEvents, nil
 	}
 	return nil, &NotLoadedError{edge: "issue_lifecycle_events"}
+}
+
+// ProjectMembersOrErr returns the ProjectMembers value or an error if the edge
+// was not loaded in eager-loading.
+func (e ProjectEdges) ProjectMembersOrErr() ([]*ProjectMember, error) {
+	if e.loadedTypes[14] {
+		return e.ProjectMembers, nil
+	}
+	return nil, &NotLoadedError{edge: "project_members"}
+}
+
+// UserAPITokenProjectsOrErr returns the UserAPITokenProjects value or an error if the edge
+// was not loaded in eager-loading.
+func (e ProjectEdges) UserAPITokenProjectsOrErr() ([]*UserAPITokenProject, error) {
+	if e.loadedTypes[15] {
+		return e.UserAPITokenProjects, nil
+	}
+	return nil, &NotLoadedError{edge: "user_api_token_projects"}
 }
 
 // scanValues returns the types for scanning values from sql.Rows.
@@ -324,6 +346,16 @@ func (_m *Project) QueryTelemetryInbox() *TelemetryInboxQuery {
 // QueryIssueLifecycleEvents queries the "issue_lifecycle_events" edge of the Project entity.
 func (_m *Project) QueryIssueLifecycleEvents() *IssueLifecycleEventQuery {
 	return NewProjectClient(_m.config).QueryIssueLifecycleEvents(_m)
+}
+
+// QueryProjectMembers queries the "project_members" edge of the Project entity.
+func (_m *Project) QueryProjectMembers() *ProjectMemberQuery {
+	return NewProjectClient(_m.config).QueryProjectMembers(_m)
+}
+
+// QueryUserAPITokenProjects queries the "user_api_token_projects" edge of the Project entity.
+func (_m *Project) QueryUserAPITokenProjects() *UserAPITokenProjectQuery {
+	return NewProjectClient(_m.config).QueryUserAPITokenProjects(_m)
 }
 
 // Update returns a builder for updating this Project.

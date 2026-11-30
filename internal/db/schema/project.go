@@ -35,5 +35,7 @@ func (Project) Edges() []ent.Edge {
 		edge.To("profile_metas", ProfileMeta.Type),
 		edge.To("telemetry_inbox", TelemetryInbox.Type),
 		edge.To("issue_lifecycle_events", IssueLifecycleEvent.Type),
+		edge.To("project_members", ProjectMember.Type),
+		edge.To("user_api_token_projects", UserAPITokenProject.Type),
 	}
 }

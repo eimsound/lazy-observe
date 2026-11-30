@@ -35,6 +35,8 @@ const (
 	EdgeSessions = "sessions"
 	// EdgeAPITokens holds the string denoting the api_tokens edge name in mutations.
 	EdgeAPITokens = "api_tokens"
+	// EdgeProjectMembers holds the string denoting the project_members edge name in mutations.
+	EdgeProjectMembers = "project_members"
 	// Table holds the table name of the user in the database.
 	Table = "users"
 	// SessionsTable is the table that holds the sessions relation/edge.
@@ -51,6 +53,13 @@ const (
 	APITokensInverseTable = "user_api_tokens"
 	// APITokensColumn is the table column denoting the api_tokens relation/edge.
 	APITokensColumn = "user_id"
+	// ProjectMembersTable is the table that holds the project_members relation/edge.
+	ProjectMembersTable = "project_members"
+	// ProjectMembersInverseTable is the table name for the ProjectMember entity.
+	// It exists in this package in order to avoid circular dependency with the "projectmember" package.
+	ProjectMembersInverseTable = "project_members"
+	// ProjectMembersColumn is the table column denoting the project_members relation/edge.
+	ProjectMembersColumn = "user_id"
 )
 
 // Columns holds all SQL columns for user fields.
@@ -93,6 +102,7 @@ type Role string
 // Role values.
 const (
 	RoleAdmin  Role = "admin"
+	RoleUser   Role = "user"
 	RoleMember Role = "member"
 	RoleViewer Role = "viewer"
 )
@@ -104,7 +114,7 @@ func (r Role) String() string {
 // RoleValidator is a validator for the "role" field enum values. It is called by the builders before save.
 func RoleValidator(r Role) error {
 	switch r {
-	case RoleAdmin, RoleMember, RoleViewer:
+	case RoleAdmin, RoleUser, RoleMember, RoleViewer:
 		return nil
 	default:
 		return fmt.Errorf("user: invalid enum value for role field: %q", r)
@@ -186,6 +196,20 @@ func ByAPITokens(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
 		sqlgraph.OrderByNeighborTerms(s, newAPITokensStep(), append([]sql.OrderTerm{term}, terms...)...)
 	}
 }
+
+// ByProjectMembersCount orders the results by project_members count.
+func ByProjectMembersCount(opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborsCount(s, newProjectMembersStep(), opts...)
+	}
+}
+
+// ByProjectMembers orders the results by project_members terms.
+func ByProjectMembers(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newProjectMembersStep(), append([]sql.OrderTerm{term}, terms...)...)
+	}
+}
 func newSessionsStep() *sqlgraph.Step {
 	return sqlgraph.NewStep(
 		sqlgraph.From(Table, FieldID),
@@ -198,5 +222,12 @@ func newAPITokensStep() *sqlgraph.Step {
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(APITokensInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.O2M, false, APITokensTable, APITokensColumn),
+	)
+}
+func newProjectMembersStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(ProjectMembersInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.O2M, false, ProjectMembersTable, ProjectMembersColumn),
 	)
 }

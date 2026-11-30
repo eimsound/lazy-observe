@@ -25,6 +25,7 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/project"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectalertconfig"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectapitoken"
+	"github.com/eimsound/lazy-observe/internal/db/ent/projectmember"
 	"github.com/eimsound/lazy-observe/internal/db/ent/replaysegment"
 	"github.com/eimsound/lazy-observe/internal/db/ent/replaysession"
 	"github.com/eimsound/lazy-observe/internal/db/ent/scrapetarget"
@@ -36,6 +37,7 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/telemetryinboxstate"
 	"github.com/eimsound/lazy-observe/internal/db/ent/user"
 	"github.com/eimsound/lazy-observe/internal/db/ent/userapitoken"
+	"github.com/eimsound/lazy-observe/internal/db/ent/userapitokenproject"
 )
 
 // ent aliases to avoid import conflicts in user's code.
@@ -109,6 +111,7 @@ func checkColumn(t, c string) error {
 			project.Table:                project.ValidColumn,
 			projectapitoken.Table:        projectapitoken.ValidColumn,
 			projectalertconfig.Table:     projectalertconfig.ValidColumn,
+			projectmember.Table:          projectmember.ValidColumn,
 			replaysegment.Table:          replaysegment.ValidColumn,
 			replaysession.Table:          replaysession.ValidColumn,
 			scrapetarget.Table:           scrapetarget.ValidColumn,
@@ -120,6 +123,7 @@ func checkColumn(t, c string) error {
 			telemetryinboxstate.Table:    telemetryinboxstate.ValidColumn,
 			user.Table:                   user.ValidColumn,
 			userapitoken.Table:           userapitoken.ValidColumn,
+			userapitokenproject.Table:    userapitokenproject.ValidColumn,
 		})
 	})
 	return columnCheck(t, c)

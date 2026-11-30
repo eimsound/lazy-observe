@@ -10,6 +10,7 @@ import (
 
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
+	"github.com/eimsound/lazy-observe/internal/db/ent/projectmember"
 	"github.com/eimsound/lazy-observe/internal/db/ent/session"
 	"github.com/eimsound/lazy-observe/internal/db/ent/user"
 	"github.com/eimsound/lazy-observe/internal/db/ent/userapitoken"
@@ -138,6 +139,21 @@ func (_c *UserCreate) AddAPITokens(v ...*UserAPIToken) *UserCreate {
 		ids[i] = v[i].ID
 	}
 	return _c.AddAPITokenIDs(ids...)
+}
+
+// AddProjectMemberIDs adds the "project_members" edge to the ProjectMember entity by IDs.
+func (_c *UserCreate) AddProjectMemberIDs(ids ...int) *UserCreate {
+	_c.mutation.AddProjectMemberIDs(ids...)
+	return _c
+}
+
+// AddProjectMembers adds the "project_members" edges to the ProjectMember entity.
+func (_c *UserCreate) AddProjectMembers(v ...*ProjectMember) *UserCreate {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _c.AddProjectMemberIDs(ids...)
 }
 
 // Mutation returns the UserMutation object of the builder.
@@ -300,6 +316,22 @@ func (_c *UserCreate) createSpec() (*User, *sqlgraph.CreateSpec) {
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(userapitoken.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges = append(_spec.Edges, edge)
+	}
+	if nodes := _c.mutation.ProjectMembersIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   user.ProjectMembersTable,
+			Columns: []string{user.ProjectMembersColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(projectmember.FieldID, field.TypeInt),
 			},
 		}
 		for _, k := range nodes {

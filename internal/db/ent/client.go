@@ -26,6 +26,7 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/project"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectalertconfig"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectapitoken"
+	"github.com/eimsound/lazy-observe/internal/db/ent/projectmember"
 	"github.com/eimsound/lazy-observe/internal/db/ent/replaysegment"
 	"github.com/eimsound/lazy-observe/internal/db/ent/replaysession"
 	"github.com/eimsound/lazy-observe/internal/db/ent/scrapetarget"
@@ -37,6 +38,7 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/telemetryinboxstate"
 	"github.com/eimsound/lazy-observe/internal/db/ent/user"
 	"github.com/eimsound/lazy-observe/internal/db/ent/userapitoken"
+	"github.com/eimsound/lazy-observe/internal/db/ent/userapitokenproject"
 )
 
 // Client is the client that holds all ent builders.
@@ -68,6 +70,8 @@ type Client struct {
 	ProjectAPIToken *ProjectAPITokenClient
 	// ProjectAlertConfig is the client for interacting with the ProjectAlertConfig builders.
 	ProjectAlertConfig *ProjectAlertConfigClient
+	// ProjectMember is the client for interacting with the ProjectMember builders.
+	ProjectMember *ProjectMemberClient
 	// ReplaySegment is the client for interacting with the ReplaySegment builders.
 	ReplaySegment *ReplaySegmentClient
 	// ReplaySession is the client for interacting with the ReplaySession builders.
@@ -90,6 +94,8 @@ type Client struct {
 	User *UserClient
 	// UserAPIToken is the client for interacting with the UserAPIToken builders.
 	UserAPIToken *UserAPITokenClient
+	// UserAPITokenProject is the client for interacting with the UserAPITokenProject builders.
+	UserAPITokenProject *UserAPITokenProjectClient
 }
 
 // NewClient creates a new client configured with the given options.
@@ -113,6 +119,7 @@ func (c *Client) init() {
 	c.Project = NewProjectClient(c.config)
 	c.ProjectAPIToken = NewProjectAPITokenClient(c.config)
 	c.ProjectAlertConfig = NewProjectAlertConfigClient(c.config)
+	c.ProjectMember = NewProjectMemberClient(c.config)
 	c.ReplaySegment = NewReplaySegmentClient(c.config)
 	c.ReplaySession = NewReplaySessionClient(c.config)
 	c.ScrapeTarget = NewScrapeTargetClient(c.config)
@@ -124,6 +131,7 @@ func (c *Client) init() {
 	c.TelemetryInboxState = NewTelemetryInboxStateClient(c.config)
 	c.User = NewUserClient(c.config)
 	c.UserAPIToken = NewUserAPITokenClient(c.config)
+	c.UserAPITokenProject = NewUserAPITokenProjectClient(c.config)
 }
 
 type (
@@ -229,6 +237,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		Project:                NewProjectClient(cfg),
 		ProjectAPIToken:        NewProjectAPITokenClient(cfg),
 		ProjectAlertConfig:     NewProjectAlertConfigClient(cfg),
+		ProjectMember:          NewProjectMemberClient(cfg),
 		ReplaySegment:          NewReplaySegmentClient(cfg),
 		ReplaySession:          NewReplaySessionClient(cfg),
 		ScrapeTarget:           NewScrapeTargetClient(cfg),
@@ -240,6 +249,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		TelemetryInboxState:    NewTelemetryInboxStateClient(cfg),
 		User:                   NewUserClient(cfg),
 		UserAPIToken:           NewUserAPITokenClient(cfg),
+		UserAPITokenProject:    NewUserAPITokenProjectClient(cfg),
 	}, nil
 }
 
@@ -272,6 +282,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		Project:                NewProjectClient(cfg),
 		ProjectAPIToken:        NewProjectAPITokenClient(cfg),
 		ProjectAlertConfig:     NewProjectAlertConfigClient(cfg),
+		ProjectMember:          NewProjectMemberClient(cfg),
 		ReplaySegment:          NewReplaySegmentClient(cfg),
 		ReplaySession:          NewReplaySessionClient(cfg),
 		ScrapeTarget:           NewScrapeTargetClient(cfg),
@@ -283,6 +294,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		TelemetryInboxState:    NewTelemetryInboxStateClient(cfg),
 		User:                   NewUserClient(cfg),
 		UserAPIToken:           NewUserAPITokenClient(cfg),
+		UserAPITokenProject:    NewUserAPITokenProjectClient(cfg),
 	}, nil
 }
 
@@ -315,9 +327,9 @@ func (c *Client) Use(hooks ...Hook) {
 		c.AISetting, c.AlertEvent, c.AlertRule, c.AuditEvent, c.InhibitionRule, c.Issue,
 		c.IssueLifecycleEvent, c.NotificationChannel, c.PlatformKeyFingerprint,
 		c.ProfileMeta, c.Project, c.ProjectAPIToken, c.ProjectAlertConfig,
-		c.ReplaySegment, c.ReplaySession, c.ScrapeTarget, c.Session, c.Silence,
-		c.SourceMapArtifact, c.SourceMapUploadToken, c.TelemetryInbox,
-		c.TelemetryInboxState, c.User, c.UserAPIToken,
+		c.ProjectMember, c.ReplaySegment, c.ReplaySession, c.ScrapeTarget, c.Session,
+		c.Silence, c.SourceMapArtifact, c.SourceMapUploadToken, c.TelemetryInbox,
+		c.TelemetryInboxState, c.User, c.UserAPIToken, c.UserAPITokenProject,
 	} {
 		n.Use(hooks...)
 	}
@@ -330,9 +342,9 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.AISetting, c.AlertEvent, c.AlertRule, c.AuditEvent, c.InhibitionRule, c.Issue,
 		c.IssueLifecycleEvent, c.NotificationChannel, c.PlatformKeyFingerprint,
 		c.ProfileMeta, c.Project, c.ProjectAPIToken, c.ProjectAlertConfig,
-		c.ReplaySegment, c.ReplaySession, c.ScrapeTarget, c.Session, c.Silence,
-		c.SourceMapArtifact, c.SourceMapUploadToken, c.TelemetryInbox,
-		c.TelemetryInboxState, c.User, c.UserAPIToken,
+		c.ProjectMember, c.ReplaySegment, c.ReplaySession, c.ScrapeTarget, c.Session,
+		c.Silence, c.SourceMapArtifact, c.SourceMapUploadToken, c.TelemetryInbox,
+		c.TelemetryInboxState, c.User, c.UserAPIToken, c.UserAPITokenProject,
 	} {
 		n.Intercept(interceptors...)
 	}
@@ -367,6 +379,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.ProjectAPIToken.mutate(ctx, m)
 	case *ProjectAlertConfigMutation:
 		return c.ProjectAlertConfig.mutate(ctx, m)
+	case *ProjectMemberMutation:
+		return c.ProjectMember.mutate(ctx, m)
 	case *ReplaySegmentMutation:
 		return c.ReplaySegment.mutate(ctx, m)
 	case *ReplaySessionMutation:
@@ -389,6 +403,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.User.mutate(ctx, m)
 	case *UserAPITokenMutation:
 		return c.UserAPIToken.mutate(ctx, m)
+	case *UserAPITokenProjectMutation:
+		return c.UserAPITokenProject.mutate(ctx, m)
 	default:
 		return nil, fmt.Errorf("ent: unknown mutation type %T", m)
 	}
@@ -2216,6 +2232,38 @@ func (c *ProjectClient) QueryIssueLifecycleEvents(_m *Project) *IssueLifecycleEv
 	return query
 }
 
+// QueryProjectMembers queries the project_members edge of a Project.
+func (c *ProjectClient) QueryProjectMembers(_m *Project) *ProjectMemberQuery {
+	query := (&ProjectMemberClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(project.Table, project.FieldID, id),
+			sqlgraph.To(projectmember.Table, projectmember.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, project.ProjectMembersTable, project.ProjectMembersColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// QueryUserAPITokenProjects queries the user_api_token_projects edge of a Project.
+func (c *ProjectClient) QueryUserAPITokenProjects(_m *Project) *UserAPITokenProjectQuery {
+	query := (&UserAPITokenProjectClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(project.Table, project.FieldID, id),
+			sqlgraph.To(userapitokenproject.Table, userapitokenproject.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, project.UserAPITokenProjectsTable, project.UserAPITokenProjectsColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
 // Hooks returns the client hooks.
 func (c *ProjectClient) Hooks() []Hook {
 	return c.hooks.Project
@@ -2552,6 +2600,171 @@ func (c *ProjectAlertConfigClient) mutate(ctx context.Context, m *ProjectAlertCo
 		return (&ProjectAlertConfigDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown ProjectAlertConfig mutation op: %q", m.Op())
+	}
+}
+
+// ProjectMemberClient is a client for the ProjectMember schema.
+type ProjectMemberClient struct {
+	config
+}
+
+// NewProjectMemberClient returns a client for the ProjectMember from the given config.
+func NewProjectMemberClient(c config) *ProjectMemberClient {
+	return &ProjectMemberClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `projectmember.Hooks(f(g(h())))`.
+func (c *ProjectMemberClient) Use(hooks ...Hook) {
+	c.hooks.ProjectMember = append(c.hooks.ProjectMember, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `projectmember.Intercept(f(g(h())))`.
+func (c *ProjectMemberClient) Intercept(interceptors ...Interceptor) {
+	c.inters.ProjectMember = append(c.inters.ProjectMember, interceptors...)
+}
+
+// Create returns a builder for creating a ProjectMember entity.
+func (c *ProjectMemberClient) Create() *ProjectMemberCreate {
+	mutation := newProjectMemberMutation(c.config, OpCreate)
+	return &ProjectMemberCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of ProjectMember entities.
+func (c *ProjectMemberClient) CreateBulk(builders ...*ProjectMemberCreate) *ProjectMemberCreateBulk {
+	return &ProjectMemberCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *ProjectMemberClient) MapCreateBulk(slice any, setFunc func(*ProjectMemberCreate, int)) *ProjectMemberCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &ProjectMemberCreateBulk{err: fmt.Errorf("calling to ProjectMemberClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*ProjectMemberCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &ProjectMemberCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for ProjectMember.
+func (c *ProjectMemberClient) Update() *ProjectMemberUpdate {
+	mutation := newProjectMemberMutation(c.config, OpUpdate)
+	return &ProjectMemberUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *ProjectMemberClient) UpdateOne(_m *ProjectMember) *ProjectMemberUpdateOne {
+	mutation := newProjectMemberMutation(c.config, OpUpdateOne, withProjectMember(_m))
+	return &ProjectMemberUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *ProjectMemberClient) UpdateOneID(id int) *ProjectMemberUpdateOne {
+	mutation := newProjectMemberMutation(c.config, OpUpdateOne, withProjectMemberID(id))
+	return &ProjectMemberUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for ProjectMember.
+func (c *ProjectMemberClient) Delete() *ProjectMemberDelete {
+	mutation := newProjectMemberMutation(c.config, OpDelete)
+	return &ProjectMemberDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *ProjectMemberClient) DeleteOne(_m *ProjectMember) *ProjectMemberDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *ProjectMemberClient) DeleteOneID(id int) *ProjectMemberDeleteOne {
+	builder := c.Delete().Where(projectmember.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &ProjectMemberDeleteOne{builder}
+}
+
+// Query returns a query builder for ProjectMember.
+func (c *ProjectMemberClient) Query() *ProjectMemberQuery {
+	return &ProjectMemberQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeProjectMember},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a ProjectMember entity by its id.
+func (c *ProjectMemberClient) Get(ctx context.Context, id int) (*ProjectMember, error) {
+	return c.Query().Where(projectmember.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *ProjectMemberClient) GetX(ctx context.Context, id int) *ProjectMember {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// QueryProject queries the project edge of a ProjectMember.
+func (c *ProjectMemberClient) QueryProject(_m *ProjectMember) *ProjectQuery {
+	query := (&ProjectClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(projectmember.Table, projectmember.FieldID, id),
+			sqlgraph.To(project.Table, project.FieldID),
+			sqlgraph.Edge(sqlgraph.M2O, true, projectmember.ProjectTable, projectmember.ProjectColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// QueryUser queries the user edge of a ProjectMember.
+func (c *ProjectMemberClient) QueryUser(_m *ProjectMember) *UserQuery {
+	query := (&UserClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(projectmember.Table, projectmember.FieldID, id),
+			sqlgraph.To(user.Table, user.FieldID),
+			sqlgraph.Edge(sqlgraph.M2O, true, projectmember.UserTable, projectmember.UserColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// Hooks returns the client hooks.
+func (c *ProjectMemberClient) Hooks() []Hook {
+	return c.hooks.ProjectMember
+}
+
+// Interceptors returns the client interceptors.
+func (c *ProjectMemberClient) Interceptors() []Interceptor {
+	return c.inters.ProjectMember
+}
+
+func (c *ProjectMemberClient) mutate(ctx context.Context, m *ProjectMemberMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&ProjectMemberCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&ProjectMemberUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&ProjectMemberUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&ProjectMemberDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown ProjectMember mutation op: %q", m.Op())
 	}
 }
 
@@ -4020,6 +4233,22 @@ func (c *UserClient) QueryAPITokens(_m *User) *UserAPITokenQuery {
 	return query
 }
 
+// QueryProjectMembers queries the project_members edge of a User.
+func (c *UserClient) QueryProjectMembers(_m *User) *ProjectMemberQuery {
+	query := (&ProjectMemberClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(user.Table, user.FieldID, id),
+			sqlgraph.To(projectmember.Table, projectmember.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, user.ProjectMembersTable, user.ProjectMembersColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
 // Hooks returns the client hooks.
 func (c *UserClient) Hooks() []Hook {
 	return c.hooks.User
@@ -4169,6 +4398,22 @@ func (c *UserAPITokenClient) QueryUser(_m *UserAPIToken) *UserQuery {
 	return query
 }
 
+// QueryTokenProjects queries the token_projects edge of a UserAPIToken.
+func (c *UserAPITokenClient) QueryTokenProjects(_m *UserAPIToken) *UserAPITokenProjectQuery {
+	query := (&UserAPITokenProjectClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(userapitoken.Table, userapitoken.FieldID, id),
+			sqlgraph.To(userapitokenproject.Table, userapitokenproject.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, userapitoken.TokenProjectsTable, userapitoken.TokenProjectsColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
 // Hooks returns the client hooks.
 func (c *UserAPITokenClient) Hooks() []Hook {
 	return c.hooks.UserAPIToken
@@ -4194,20 +4439,187 @@ func (c *UserAPITokenClient) mutate(ctx context.Context, m *UserAPITokenMutation
 	}
 }
 
+// UserAPITokenProjectClient is a client for the UserAPITokenProject schema.
+type UserAPITokenProjectClient struct {
+	config
+}
+
+// NewUserAPITokenProjectClient returns a client for the UserAPITokenProject from the given config.
+func NewUserAPITokenProjectClient(c config) *UserAPITokenProjectClient {
+	return &UserAPITokenProjectClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `userapitokenproject.Hooks(f(g(h())))`.
+func (c *UserAPITokenProjectClient) Use(hooks ...Hook) {
+	c.hooks.UserAPITokenProject = append(c.hooks.UserAPITokenProject, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `userapitokenproject.Intercept(f(g(h())))`.
+func (c *UserAPITokenProjectClient) Intercept(interceptors ...Interceptor) {
+	c.inters.UserAPITokenProject = append(c.inters.UserAPITokenProject, interceptors...)
+}
+
+// Create returns a builder for creating a UserAPITokenProject entity.
+func (c *UserAPITokenProjectClient) Create() *UserAPITokenProjectCreate {
+	mutation := newUserAPITokenProjectMutation(c.config, OpCreate)
+	return &UserAPITokenProjectCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of UserAPITokenProject entities.
+func (c *UserAPITokenProjectClient) CreateBulk(builders ...*UserAPITokenProjectCreate) *UserAPITokenProjectCreateBulk {
+	return &UserAPITokenProjectCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *UserAPITokenProjectClient) MapCreateBulk(slice any, setFunc func(*UserAPITokenProjectCreate, int)) *UserAPITokenProjectCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &UserAPITokenProjectCreateBulk{err: fmt.Errorf("calling to UserAPITokenProjectClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*UserAPITokenProjectCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &UserAPITokenProjectCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for UserAPITokenProject.
+func (c *UserAPITokenProjectClient) Update() *UserAPITokenProjectUpdate {
+	mutation := newUserAPITokenProjectMutation(c.config, OpUpdate)
+	return &UserAPITokenProjectUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *UserAPITokenProjectClient) UpdateOne(_m *UserAPITokenProject) *UserAPITokenProjectUpdateOne {
+	mutation := newUserAPITokenProjectMutation(c.config, OpUpdateOne, withUserAPITokenProject(_m))
+	return &UserAPITokenProjectUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *UserAPITokenProjectClient) UpdateOneID(id int) *UserAPITokenProjectUpdateOne {
+	mutation := newUserAPITokenProjectMutation(c.config, OpUpdateOne, withUserAPITokenProjectID(id))
+	return &UserAPITokenProjectUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for UserAPITokenProject.
+func (c *UserAPITokenProjectClient) Delete() *UserAPITokenProjectDelete {
+	mutation := newUserAPITokenProjectMutation(c.config, OpDelete)
+	return &UserAPITokenProjectDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *UserAPITokenProjectClient) DeleteOne(_m *UserAPITokenProject) *UserAPITokenProjectDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *UserAPITokenProjectClient) DeleteOneID(id int) *UserAPITokenProjectDeleteOne {
+	builder := c.Delete().Where(userapitokenproject.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &UserAPITokenProjectDeleteOne{builder}
+}
+
+// Query returns a query builder for UserAPITokenProject.
+func (c *UserAPITokenProjectClient) Query() *UserAPITokenProjectQuery {
+	return &UserAPITokenProjectQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeUserAPITokenProject},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a UserAPITokenProject entity by its id.
+func (c *UserAPITokenProjectClient) Get(ctx context.Context, id int) (*UserAPITokenProject, error) {
+	return c.Query().Where(userapitokenproject.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *UserAPITokenProjectClient) GetX(ctx context.Context, id int) *UserAPITokenProject {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// QueryToken queries the token edge of a UserAPITokenProject.
+func (c *UserAPITokenProjectClient) QueryToken(_m *UserAPITokenProject) *UserAPITokenQuery {
+	query := (&UserAPITokenClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(userapitokenproject.Table, userapitokenproject.FieldID, id),
+			sqlgraph.To(userapitoken.Table, userapitoken.FieldID),
+			sqlgraph.Edge(sqlgraph.M2O, true, userapitokenproject.TokenTable, userapitokenproject.TokenColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// QueryProject queries the project edge of a UserAPITokenProject.
+func (c *UserAPITokenProjectClient) QueryProject(_m *UserAPITokenProject) *ProjectQuery {
+	query := (&ProjectClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(userapitokenproject.Table, userapitokenproject.FieldID, id),
+			sqlgraph.To(project.Table, project.FieldID),
+			sqlgraph.Edge(sqlgraph.M2O, true, userapitokenproject.ProjectTable, userapitokenproject.ProjectColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// Hooks returns the client hooks.
+func (c *UserAPITokenProjectClient) Hooks() []Hook {
+	return c.hooks.UserAPITokenProject
+}
+
+// Interceptors returns the client interceptors.
+func (c *UserAPITokenProjectClient) Interceptors() []Interceptor {
+	return c.inters.UserAPITokenProject
+}
+
+func (c *UserAPITokenProjectClient) mutate(ctx context.Context, m *UserAPITokenProjectMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&UserAPITokenProjectCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&UserAPITokenProjectUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&UserAPITokenProjectUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&UserAPITokenProjectDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown UserAPITokenProject mutation op: %q", m.Op())
+	}
+}
+
 // hooks and interceptors per client, for fast access.
 type (
 	hooks struct {
 		AISetting, AlertEvent, AlertRule, AuditEvent, InhibitionRule, Issue,
 		IssueLifecycleEvent, NotificationChannel, PlatformKeyFingerprint, ProfileMeta,
-		Project, ProjectAPIToken, ProjectAlertConfig, ReplaySegment, ReplaySession,
-		ScrapeTarget, Session, Silence, SourceMapArtifact, SourceMapUploadToken,
-		TelemetryInbox, TelemetryInboxState, User, UserAPIToken []ent.Hook
+		Project, ProjectAPIToken, ProjectAlertConfig, ProjectMember, ReplaySegment,
+		ReplaySession, ScrapeTarget, Session, Silence, SourceMapArtifact,
+		SourceMapUploadToken, TelemetryInbox, TelemetryInboxState, User, UserAPIToken,
+		UserAPITokenProject []ent.Hook
 	}
 	inters struct {
 		AISetting, AlertEvent, AlertRule, AuditEvent, InhibitionRule, Issue,
 		IssueLifecycleEvent, NotificationChannel, PlatformKeyFingerprint, ProfileMeta,
-		Project, ProjectAPIToken, ProjectAlertConfig, ReplaySegment, ReplaySession,
-		ScrapeTarget, Session, Silence, SourceMapArtifact, SourceMapUploadToken,
-		TelemetryInbox, TelemetryInboxState, User, UserAPIToken []ent.Interceptor
+		Project, ProjectAPIToken, ProjectAlertConfig, ProjectMember, ReplaySegment,
+		ReplaySession, ScrapeTarget, Session, Silence, SourceMapArtifact,
+		SourceMapUploadToken, TelemetryInbox, TelemetryInboxState, User, UserAPIToken,
+		UserAPITokenProject []ent.Interceptor
 	}
 )

@@ -530,6 +530,8 @@ func failedWithReason(facts AuditFacts, kind ErrorKind, message, reason string) 
 
 func failedFromMetadata(facts AuditFacts, err error) (AuditFacts, error) {
 	switch {
+	case meta.IsInvalidArgument(err):
+		return failed(facts, ErrorInvalidInput, "bad request")
 	case meta.IsNotFound(err):
 		return failed(facts, ErrorNotFound, "not found")
 	case errors.Is(err, meta.ErrProjectSlugReserved):
@@ -563,15 +565,20 @@ func failureReason(kind ErrorKind) string {
 	}
 }
 
-func validRole(role string) bool { return role == "admin" || role == "member" || role == "viewer" }
+// Transitional 364-A: 364-B narrows global roles to admin and user after gateway and tests cut over.
+func validRole(role string) bool {
+	return role == meta.RoleAdmin || role == meta.RoleUser || role == "member" || role == "viewer"
+}
 
 func roleRank(role string) int {
 	switch role {
-	case "admin":
-		return 3
+	case meta.RoleAdmin:
+		return 4
 	case "member":
-		return 2
+		return 3
 	case "viewer":
+		return 2
+	case meta.RoleUser:
 		return 1
 	default:
 		return 0

@@ -18,6 +18,7 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/project"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectalertconfig"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectapitoken"
+	"github.com/eimsound/lazy-observe/internal/db/ent/projectmember"
 	"github.com/eimsound/lazy-observe/internal/db/ent/replaysegment"
 	"github.com/eimsound/lazy-observe/internal/db/ent/replaysession"
 	"github.com/eimsound/lazy-observe/internal/db/ent/scrapetarget"
@@ -25,6 +26,7 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/sourcemapartifact"
 	"github.com/eimsound/lazy-observe/internal/db/ent/sourcemapuploadtoken"
 	"github.com/eimsound/lazy-observe/internal/db/ent/telemetryinbox"
+	"github.com/eimsound/lazy-observe/internal/db/ent/userapitokenproject"
 )
 
 // ProjectCreate is the builder for creating a Project entity.
@@ -272,6 +274,36 @@ func (_c *ProjectCreate) AddIssueLifecycleEvents(v ...*IssueLifecycleEvent) *Pro
 		ids[i] = v[i].ID
 	}
 	return _c.AddIssueLifecycleEventIDs(ids...)
+}
+
+// AddProjectMemberIDs adds the "project_members" edge to the ProjectMember entity by IDs.
+func (_c *ProjectCreate) AddProjectMemberIDs(ids ...int) *ProjectCreate {
+	_c.mutation.AddProjectMemberIDs(ids...)
+	return _c
+}
+
+// AddProjectMembers adds the "project_members" edges to the ProjectMember entity.
+func (_c *ProjectCreate) AddProjectMembers(v ...*ProjectMember) *ProjectCreate {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _c.AddProjectMemberIDs(ids...)
+}
+
+// AddUserAPITokenProjectIDs adds the "user_api_token_projects" edge to the UserAPITokenProject entity by IDs.
+func (_c *ProjectCreate) AddUserAPITokenProjectIDs(ids ...int) *ProjectCreate {
+	_c.mutation.AddUserAPITokenProjectIDs(ids...)
+	return _c
+}
+
+// AddUserAPITokenProjects adds the "user_api_token_projects" edges to the UserAPITokenProject entity.
+func (_c *ProjectCreate) AddUserAPITokenProjects(v ...*UserAPITokenProject) *ProjectCreate {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _c.AddUserAPITokenProjectIDs(ids...)
 }
 
 // Mutation returns the ProjectMutation object of the builder.
@@ -591,6 +623,38 @@ func (_c *ProjectCreate) createSpec() (*Project, *sqlgraph.CreateSpec) {
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(issuelifecycleevent.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges = append(_spec.Edges, edge)
+	}
+	if nodes := _c.mutation.ProjectMembersIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.ProjectMembersTable,
+			Columns: []string{project.ProjectMembersColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(projectmember.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges = append(_spec.Edges, edge)
+	}
+	if nodes := _c.mutation.UserAPITokenProjectsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.UserAPITokenProjectsTable,
+			Columns: []string{project.UserAPITokenProjectsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(userapitokenproject.FieldID, field.TypeInt),
 			},
 		}
 		for _, k := range nodes {

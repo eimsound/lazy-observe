@@ -3,6 +3,7 @@
 package userapitoken
 
 import (
+	"fmt"
 	"time"
 
 	"entgo.io/ent/dialect/sql"
@@ -26,10 +27,14 @@ const (
 	FieldCreatedAt = "created_at"
 	// FieldLastUsedAt holds the string denoting the last_used_at field in the database.
 	FieldLastUsedAt = "last_used_at"
+	// FieldProjectScope holds the string denoting the project_scope field in the database.
+	FieldProjectScope = "project_scope"
 	// FieldUserID holds the string denoting the user_id field in the database.
 	FieldUserID = "user_id"
 	// EdgeUser holds the string denoting the user edge name in mutations.
 	EdgeUser = "user"
+	// EdgeTokenProjects holds the string denoting the token_projects edge name in mutations.
+	EdgeTokenProjects = "token_projects"
 	// Table holds the table name of the userapitoken in the database.
 	Table = "user_api_tokens"
 	// UserTable is the table that holds the user relation/edge.
@@ -39,6 +44,13 @@ const (
 	UserInverseTable = "users"
 	// UserColumn is the table column denoting the user relation/edge.
 	UserColumn = "user_id"
+	// TokenProjectsTable is the table that holds the token_projects relation/edge.
+	TokenProjectsTable = "user_api_token_projects"
+	// TokenProjectsInverseTable is the table name for the UserAPITokenProject entity.
+	// It exists in this package in order to avoid circular dependency with the "userapitokenproject" package.
+	TokenProjectsInverseTable = "user_api_token_projects"
+	// TokenProjectsColumn is the table column denoting the token_projects relation/edge.
+	TokenProjectsColumn = "token_id"
 )
 
 // Columns holds all SQL columns for userapitoken fields.
@@ -50,6 +62,7 @@ var Columns = []string{
 	FieldRevoked,
 	FieldCreatedAt,
 	FieldLastUsedAt,
+	FieldProjectScope,
 	FieldUserID,
 }
 
@@ -75,6 +88,32 @@ var (
 	// DefaultCreatedAt holds the default value on creation for the "created_at" field.
 	DefaultCreatedAt func() time.Time
 )
+
+// ProjectScope defines the type for the "project_scope" enum field.
+type ProjectScope string
+
+// ProjectScopeAllAccessible is the default value of the ProjectScope enum.
+const DefaultProjectScope = ProjectScopeAllAccessible
+
+// ProjectScope values.
+const (
+	ProjectScopeAllAccessible    ProjectScope = "all_accessible"
+	ProjectScopeSelectedProjects ProjectScope = "selected_projects"
+)
+
+func (ps ProjectScope) String() string {
+	return string(ps)
+}
+
+// ProjectScopeValidator is a validator for the "project_scope" field enum values. It is called by the builders before save.
+func ProjectScopeValidator(ps ProjectScope) error {
+	switch ps {
+	case ProjectScopeAllAccessible, ProjectScopeSelectedProjects:
+		return nil
+	default:
+		return fmt.Errorf("userapitoken: invalid enum value for project_scope field: %q", ps)
+	}
+}
 
 // OrderOption defines the ordering options for the UserAPIToken queries.
 type OrderOption func(*sql.Selector)
@@ -114,6 +153,11 @@ func ByLastUsedAt(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldLastUsedAt, opts...).ToFunc()
 }
 
+// ByProjectScope orders the results by the project_scope field.
+func ByProjectScope(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldProjectScope, opts...).ToFunc()
+}
+
 // ByUserID orders the results by the user_id field.
 func ByUserID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldUserID, opts...).ToFunc()
@@ -125,10 +169,31 @@ func ByUserField(field string, opts ...sql.OrderTermOption) OrderOption {
 		sqlgraph.OrderByNeighborTerms(s, newUserStep(), sql.OrderByField(field, opts...))
 	}
 }
+
+// ByTokenProjectsCount orders the results by token_projects count.
+func ByTokenProjectsCount(opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborsCount(s, newTokenProjectsStep(), opts...)
+	}
+}
+
+// ByTokenProjects orders the results by token_projects terms.
+func ByTokenProjects(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newTokenProjectsStep(), append([]sql.OrderTerm{term}, terms...)...)
+	}
+}
 func newUserStep() *sqlgraph.Step {
 	return sqlgraph.NewStep(
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(UserInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.M2O, true, UserTable, UserColumn),
+	)
+}
+func newTokenProjectsStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(TokenProjectsInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.O2M, false, TokenProjectsTable, TokenProjectsColumn),
 	)
 }

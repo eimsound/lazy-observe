@@ -38,6 +38,8 @@ type Tx struct {
 	ProjectAPIToken *ProjectAPITokenClient
 	// ProjectAlertConfig is the client for interacting with the ProjectAlertConfig builders.
 	ProjectAlertConfig *ProjectAlertConfigClient
+	// ProjectMember is the client for interacting with the ProjectMember builders.
+	ProjectMember *ProjectMemberClient
 	// ReplaySegment is the client for interacting with the ReplaySegment builders.
 	ReplaySegment *ReplaySegmentClient
 	// ReplaySession is the client for interacting with the ReplaySession builders.
@@ -60,6 +62,8 @@ type Tx struct {
 	User *UserClient
 	// UserAPIToken is the client for interacting with the UserAPIToken builders.
 	UserAPIToken *UserAPITokenClient
+	// UserAPITokenProject is the client for interacting with the UserAPITokenProject builders.
+	UserAPITokenProject *UserAPITokenProjectClient
 
 	// lazily loaded.
 	client     *Client
@@ -204,6 +208,7 @@ func (tx *Tx) init() {
 	tx.Project = NewProjectClient(tx.config)
 	tx.ProjectAPIToken = NewProjectAPITokenClient(tx.config)
 	tx.ProjectAlertConfig = NewProjectAlertConfigClient(tx.config)
+	tx.ProjectMember = NewProjectMemberClient(tx.config)
 	tx.ReplaySegment = NewReplaySegmentClient(tx.config)
 	tx.ReplaySession = NewReplaySessionClient(tx.config)
 	tx.ScrapeTarget = NewScrapeTargetClient(tx.config)
@@ -215,6 +220,7 @@ func (tx *Tx) init() {
 	tx.TelemetryInboxState = NewTelemetryInboxStateClient(tx.config)
 	tx.User = NewUserClient(tx.config)
 	tx.UserAPIToken = NewUserAPITokenClient(tx.config)
+	tx.UserAPITokenProject = NewUserAPITokenProjectClient(tx.config)
 }
 
 // txDriver wraps the given dialect.Tx with a nop dialect.Driver implementation.

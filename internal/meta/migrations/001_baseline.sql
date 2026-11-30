@@ -37,7 +37,8 @@ CREATE TABLE users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     username TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
-    role TEXT NOT NULL CHECK (role IN ('admin', 'member', 'viewer')),
+    -- Transitional 364-A: 364-B narrows users.role to ('admin', 'user') after gateway cutover
+    role TEXT NOT NULL CHECK (role IN ('admin', 'user', 'member', 'viewer')),
     display_name TEXT NULL,
     email TEXT NULL UNIQUE,
     created_at TIMESTAMP NOT NULL,
@@ -53,11 +54,45 @@ CREATE TABLE user_api_tokens (
     revoked BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMP NOT NULL,
     last_used_at TIMESTAMP NULL,
+    project_scope TEXT NOT NULL DEFAULT 'all_accessible' CHECK (project_scope IN ('all_accessible', 'selected_projects')),
     user_id INTEGER NOT NULL,
     CONSTRAINT user_api_tokens_users_api_tokens
         FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
 );
 CREATE INDEX user_api_tokens_user_id ON user_api_tokens (user_id);
+
+CREATE TABLE user_api_token_projects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_id INTEGER NOT NULL,
+    project_id INTEGER NOT NULL,
+    CONSTRAINT user_api_token_projects_user_api_tokens_token_projects
+        FOREIGN KEY (token_id) REFERENCES user_api_tokens (id) ON DELETE CASCADE,
+    CONSTRAINT user_api_token_projects_projects_user_api_token_projects
+        FOREIGN KEY (project_id) REFERENCES projects (id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX user_api_token_projects_token_project
+    ON user_api_token_projects (token_id, project_id);
+CREATE INDEX user_api_token_projects_project_id
+    ON user_api_token_projects (project_id);
+
+CREATE TABLE project_members (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('member', 'viewer')),
+    created_at TIMESTAMP NOT NULL,
+    updated_at TIMESTAMP NOT NULL,
+    CONSTRAINT project_members_projects_project_members
+        FOREIGN KEY (project_id) REFERENCES projects (id) ON DELETE CASCADE,
+    CONSTRAINT project_members_users_project_members
+        FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX project_members_project_user
+    ON project_members (project_id, user_id);
+CREATE INDEX project_members_project_id
+    ON project_members (project_id);
+CREATE INDEX project_members_user_id
+    ON project_members (user_id);
 
 CREATE TABLE sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

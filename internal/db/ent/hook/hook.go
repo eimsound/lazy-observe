@@ -165,6 +165,18 @@ func (f ProjectAlertConfigFunc) Mutate(ctx context.Context, m ent.Mutation) (ent
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ProjectAlertConfigMutation", m)
 }
 
+// The ProjectMemberFunc type is an adapter to allow the use of ordinary
+// function as ProjectMember mutator.
+type ProjectMemberFunc func(context.Context, *ent.ProjectMemberMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f ProjectMemberFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.ProjectMemberMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ProjectMemberMutation", m)
+}
+
 // The ReplaySegmentFunc type is an adapter to allow the use of ordinary
 // function as ReplaySegment mutator.
 type ReplaySegmentFunc func(context.Context, *ent.ReplaySegmentMutation) (ent.Value, error)
@@ -295,6 +307,18 @@ func (f UserAPITokenFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value
 		return f(ctx, mv)
 	}
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.UserAPITokenMutation", m)
+}
+
+// The UserAPITokenProjectFunc type is an adapter to allow the use of ordinary
+// function as UserAPITokenProject mutator.
+type UserAPITokenProjectFunc func(context.Context, *ent.UserAPITokenProjectMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f UserAPITokenProjectFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.UserAPITokenProjectMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.UserAPITokenProjectMutation", m)
 }
 
 // Condition is a hook condition function.
