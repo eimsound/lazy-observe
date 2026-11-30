@@ -119,6 +119,13 @@ test("navigation access and route guards stay 1:1 aligned across all roles", () 
   assert.equal(canAccessRoute("/alerts/inhibitions", "member"), true);
   assert.equal(canAccessRoute("/alerts/inhibitions", "admin"), true);
   assert.equal(resolveRouteAccess("/alerts/channels/123")?.capability, "channels:write");
+  assert.equal(resolveRouteAccess("/alerts/settings")?.capability, "alerts:read");
+  assert.equal(canAccessRoute("/alerts/settings", "viewer"), false);
+  assert.equal(canAccessRoute("/alerts/settings", "member"), true);
+  assert.equal(canAccessRoute("/alerts/settings", "admin"), true);
+  assert.equal(canAccessRoute("/account", "viewer"), true);
+  assert.equal(canAccessRoute("/account", "member"), true);
+  assert.equal(canAccessRoute("/account", "admin"), true);
   assert.equal(canAccessRoute("/settings/diagnostics", "member"), false);
   assert.equal(canAccessRoute("/settings/diagnostics", "admin"), true);
 });
@@ -204,4 +211,8 @@ test("frontend capability matrix matches real Go RBAC routes in internal/gateway
   assert.equal(realRoutes.get("POST /api/channels"), "admin");
   assert.equal(realRoutes.get("POST /api/channels/:id/test"), "admin");
   assert.equal(CAPABILITY_MIN_ROLE["channels:write"], "admin");
+
+  // Project alert config requires member+ for both read and write (Issue #370).
+  assert.equal(realRoutes.get("GET /api/projects/:id/alert-config"), "member");
+  assert.equal(realRoutes.get("PUT /api/projects/:id/alert-config"), "member");
 });

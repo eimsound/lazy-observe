@@ -21,6 +21,7 @@ import {
   Bot,
   History,
   Stethoscope,
+  UserRound,
   type LucideIcon,
 } from "lucide-react";
 
@@ -99,18 +100,33 @@ export const NAV_GROUPS: NavGroup[] = [
       gated({ to: "/alerts/inhibitions", labelKey: "nav.inhibitions", icon: ShieldBan, capability: "alerts:read" }),
       gated({ to: "/alerts/channels", labelKey: "nav.channels", icon: Send, capability: "channels:write" }),
       gated({ to: "/alerts/notifications", labelKey: "nav.notifications", icon: History, capability: "alerts:read" }),
+      gated({ to: "/alerts/settings", labelKey: "nav.alertSettings", icon: Settings, capability: "alerts:read" }),
     ],
   },
   {
-    labelKey: "nav.groupManage",
+    labelKey: "nav.groupSystem",
     items: [
       { to: "/settings/projects", labelKey: "nav.projects", icon: FolderKanban },
       gated({ to: "/settings/users", labelKey: "nav.users", icon: Users, capability: "users:manage" }),
       gated({ to: "/settings/audit", labelKey: "nav.audit", icon: ScrollText, capability: "audit:read" }),
       gated({ to: "/settings/diagnostics", labelKey: "nav.diagnostics", icon: Stethoscope, capability: "diagnostics:read" }),
       gated({ to: "/settings/ai", labelKey: "nav.aiSettings", icon: Sparkles, capability: "ai:manage" }),
-      { to: "/settings", labelKey: "nav.settings", icon: Settings },
     ],
+  },
+];
+
+export interface SecondaryNavItem extends NavItem {
+  /** Group label shown in CommandPalette. */
+  groupLabelKey: string;
+}
+
+/** Non-sidebar routes that still participate in breadcrumbs and CommandPalette. */
+export const SECONDARY_NAV_ITEMS: SecondaryNavItem[] = [
+  {
+    to: "/account",
+    labelKey: "nav.account",
+    icon: UserRound,
+    groupLabelKey: "topbar.account",
   },
 ];
 
@@ -125,12 +141,15 @@ export function canAccessNavItem(
   return hasMinimumRole(role, item.minRole);
 }
 
-/** Flat lookup for breadcrumb resolution. */
-export const NAV_ITEMS: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
+/** Flat lookup for breadcrumb resolution and route-access alignment. */
+export const NAV_ITEMS: NavItem[] = [
+  ...NAV_GROUPS.flatMap((g) => g.items),
+  ...SECONDARY_NAV_ITEMS,
+];
 
 /** Resolve the most specific nav item matching a pathname (longest prefix). */
 export function resolveNavItem(pathname: string): NavItem | undefined {
   return NAV_ITEMS.filter((i) =>
-    i.to === "/" ? pathname === "/" : pathname === i.to || pathname.startsWith(i.to + "/") || pathname.startsWith(i.to),
+    i.to === "/" ? pathname === "/" : pathname === i.to || pathname.startsWith(`${i.to}/`),
   ).sort((a, b) => b.to.length - a.to.length)[0];
 }

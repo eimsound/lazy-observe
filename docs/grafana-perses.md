@@ -18,7 +18,7 @@ See [the version compatibility matrix](version-matrix.md) for the full credentia
 ### Create a read-only user API token
 
 1. Create a dedicated integration user with the `viewer` role, such as `grafana-reader`, so external dashboard tools do not hold `admin` privileges.
-2. Sign in to the web UI as that user, open Settings, and create a token under Personal API tokens. You can also call `POST /api/auth/tokens` with `X-CSRF-Token` from an authenticated session.
+2. Sign in to the web UI as that user, open Account settings (`/account`) from the user menu, and create a token under Personal API tokens. You can also call `POST /api/auth/tokens` with `X-CSRF-Token` from an authenticated session.
 3. Save the one-time `lou_...` secret and inject it into Grafana or Perses through environment variables or a secret manager. Do not commit the token to Git in plaintext.
 
 ## 2. Query endpoints exposed by the gateway
@@ -214,7 +214,7 @@ curl -fsS -G "${LO_URL}/api/traces/search" \
 
 | HTTP status or symptom | Cause | Fix |
 | --- | --- | --- |
-| `403` with `code: ingest_only_token` | The request used a project ingest token (`lo_...`). | Generate a `lou_...` user API token in Settings under Personal API tokens. |
+| `403` with `code: ingest_only_token` | The request used a project ingest token (`lo_...`). | Generate a `lou_...` user API token in Account settings (`/account`) under Personal API tokens. |
 | `403` with `code: upload_only_token` | The request used a Source Map upload token (`los_...`). | Switch to a `lou_...` user API token. |
 | `401 unauthorized` | The `Authorization` header is missing, the token was revoked, or the value has a typo. | Verify the `Bearer ` prefix and check that the token is active. |
 | `404` on `/select/logsql/...` or `/api/services` | The plugin connects straight to the gateway without the path-rewriting proxy. | Deploy the reverse proxy in Section 3 to map paths to `/api/v1/logs/*` and `/api/traces/*`. |

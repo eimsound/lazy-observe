@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "@tanstack/react-router";
-import { LogOut, Search, Sparkles, User } from "lucide-react";
+import { LogOut, Search, Settings, Sparkles, User } from "lucide-react";
 import { Breadcrumbs } from "./breadcrumbs";
 import { CommandPalette } from "./command-palette";
 import { ThemeSwitcher } from "@/components/theme/theme-switcher";
@@ -21,7 +21,7 @@ import {
 
 /**
  * GitLab-style top bar: breadcrumbs (left), a command-palette placeholder (⌘K),
- * language + theme switchers, and the user menu (username, role, sign out).
+ * language + theme switchers, and the user menu (username, role, account settings, sign out).
  * Project switching lives in the sidebar brand block so the active project is
  * always visible beside the product identity.
  */
@@ -116,6 +116,11 @@ export function Topbar() {
                 </span>
               )}
             </DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => void navigate({ to: "/account" })}>
+              <Settings className="size-4" />
+              {t("topbar.accountSettings")}
+            </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={onSignOut}>
               <LogOut className="size-4" />

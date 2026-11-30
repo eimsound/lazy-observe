@@ -57,10 +57,10 @@ docker run --rm --user 65532:65532 \
 
 ## 3. 获取项目摄取 Token
 
-你可以直接使用首次启动日志中打印的 `default` 项目 `lo_...` Token，或在 Web UI 的 **Settings** 下打开 **Projects** 新建项目并生成项目 API Token。
+你可以直接使用首次启动日志中打印的 `default` 项目 `lo_...` Token，或在 Web UI 侧栏 **系统** 下打开 **项目** 新建项目并生成项目 API Token。
 
 - `lo_...` 令牌仅限数据摄取，访问任何读接口都会返回 `403 ingest_only_token`。
-- 接入 Grafana、Perses、MCP 或查询 API 时，请在 **Settings** 下的 **Personal API tokens** 创建个人 API Token（`lou_...`），并在请求头附带 `X-LO-Project: <slug>`，配置方式见[部署指南](deployment.md)。
+- 接入 Grafana、Perses、MCP 或查询 API 时，请在右上角用户菜单的 **账户设置**（`/account`）→ **个人 API Token** 创建个人 API Token（`lou_...`），并在请求头附带 `X-LO-Project: <slug>`，配置方式见[部署指南](deployment.md)。
 
 ## 4. 发送遥测数据并在 Web UI 查看
 

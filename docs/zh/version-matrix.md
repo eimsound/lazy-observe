@@ -39,6 +39,7 @@
 | 自身运维指标 | `GET /metrics` | Prometheus 文本格式 0.0.4（`text/plain; version=0.0.4; charset=utf-8`）；通过 `metrics_endpoint.enabled` 显式开启（默认关闭），默认需管理员鉴权，可选静态 scrape Bearer Token 或显式 `allow_unauthenticated`（§2.2） |
 | 前端自监控配置 | `GET /api/system/self-monitoring` | 会话鉴权只读接口（`authSessionOnly`，`Cache-Control: no-store`；拒绝未认证与 `lou_...` 用户 API Token 并返回 `401`，拒绝处于 `must_change_password` 的会话并返回 `403 password_change_required`）。受 `self_monitoring.enabled`、`self_monitoring.web` 与 `self_monitoring.web_replay` 控制；禁用时返回 `{ enabled: false }`，启用时返回 `{ enabled: true, project_slug, token, service_name, release, replay_enabled? }` 与派生自平台密钥的 `self-monitoring-web` 项目摄取 Token（`lo_...`）（向后兼容新增端点，协议版本仍为 **v0**） |
 | 控制台管理 | `GET`/`POST /api/alert-rules`、`PATCH`/`PUT /api/alert-rules/:id` | 项目隔离的原生告警规则增删改查（需会话 Cookie 或用户 API Token，拒绝项目 API Token）；规则可选携带按规则覆盖的 `evaluation_interval` 与 `repeat_interval`（见下方说明） |
+| 控制台管理 | `GET`/`PUT /api/projects/:id/alert-config` | 项目隔离的平台告警配置（`new_issue`、`regression`、`error_rate_threshold_per_min`、默认 `channel_ids`）；需 `member` 或 `admin` 角色（`viewer` 返回 `403`，需会话 Cookie 或用户 API Token，拒绝项目 API Token） |
 
 `POST /api/events/diagnostics` 的枚举值当前为：
 
@@ -99,13 +100,13 @@ http(s)://<host>/p/<project-slug>@<token>
 
 项目 API Token 只能摄取：SDK DSN 里的 Token 只用于 §2.1 列出的摄取端点。所有读路由（含 `/mcp`、`/api/system/info`）收到项目 Token 时返回 `403`，响应体 `code` 为 `ingest_only_token`；读操作只接受会话 Cookie（新签发会话令牌使用 `lss_...` 前缀，与 `los_...` 上传令牌隔离，存量会话按摘要平滑兼容），或用户 API Token（`lou_...`）加 `X-LO-Project` 请求头选择项目。
 
-Source Map 上传使用独立的项目级保密凭据 Source Map 上传 Token（`los_...`）。DSN 形状不变（`http(s)://<host>/p/<project-slug>@<los_...>`），bundler-plugin 与 `lazy-observe-sourcemaps` CLI 照常解析 DSN，只是其中放的是上传 Token；它只放进 CI secret，不下发给浏览器。admin（全局角色，与项目 API Token 的管理权限相同）在 Web UI“设置 → 项目 → 管理令牌”创建与吊销（`GET|POST /api/projects/:id/source-map-upload-tokens`、`DELETE /api/projects/:id/source-map-upload-tokens/:tokenID`，均需 admin；值只在创建响应里返回一次，创建与吊销写审计 `source_map_upload_token.create` / `source_map_upload_token.revoke`）。鉴权规则如下：
+Source Map 上传使用独立的项目级保密凭据 Source Map 上传 Token（`los_...`）。DSN 形状不变（`http(s)://<host>/p/<project-slug>@<los_...>`），bundler-plugin 与 `lazy-observe-sourcemaps` CLI 照常解析 DSN，只是其中放的是上传 Token；它只放进 CI secret，不下发给浏览器。admin（全局角色，与项目 API Token 的管理权限相同）在 Web UI“系统 → 项目 → 管理令牌”创建与吊销（`GET|POST /api/projects/:id/source-map-upload-tokens`、`DELETE /api/projects/:id/source-map-upload-tokens/:tokenID`，均需 admin；值只在创建响应里返回一次，创建与吊销写审计 `source_map_upload_token.create` / `source_map_upload_token.revoke`）。鉴权规则如下：
 
 - `POST /api/releases/:release/sourcemaps` 只接受 `los_` Token，且只能写入它所属的项目。项目 API Token（`lo_`）与用户 API Token（`lou_`）返回 `403`，`code` 为 `source_map_upload_token_required`；缺失、未知或已吊销的 Token 返回 `401`。
 - `los_` Token 用于其他任何路由（摄取、查询、`/mcp`、管理 API）一律返回 `403`，`code` 为 `upload_only_token`。
 - 吊销后该 Token 在本副本立即失效，其他副本最迟在 30 秒认证缓存过期后失效（与项目 API Token 相同）。
 
-MCP（`lazy-observe mcp --dsn`）的 DSN 形状与上面相同，但 `<token>` 必须是 `lou_...` 前缀的用户 API Token（在 Web UI“设置 → 个人 API Token”创建）；`<project-slug>` 通过 `X-LO-Project` 请求头发送。`lazy-observe mcp` 在启动时拒绝非 `lou_` 的 Token，不会等到第一次工具调用才收到 `403`。
+MCP（`lazy-observe mcp --dsn`）的 DSN 形状与上面相同，但 `<token>` 必须是 `lou_...` 前缀的用户 API Token（在 Web UI 右上角用户菜单“账户设置”（`/account`）→ 个人 API Token 创建）；`<project-slug>` 通过 `X-LO-Project` 请求头发送。`lazy-observe mcp` 在启动时拒绝非 `lou_` 的 Token，不会等到第一次工具调用才收到 `403`。
 
 #### 统一摄入限速与背压契约
 

@@ -1005,7 +1005,12 @@ func (g *Gateway) registerSessionAPI() {
 
 	g.route(fiber.MethodGet, "/api/projects", routePolicy{auth: authUser}, g.listProjects)
 	g.route(fiber.MethodGet, "/api/projects/:id", routePolicy{auth: authUser}, g.getProject)
-	g.route(fiber.MethodGet, "/api/projects/:id/alert-config", routePolicy{auth: authUser}, g.getProjectAlertConfig)
+	g.route(
+		fiber.MethodGet,
+		"/api/projects/:id/alert-config",
+		routePolicy{auth: authUser, role: roleMember},
+		g.getProjectAlertConfig,
+	)
 	g.route(
 		fiber.MethodPut,
 		"/api/projects/:id/alert-config",

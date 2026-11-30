@@ -22,6 +22,8 @@ test("project-scoped business pages remount cleanly when switching projects", ()
     "/alerts/silences",
     "/alerts/inhibitions",
     "/alerts/notifications",
+    "/alerts/settings",
+    "/accountx",
     "/traces/0123456789abcdef",
   ];
 
@@ -38,7 +40,7 @@ test("project-scoped business pages remount cleanly when switching projects", ()
 
 test("global management pages and URL-synced workspaces keep a stable layout key", () => {
   const stablePaths = [
-    "/settings",
+    "/account",
     "/settings/projects",
     "/settings/users",
     "/settings/audit",

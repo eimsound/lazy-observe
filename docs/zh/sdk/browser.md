@@ -151,7 +151,7 @@ function RoutePage({ pathname }: { pathname: string }) {
 
 上传 Source Map 必须使用 **Source Map 上传 Token（`los_...`）**，不能使用浏览器端使用的项目 API Token。`@lazy-observe/bundler-plugin` 会在上传前于本地校验 `los_` 前缀，直接拒绝 `lo_...` 和 `lou_...` Token（且不在报错中回显 Token）；服务端上传端点也会对项目 API Token 返回 `403 source_map_upload_token_required`。上传 Token 只能向所属项目上传 Source Map，不能摄取或读取任何数据。
 
-1. 具备管理员权限的成员（与管理项目 API Token 的全局角色相同）打开 Settings，依次进入 Projects、Manage tokens、Source map upload tokens，创建 Token 并复制仅展示一次的 DSN（`<origin>/p/<project>@los_...`）。
+1. 具备管理员权限的成员（与管理项目 API Token 的全局角色相同）打开侧栏 **系统**，依次进入 **项目**、**管理令牌**、Source map upload tokens，创建 Token 并复制仅展示一次的 DSN（`<origin>/p/<project>@los_...`）。
 2. 将该 DSN 存入 CI 密钥（例如 `LO_DSN`），只向构建任务开放。不要将其写入页面、打包产物或提交到代码仓库。若发生泄漏，在同一弹窗中吊销即可。
 3. 浏览器端的 `init({ dsn })` 继续使用普通项目 DSN（`lo_...`）。
 

@@ -65,26 +65,36 @@ test("角色隔离：viewer 不可见受限告警管理页且直达显式提示�
   await expect(page.getByText("暂无告警规则")).toHaveCount(0);
   await expect(page.locator("aside").getByRole("link", { name: "告警规则" })).toHaveCount(0);
   await expect(page.locator("aside").getByRole("link", { name: "通知渠道" })).toHaveCount(0);
+  await expect(page.locator("aside").getByRole("link", { name: "告警设置" })).toHaveCount(0);
 
   await page.goto("/alerts/channels");
   await expect(page.getByText("无访问权限")).toBeVisible();
   await expect(page.getByText("暂无通知渠道")).toHaveCount(0);
+
+  await page.goto("/alerts/settings");
+  await expect(page.getByText("无访问权限")).toBeVisible();
+  await expect(page.locator("#ac-new-issue")).toHaveCount(0);
 
   await page.goto("/issues");
   await expect(page.locator("main ul li button").first()).toBeVisible();
   await expect(page.locator('main input[type="checkbox"]')).toHaveCount(0);
   await expect(page.getByRole("button", { name: "解决", exact: true })).toHaveCount(0);
 
-  await page.goto("/settings");
-  await expect(page.locator("#ac-new-issue")).toBeDisabled();
-  await expect(page.locator("#ac-regression")).toBeDisabled();
-  await expect(page.locator("#ac-threshold")).toBeDisabled();
-  const saveButton = page.getByRole("button", { name: "保存", exact: true });
-  await expect(saveButton).toBeDisabled();
-  await saveButton.locator("..").hover();
-  await expect(page.getByRole("tooltip").first()).toContainText(
-    "只读模式：修改项目告警配置需要成员或管理员权限。",
-  );
+  await page.goto("/account");
+  await expect(page.locator("#profile-display-name")).toBeVisible();
+  await expect(page.locator("#user-token-name")).toBeVisible();
+  await expect(page.locator("#ac-new-issue")).toHaveCount(0);
+  await page.getByRole("button", { name: "用户菜单" }).click();
+  await expect(page.getByRole("menuitem", { name: "账户设置" })).toBeVisible();
+});
+
+test("角色隔离：member 可见并可编辑项目告警设置页", async ({ page }) => {
+  await openAs(page, "member", "/alerts/settings");
+  await expect(page.locator("aside").getByRole("link", { name: "告警设置" })).toBeVisible();
+  await expect(page.locator("#ac-new-issue")).toBeEnabled();
+  await expect(page.locator("#ac-regression")).toBeEnabled();
+  await expect(page.locator("#ac-threshold")).toBeEnabled();
+  await expect(page.getByRole("button", { name: "保存", exact: true })).toBeEnabled();
 });
 
 test("性能：点击刷新推进后端接口查询时间窗", async ({ page }) => {

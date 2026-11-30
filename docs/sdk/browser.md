@@ -151,7 +151,7 @@ Browser profiling and React `withProfiler` are not implemented.
 
 Uploading source maps requires a source map upload token (`los_...`), not the project API token that browsers use. `@lazy-observe/bundler-plugin` validates the `los_` prefix locally before uploading and rejects `lo_...` and `lou_...` tokens without echoing the token. The upload endpoint also rejects project API tokens with `403 source_map_upload_token_required`. An upload token can only upload source maps to its own project. It cannot ingest or read anything.
 
-1. An admin, the global role that also manages project API tokens, opens Settings, selects Projects, selects Manage tokens, opens Source map upload tokens, creates a token, and copies the one-time DSN (`<origin>/p/<project>@los_...`).
+1. An admin, the global role that also manages project API tokens, opens System, selects Projects, selects Manage tokens, opens Source map upload tokens, creates a token, and copies the one-time DSN (`<origin>/p/<project>@los_...`).
 2. Store that DSN in a CI secret, such as `LO_DSN`, and expose it only to the build job. Never put it in a page, a bundle, or a committed file. Revoke the token from the same dialog if it leaks.
 3. Keep using the ordinary project DSN (`lo_...`) in `init({ dsn })` for the browser.
 

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BellRing, Check, Loader2 } from "lucide-react";
+import { BellRing, Check, Loader2, ShieldAlert } from "lucide-react";
 import {
   getAlertConfig,
   putAlertConfig,
@@ -12,6 +12,7 @@ import { useAuth } from "@/lib/auth/auth-provider";
 import { hasCapability } from "@/lib/auth/permissions";
 import { useProject } from "@/lib/project/project-provider";
 import { isForbiddenError } from "@/lib/api/errors";
+import { EmptyState } from "@/components/common/empty-state";
 import { HelpTip } from "@/components/common/help-tip";
 import { QueryErrorState } from "@/components/common/query-error-state";
 import { QueryStaleNotice } from "@/components/common/query-stale-notice";
@@ -36,9 +37,9 @@ import { cn } from "@/lib/utils";
 import { queryViewState } from "@/routes/query-view-state";
 
 /**
- * Per-project alerting policy, embedded in the Settings page. Keyed by
- * `projectId` so switching projects remounts a clean form and can never carry
- * a prior project's draft into a newly selected project if loading fails.
+ * Per-project alerting policy, rendered on the Alert Settings page (`/alerts/settings`).
+ * Keyed by `projectId` so switching projects remounts a clean form and can never
+ * carry a prior project's draft into a newly selected project if loading fails.
  */
 export function AlertConfigCard() {
   const { t } = useTranslation();
@@ -72,6 +73,7 @@ export function AlertConfigCard() {
 function AlertConfigForm({ projectId }: { projectId: string }) {
   const { t } = useTranslation();
   const { role } = useAuth();
+  const canRead = hasCapability(role, "alerts:read");
   const canManage = hasCapability(role, "alerts:write");
   const canReadChannels = hasCapability(role, "channels:read");
   const queryClient = useQueryClient();
@@ -79,7 +81,7 @@ function AlertConfigForm({ projectId }: { projectId: string }) {
   const config = useQuery({
     queryKey: ["alert-config", projectId],
     queryFn: ({ signal }) => getAlertConfig(projectId, signal),
-    enabled: !!projectId,
+    enabled: !!projectId && canRead,
     refetchOnWindowFocus: false,
     retry: false,
   });
@@ -157,6 +159,16 @@ function AlertConfigForm({ projectId }: { projectId: string }) {
     isEmpty: false,
   });
 
+  if (!canRead) {
+    return (
+      <EmptyState
+        icon={<ShieldAlert className="size-6" />}
+        title={t("common.forbiddenTitle")}
+        desc={t("alerts.settingsForbiddenDesc")}
+      />
+    );
+  }
+
   if (configState === "pending") {
     return (
       <div className="space-y-3">
@@ -171,6 +183,7 @@ function AlertConfigForm({ projectId }: { projectId: string }) {
     return (
       <QueryErrorState
         error={config.error}
+        forbiddenDesc={t("alerts.settingsForbiddenDesc")}
         onRetry={() => void config.refetch()}
       />
     );

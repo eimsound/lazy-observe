@@ -108,6 +108,12 @@ export const ROUTE_ACCESS_RULES: readonly RouteAccessRule[] = [
     forbiddenDescKey: "notifications.forbiddenDesc",
   },
   {
+    path: "/alerts/settings",
+    capability: "alerts:read",
+    forbiddenTitleKey: "common.forbiddenTitle",
+    forbiddenDescKey: "alerts.settingsForbiddenDesc",
+  },
+  {
     path: "/settings/users",
     capability: "users:manage",
     forbiddenTitleKey: "users.forbiddenTitle",
@@ -166,7 +172,7 @@ export const GATEWAY_ROUTE_CAPABILITIES: readonly GatewayRouteCapability[] = [
   { method: "PUT", path: "/api/ai/settings", capability: "ai:manage" },
   { method: "GET", path: "/api/projects", capability: "projects:read" },
   { method: "GET", path: "/api/projects/:id", capability: "projects:read" },
-  { method: "GET", path: "/api/projects/:id/alert-config", capability: "projects:read" },
+  { method: "GET", path: "/api/projects/:id/alert-config", capability: "alerts:read" },
   { method: "PUT", path: "/api/projects/:id/alert-config", capability: "alerts:write" },
   { method: "GET", path: "/api/projects/:id/ai-config", capability: "projects:read" },
   { method: "PUT", path: "/api/projects/:id/ai-config", capability: "ai:analyze" },
