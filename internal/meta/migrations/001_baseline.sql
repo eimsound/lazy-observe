@@ -37,8 +37,7 @@ CREATE TABLE users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     username TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
-    -- Transitional 364-A: 364-B narrows users.role to ('admin', 'user') after gateway cutover
-    role TEXT NOT NULL CHECK (role IN ('admin', 'user', 'member', 'viewer')),
+    role TEXT NOT NULL CHECK (role IN ('admin', 'user')),
     display_name TEXT NULL,
     email TEXT NULL UNIQUE,
     created_at TIMESTAMP NOT NULL,

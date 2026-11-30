@@ -11,12 +11,13 @@ import (
 	"testing"
 
 	"github.com/eimsound/lazy-observe/internal/management"
+	"github.com/eimsound/lazy-observe/internal/meta"
 )
 
 func TestProjectAndAPITokenAPIContract(t *testing.T) {
 	store := testStore(t)
-	admin := sessionCookie(t, store, "project-admin", "password", "admin")
-	viewer := sessionCookie(t, store, "project-viewer", "password", "viewer")
+	admin := sessionCookie(t, store, "project-admin", "password", meta.RoleAdmin)
+	viewer := sessionCookie(t, store, "project-viewer", "password", meta.RoleUser)
 	app := newMetadataTestGateway(store, Config{Tokens: store, Store: store, Management: management.New(store)}).App()
 
 	request := func(method, path, body string, cookie *http.Cookie) *http.Response {
@@ -117,6 +118,17 @@ func TestProjectAndAPITokenAPIContract(t *testing.T) {
 		!strings.HasPrefix(issued.Value, issued.Prefix) {
 		t.Fatalf("unexpected issued token DTO: %#v", issued)
 	}
+
+	viewerID := mustUserID(t, store, "project-viewer")
+	status(
+		request(
+			http.MethodPut,
+			"/api/projects/"+projectID+"/members/"+strconvI(viewerID),
+			`{"role":"viewer"}`,
+			admin,
+		),
+		http.StatusOK,
+	)
 
 	assertTokenList := func(wantRevoked, wantUsed bool) {
 		t.Helper()

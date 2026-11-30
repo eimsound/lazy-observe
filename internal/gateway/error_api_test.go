@@ -545,8 +545,8 @@ func TestErrorTrackingLifecycleRawEventsIsolationAndVitals(t *testing.T) {
 	p2, _ := store.CreateProject(ctx, "P2", "p2")
 	token1, _ := store.CreateProjectAPIToken(ctx, p1.ID)
 	token2, _ := store.CreateProjectAPIToken(ctx, p2.ID)
-	cookie := sessionCookie(t, store, "issues-admin", "password", "admin")
-	viewerCookie := sessionCookie(t, store, "issues-viewer", "password", "viewer")
+	cookie := sessionCookie(t, store, "issues-admin", "password", meta.RoleAdmin)
+	viewerCookie := projectSessionCookie(t, store, p1.ID, "issues-viewer", "password", meta.ProjectRoleViewer)
 	storage := &errorStorage{}
 	upstream := httptest.NewServer(storage)
 	defer upstream.Close()
@@ -1426,8 +1426,8 @@ func TestErrorInboxCapacityReadinessAndDiagnostics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	admin := sessionCookie(t, store, "inbox-admin", "password", "admin")
-	member := sessionCookie(t, store, "inbox-member", "password", "member")
+	admin := sessionCookie(t, store, "inbox-admin", "password", meta.RoleAdmin)
+	member := projectSessionCookie(t, store, project.ID, "inbox-member", "password", meta.ProjectRoleMember)
 	writer := &blockedErrorWriter{started: make(chan struct{}, 1), release: make(chan struct{})}
 	inbox, err := errortrack.NewInbox(store, writer, errortrack.InboxOptions{
 		Capacity: errortrack.InboxCapacity{

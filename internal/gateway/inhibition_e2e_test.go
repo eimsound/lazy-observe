@@ -19,11 +19,12 @@ import (
 func TestInhibitionPipelineRealStoreAndRBAC(t *testing.T) {
 	ctx := context.Background()
 	store := testStore(t)
-	if _, err := store.CreateProject(ctx, "Inhibition", "inhibition"); err != nil {
+	proj, err := store.CreateProject(ctx, "Inhibition", "inhibition")
+	if err != nil {
 		t.Fatal(err)
 	}
-	member := sessionCookie(t, store, "inhibition-member", "password", "member")
-	viewer := sessionCookie(t, store, "inhibition-viewer", "password", "viewer")
+	member := projectSessionCookie(t, store, proj.ID, "inhibition-member", "password", meta.ProjectRoleMember)
+	viewer := projectSessionCookie(t, store, proj.ID, "inhibition-viewer", "password", meta.ProjectRoleViewer)
 
 	notifications := make(chan alert.Notification, 10)
 	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

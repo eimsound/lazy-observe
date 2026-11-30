@@ -12,13 +12,13 @@ See [the version compatibility matrix](version-matrix.md) for the full credentia
 
 - **Use a user API token.** Send a token with the `lou_` prefix in the `Authorization: Bearer lou_...` header.
 - **Select the project explicitly.** Pass the `X-LO-Project: <project-slug>` header on every request. When omitted, the gateway queries the `default` project.
-- **Map one data source instance to one project.** To query multiple projects in Grafana or Perses, create one data source per project with a different `X-LO-Project` value. Those data sources can share the same read-only user's `lou_` token.
+- **Map one data source instance to one project.** To query multiple projects in Grafana or Perses, create one data source per project with a different `X-LO-Project` value. Ensure the integration user has explicit `viewer` (or `member`) membership on each queried project (or use a global `admin`), and optionally scope the `lou_` token to `selected_projects` when creating it.
 - **Reject ingest and upload tokens on read routes.** Project API tokens (`lo_`) are embedded in browser pages and allow telemetry ingestion only. Any read endpoint that receives a `lo_` token returns `403 Forbidden` with `code: ingest_only_token`. Any read endpoint that receives a Source Map upload token (`los_`) returns `403 Forbidden` with `code: upload_only_token`.
 
 ### Create a read-only user API token
 
-1. Create a dedicated integration user with the `viewer` role, such as `grafana-reader`, so external dashboard tools do not hold `admin` privileges.
-2. Sign in to the web UI as that user, open Account settings (`/account`) from the user menu, and create a token under Personal API tokens. You can also call `POST /api/auth/tokens` with `X-CSRF-Token` from an authenticated session.
+1. Create a dedicated integration user with global role `user`, such as `grafana-reader`, so external dashboard tools do not hold global `admin` privileges, and add it as a `viewer` member on each target project (`PUT /api/projects/:id/members/:userID`).
+2. Sign in to the web UI as that user, open Account settings (`/account`) from the user menu, and create a token under Personal API tokens. You can also call `POST /api/auth/tokens` with `X-CSRF-Token` from an authenticated session, optionally passing `project_scope: "selected_projects"` and `project_ids` to pin the token to specific project IDs.
 3. Save the one-time `lou_...` secret and inject it into Grafana or Perses through environment variables or a secret manager. Do not commit the token to Git in plaintext.
 
 ## 2. Query endpoints exposed by the gateway
@@ -216,6 +216,8 @@ curl -fsS -G "${LO_URL}/api/traces/search" \
 | --- | --- | --- |
 | `403` with `code: ingest_only_token` | The request used a project ingest token (`lo_...`). | Generate a `lou_...` user API token in Account settings (`/account`) under Personal API tokens. |
 | `403` with `code: upload_only_token` | The request used a Source Map upload token (`los_...`). | Switch to a `lou_...` user API token. |
+| `403` with `code: project_forbidden` | The user has no explicit membership on the target project, or the `lou_...` token is scoped (`selected_projects`) to other projects. | Grant the user `viewer` or `member` access on the project (`PUT /api/projects/:id/members/:userID`), or issue a `lou_...` token that includes the target project ID. |
+| `404` with `code: project_not_found` | The project slug in `X-LO-Project` does not exist. | Match `X-LO-Project` to an existing project's slug. |
 | `401 unauthorized` | The `Authorization` header is missing, the token was revoked, or the value has a typo. | Verify the `Bearer ` prefix and check that the token is active. |
 | `404` on `/select/logsql/...` or `/api/services` | The plugin connects straight to the gateway without the path-rewriting proxy. | Deploy the reverse proxy in Section 3 to map paths to `/api/v1/logs/*` and `/api/traces/*`. |
 | `404` on extra probe requests during Grafana connection tests | Grafana probed unregistered routes such as `/api/v1/status/buildinfo`, `/api/v1/metadata`, or `/api/v1/rules`. | This behavior is expected. Run a query such as `up` in Explore to verify connectivity. |

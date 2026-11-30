@@ -155,8 +155,8 @@ func TestAssistantExecutionFailureStillReturnsGeneratedQuery(t *testing.T) {
 		responses: []string{`{"signal":"metrics","query":"seed_metric","explanation":"seed values"}`},
 	}
 	store := testStore(t)
-	mustCreateDefaultProject(t, store)
-	cookie := sessionCookie(t, store, "assistant-execution-error", "password", "viewer")
+	defaultID := mustCreateDefaultProject(t, store)
+	cookie := projectSessionCookie(t, store, defaultID, "assistant-execution-error", "password", meta.ProjectRoleViewer)
 	app := newMetadataTestGateway(store,
 		Config{Tokens: store, Store: store, Metrics: backend.URL, Logs: backend.URL, AIEnabled: true, AIClient: fake},
 	).App()
@@ -197,8 +197,8 @@ func TestAssistantInvalidOutputReturns422(t *testing.T) {
 	defer backend.Close()
 	fake := &assistantFakeAI{responses: []string{"first invalid", "second invalid"}}
 	store := testStore(t)
-	mustCreateDefaultProject(t, store)
-	cookie := sessionCookie(t, store, "assistant-422", "password", "viewer")
+	defaultID := mustCreateDefaultProject(t, store)
+	cookie := projectSessionCookie(t, store, defaultID, "assistant-422", "password", meta.ProjectRoleViewer)
 	app := newMetadataTestGateway(store,
 		Config{Tokens: store, Store: store, Metrics: backend.URL, Logs: backend.URL, AIEnabled: true, AIClient: fake},
 	).App()
@@ -248,8 +248,8 @@ func TestAssistantMetricsE2EAndMaliciousSelectorIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := testStore(t)
-	mustCreateDefaultProject(t, store)
-	cookie := sessionCookie(t, store, "assistant-metrics", "password", "viewer")
+	defaultID := mustCreateDefaultProject(t, store)
+	cookie := projectSessionCookie(t, store, defaultID, "assistant-metrics", "password", meta.ProjectRoleViewer)
 	app := newMetadataTestGateway(store,
 		Config{Tokens: store, Store: store, Metrics: backend.URL, Logs: backend.URL, AIEnabled: true, AIClient: client},
 	).App()
@@ -313,7 +313,7 @@ func TestAssistantLogsE2EIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cookie := sessionCookie(t, store, "assistant-logs", "password", "viewer")
+	cookie := projectSessionCookie(t, store, project.ID, "assistant-logs", "password", meta.ProjectRoleViewer)
 	app := newMetadataTestGateway(store,
 		Config{Tokens: store, Store: store, Metrics: backend.URL, Logs: backend.URL, AIEnabled: true, AIClient: client},
 	).App()
@@ -331,8 +331,8 @@ func TestAssistantLogsE2EIsolation(t *testing.T) {
 
 func TestAssistantDisabledRateLimitAndExplain(t *testing.T) {
 	store := testStore(t)
-	mustCreateDefaultProject(t, store)
-	cookie := sessionCookie(t, store, "assistant-explain", "password", "viewer")
+	defaultID := mustCreateDefaultProject(t, store)
+	cookie := projectSessionCookie(t, store, defaultID, "assistant-explain", "password", meta.ProjectRoleViewer)
 	disabled := newMetadataTestGateway(store, Config{Tokens: store, Store: store}).App()
 	resp, body := assistantRequest(t, disabled, cookie, "/api/ai/assistant/query", `{"question":"hello"}`)
 	if resp.StatusCode != http.StatusConflict {
@@ -411,11 +411,13 @@ type httpTestApp interface {
 	Test(*http.Request, ...fiber.TestConfig) (*http.Response, error)
 }
 
-func mustCreateDefaultProject(t *testing.T, store *meta.Store) {
+func mustCreateDefaultProject(t *testing.T, store *meta.Store) int {
 	t.Helper()
-	if _, err := store.CreateProject(context.Background(), "Default", "default"); err != nil {
+	project, err := store.CreateProject(context.Background(), "Default", "default")
+	if err != nil {
 		t.Fatal(err)
 	}
+	return project.ID
 }
 
 func TestAssistantHotDisableConcurrencyNoPanic(t *testing.T) {
@@ -428,9 +430,9 @@ func TestAssistantHotDisableConcurrencyNoPanic(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := testStore(t)
-	mustCreateDefaultProject(t, store)
-	admin := sessionCookie(t, store, "hot-toggle-admin", "password", "admin")
-	viewer := sessionCookie(t, store, "hot-toggle-viewer", "password", "viewer")
+	defaultID := mustCreateDefaultProject(t, store)
+	admin := sessionCookie(t, store, "hot-toggle-admin", "password", meta.RoleAdmin)
+	viewer := projectSessionCookie(t, store, defaultID, "hot-toggle-viewer", "password", meta.ProjectRoleViewer)
 
 	gw := newMetadataTestGateway(store, Config{
 		Tokens:          store,
@@ -517,8 +519,8 @@ func TestAssistantPromptIsolationStatsBoundsAndTimeWindow(t *testing.T) {
 		},
 	}
 	store := testStore(t)
-	mustCreateDefaultProject(t, store)
-	cookie := sessionCookie(t, store, "assistant-guard", "password", "viewer")
+	defaultID := mustCreateDefaultProject(t, store)
+	cookie := projectSessionCookie(t, store, defaultID, "assistant-guard", "password", meta.ProjectRoleViewer)
 	now := time.Date(2026, 7, 17, 12, 0, 0, 0, time.UTC)
 	app := newMetadataTestGateway(store, Config{
 		Tokens:    store,

@@ -565,18 +565,13 @@ func failureReason(kind ErrorKind) string {
 	}
 }
 
-// Transitional 364-A: 364-B narrows global roles to admin and user after gateway and tests cut over.
 func validRole(role string) bool {
-	return role == meta.RoleAdmin || role == meta.RoleUser || role == "member" || role == "viewer"
+	return role == meta.RoleAdmin || role == meta.RoleUser
 }
 
 func roleRank(role string) int {
 	switch role {
 	case meta.RoleAdmin:
-		return 4
-	case "member":
-		return 3
-	case "viewer":
 		return 2
 	case meta.RoleUser:
 		return 1

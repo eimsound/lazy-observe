@@ -48,8 +48,11 @@ func TestMCPRealGatewayGetIssueContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	user, err := store.CreateUser(ctx, "mcp-reader", "password-1234", "viewer")
+	user, err := store.CreateUser(ctx, "mcp-reader", "password-1234", meta.RoleUser)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertProjectMember(ctx, project.ID, user.ID, meta.ProjectRoleViewer); err != nil {
 		t.Fatal(err)
 	}
 	_, userToken, err := store.CreateUserAPIToken(ctx, user.ID, "mcp-contract")
@@ -216,8 +219,11 @@ func TestMCPRealGatewayAll14ToolsContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	user, err := store.CreateUser(ctx, "mcp-full-reader", "password-1234", "viewer")
+	user, err := store.CreateUser(ctx, "mcp-full-reader", "password-1234", meta.RoleUser)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertProjectMember(ctx, project.ID, user.ID, meta.ProjectRoleViewer); err != nil {
 		t.Fatal(err)
 	}
 	_, userToken, err := store.CreateUserAPIToken(ctx, user.ID, "mcp-all-14")

@@ -150,6 +150,12 @@ func accountAPIError(c fiber.Ctx, err error) error {
 			JSON(fiber.Map{"code": "invalid_email", "error": "email address is invalid"})
 	case account.CodeNotFound:
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "not found"})
+	case account.CodeProjectNotFound:
+		return c.Status(fiber.StatusNotFound).
+			JSON(fiber.Map{"code": string(account.CodeProjectNotFound), "error": "project not found"})
+	case account.CodeProjectForbidden:
+		return c.Status(fiber.StatusForbidden).
+			JSON(fiber.Map{"code": string(account.CodeProjectForbidden), "error": "project access forbidden"})
 	case account.CodeConflict:
 		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": "conflict"})
 	case account.CodeUnavailable:

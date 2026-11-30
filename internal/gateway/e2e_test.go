@@ -92,6 +92,7 @@ func TestStorageGatewayE2E(t *testing.T) {
 	}
 	// Project tokens are ingest-only; every read uses a user API token.
 	readerToken := userQueryToken(t, store, "e2e-reader")
+	readerUserID := mustUserID(t, store, "e2e-reader")
 	read1 := e2eReader{token: readerToken, project: "default"}
 	read2 := e2eReader{token: readerToken, project: "p2"}
 	if err := store.Close(); err != nil {
@@ -168,6 +169,16 @@ func TestStorageGatewayE2E(t *testing.T) {
 		&p2,
 		http.StatusOK,
 	)
+	jsonAPI(
+		t,
+		client,
+		http.MethodPut,
+		fmt.Sprintf("%s/api/projects/%s/members/%d", base, p2.ID, readerUserID),
+		adminCookie,
+		map[string]string{"role": "viewer"},
+		nil,
+		http.StatusOK,
+	)
 	var issued struct {
 		Value string `json:"value"`
 	}
@@ -188,7 +199,7 @@ func TestStorageGatewayE2E(t *testing.T) {
 		http.MethodPost,
 		base+"/api/users",
 		adminCookie,
-		map[string]string{"username": "viewer", "password": "viewer-password", "role": "viewer"},
+		map[string]string{"username": "viewer", "password": "viewer-password", "role": "user"},
 		nil,
 		http.StatusCreated,
 	)

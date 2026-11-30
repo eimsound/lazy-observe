@@ -93,14 +93,16 @@ const (
 // routePolicy declaratively expresses the orthogonal security attributes of
 // one gateway route right at its registration point.
 type routePolicy struct {
-	auth                authMode
-	role                routeRole
-	csrf                bool
-	projectScope        bool
-	allowWhenMustChange bool
-	browserIngestCORS   bool
-	ingestSignal        selfmetrics.Signal
-	hasIngestSignal     bool
+	auth                   authMode
+	role                   routeRole
+	csrf                   bool
+	projectScope           bool
+	projectIDParam         bool
+	projectScopeIfNonAdmin bool
+	allowWhenMustChange    bool
+	browserIngestCORS      bool
+	ingestSignal           selfmetrics.Signal
+	hasIngestSignal        bool
 }
 
 func projectIngestPolicy(signal selfmetrics.Signal) routePolicy {
@@ -151,6 +153,31 @@ func validateRoutePolicy(method, routePath string, p routePolicy) {
 	if p.projectScope &&
 		(p.auth == authPublic || p.auth == authProjectToken || p.auth == authUploadToken || p.auth == authMetricsScrapeToken) {
 		panic(fmt.Sprintf("gateway: route %s %s sets projectScope with incompatible auth mode", method, routePath))
+	}
+	if p.projectScope && p.projectIDParam {
+		panic(fmt.Sprintf("gateway: route %s %s sets both projectScope and projectIDParam", method, routePath))
+	}
+	if p.projectIDParam && !p.auth.isUserBearing() {
+		panic(fmt.Sprintf("gateway: route %s %s sets projectIDParam without user authentication", method, routePath))
+	}
+	if p.projectIDParam && !strings.Contains(routePath, "/:id") {
+		panic(fmt.Sprintf("gateway: route %s %s sets projectIDParam without :id parameter", method, routePath))
+	}
+	if (routePath == "/api/projects/:id" || strings.HasPrefix(routePath, "/api/projects/:id/")) && !p.projectIDParam {
+		panic(fmt.Sprintf("gateway: project-id route %s %s must set projectIDParam", method, routePath))
+	}
+	if p.projectScopeIfNonAdmin &&
+		(p.projectScope || p.projectIDParam || p.role != roleMember || !p.auth.isUserBearing()) {
+		panic(
+			fmt.Sprintf(
+				"gateway: route %s %s sets projectScopeIfNonAdmin outside member-scoped user route",
+				method,
+				routePath,
+			),
+		)
+	}
+	if p.role == roleMember && !p.projectScope && !p.projectIDParam && !p.projectScopeIfNonAdmin {
+		panic(fmt.Sprintf("gateway: route %s %s requires roleMember without project scope", method, routePath))
 	}
 	if p.browserIngestCORS && p.auth != authProjectToken {
 		panic(
@@ -237,8 +264,9 @@ func toAnyHandlers(handlers []fiber.Handler) []any {
 // deterministic security pipeline:
 //  1. Credential classification & authentication (+ must_change_password gate)
 //  2. Double-submit CSRF enforcement (when authenticated via session cookie)
-//  3. Whitelist RBAC role check (before project lookup to fail closed)
-//  4. Project context resolution (X-LO-Project, fail-closed 404/503)
+//  3. Global roleAdmin check (against subject.GlobalRole before project lookup)
+//  4. Project context & access resolution (X-LO-Project or :id, fail-closed 404/403/503)
+//  5. Per-project roleMember check (against resolved effectiveRole)
 func (g *Gateway) policyMiddleware(policy routePolicy) fiber.Handler {
 	if policy.auth == authPublic {
 		return nil
@@ -253,7 +281,7 @@ func (g *Gateway) policyMiddleware(policy routePolicy) fiber.Handler {
 			return g.metricsScrapeTokenMiddleware(c)
 		}
 
-		user, authBySession, err := g.authenticateUser(c, policy)
+		user, subject, authBySession, err := g.authenticateUser(c, policy)
 		if err != nil {
 			if errors.Is(err, errResponseWritten) {
 				return nil
@@ -267,6 +295,7 @@ func (g *Gateway) policyMiddleware(policy routePolicy) fiber.Handler {
 			})
 		}
 		c.Locals(userLocal, user)
+		c.Locals(subjectLocal, subject)
 
 		if policy.csrf && authBySession {
 			if !g.checkCSRF(c) {
@@ -274,64 +303,121 @@ func (g *Gateway) policyMiddleware(policy routePolicy) fiber.Handler {
 			}
 		}
 
-		if !roleSatisfies(user.Role, policy.role) {
+		if policy.role == roleAdmin && subject.GlobalRole != meta.RoleAdmin {
 			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "forbidden"})
 		}
 
-		if policy.projectScope {
-			return g.resolveRequestProject(c)
+		switch {
+		case policy.projectScope:
+			if err := g.resolveRequestProjectAccessBySlug(c, subject); err != nil {
+				if errors.Is(err, errResponseWritten) {
+					return nil
+				}
+				return err
+			}
+		case policy.projectIDParam:
+			projectID, ok := parsePositiveInt(c.Params("id"))
+			if !ok {
+				return badRequest(c)
+			}
+			if err := g.resolveRequestProjectAccessByID(c, subject, projectID); err != nil {
+				if errors.Is(err, errResponseWritten) {
+					return nil
+				}
+				return err
+			}
+		case policy.projectScopeIfNonAdmin:
+			if subject.GlobalRole != meta.RoleAdmin ||
+				(subject.TokenScope != "" && subject.TokenScope != meta.TokenScopeAllAccessible) {
+				if err := g.resolveRequestProjectAccessBySlug(c, subject); err != nil {
+					if errors.Is(err, errResponseWritten) {
+						return nil
+					}
+					return err
+				}
+			}
 		}
+
+		if policy.role == roleMember {
+			effectiveRole := currentProjectAccess(c).EffectiveRole
+			if policy.projectScopeIfNonAdmin &&
+				subject.GlobalRole == meta.RoleAdmin &&
+				(subject.TokenScope == "" || subject.TokenScope == meta.TokenScopeAllAccessible) {
+				effectiveRole = meta.RoleAdmin
+			}
+			if !roleSatisfies(effectiveRole, roleMember) {
+				return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "forbidden"})
+			}
+		}
+
 		return c.Next()
 	}
 }
 
-func (g *Gateway) authenticateUser(c fiber.Ctx, policy routePolicy) (meta.UserInfo, bool, error) {
+func (g *Gateway) authenticateUser(
+	c fiber.Ctx,
+	policy routePolicy,
+) (meta.UserInfo, account.AccessSubject, bool, error) {
 	switch policy.auth {
 	case authSessionOnly:
 		u, err := g.authenticateSessionCookie(c)
-		return u, true, err
+		if err != nil {
+			return meta.UserInfo{}, account.AccessSubject{}, true, err
+		}
+		return u, account.AccessSubject{UserID: u.ID, GlobalRole: u.Role}, true, nil
 
 	case authUserTokenOnly:
 		cred := classifyBearer(c)
 		switch cred.kind {
 		case bearerNone:
-			return meta.UserInfo{}, false, unauthorized(c)
+			return meta.UserInfo{}, account.AccessSubject{}, false, unauthorized(c)
 		case bearerUserToken:
-			u, err := g.authenticateUserToken(c, cred.token)
-			return u, false, err
+			u, subject, err := g.authenticateScopedUserToken(c, cred.token)
+			return u, subject, false, err
 		default:
-			return meta.UserInfo{}, false, rejectNonQueryBearer(c, cred)
+			return meta.UserInfo{}, account.AccessSubject{}, false, rejectNonQueryBearer(c, cred)
 		}
 
 	case authUser:
 		cred := classifyBearer(c)
 		switch cred.kind {
 		case bearerUserToken:
-			u, err := g.authenticateUserToken(c, cred.token)
-			return u, false, err
+			u, subject, err := g.authenticateScopedUserToken(c, cred.token)
+			return u, subject, false, err
 		case bearerNone:
 			u, err := g.authenticateSessionCookie(c)
-			return u, true, err
+			if err != nil {
+				return meta.UserInfo{}, account.AccessSubject{}, true, err
+			}
+			return u, account.AccessSubject{UserID: u.ID, GlobalRole: u.Role}, true, nil
 		default:
-			return meta.UserInfo{}, false, rejectNonQueryBearer(c, cred)
+			return meta.UserInfo{}, account.AccessSubject{}, false, rejectNonQueryBearer(c, cred)
 		}
 
 	default:
-		return meta.UserInfo{}, false, unauthorized(c)
+		return meta.UserInfo{}, account.AccessSubject{}, false, unauthorized(c)
 	}
 }
 
-func (g *Gateway) authenticateUserToken(c fiber.Ctx, token string) (meta.UserInfo, error) {
-	u, err := g.account.AuthenticateUserToken(c.Context(), token)
+func (g *Gateway) authenticateScopedUserToken(
+	c fiber.Ctx,
+	token string,
+) (meta.UserInfo, account.AccessSubject, error) {
+	if g.account == nil {
+		_ = c.Status(fiber.StatusServiceUnavailable).
+			JSON(fiber.Map{"error": "authentication temporarily unavailable"})
+		return meta.UserInfo{}, account.AccessSubject{}, errResponseWritten
+	}
+	authTok, err := g.account.AuthenticateScopedUserToken(c.Context(), token)
 	if err != nil {
 		if account.Code(err) == account.CodeInvalidCredentials {
-			return meta.UserInfo{}, unauthorized(c)
+			return meta.UserInfo{}, account.AccessSubject{}, unauthorized(c)
 		}
 		_ = c.Status(fiber.StatusServiceUnavailable).
 			JSON(fiber.Map{"error": "authentication temporarily unavailable"})
-		return meta.UserInfo{}, errResponseWritten
+		return meta.UserInfo{}, account.AccessSubject{}, errResponseWritten
 	}
-	return accountUserInfo(u), nil
+	return accountUserInfo(authTok.User), authTok.Subject, nil
 }
 
 func (g *Gateway) authenticateSessionCookie(c fiber.Ctx) (meta.UserInfo, error) {
@@ -374,9 +460,9 @@ func roleSatisfies(actual string, required routeRole) bool {
 	case roleAny:
 		return true
 	case roleMember:
-		return actual == "admin" || actual == "member"
+		return actual == meta.RoleAdmin || actual == meta.ProjectRoleMember
 	case roleAdmin:
-		return actual == "admin"
+		return actual == meta.RoleAdmin
 	default:
 		return false
 	}
@@ -427,26 +513,64 @@ func requestedProjectSlug(c fiber.Ctx) string {
 	return slug
 }
 
-func (g *Gateway) resolveRequestProject(c fiber.Ctx) error {
-	if g.store == nil {
-		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "project store unavailable"})
+func (g *Gateway) resolveRequestProjectAccessBySlug(c fiber.Ctx, subject account.AccessSubject) error {
+	if g.account == nil {
+		_ = c.Status(fiber.StatusServiceUnavailable).
+			JSON(fiber.Map{"error": "project lookup temporarily unavailable"})
+		return errResponseWritten
 	}
 	slug := requestedProjectSlug(c)
-	p, err := g.store.ProjectBySlug(c.Context(), slug)
+	access, err := g.account.ResolveProjectAccessBySlug(c.Context(), subject, slug)
 	if err != nil {
-		if meta.IsNotFound(err) {
-			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{
-				"code":  "project_not_found",
-				"error": "project not found",
-			})
-		}
-		g.logger.Warn("project lookup failed", "project_slug", slug, "error", err)
-		return c.Status(fiber.StatusServiceUnavailable).
-			JSON(fiber.Map{"error": "project lookup temporarily unavailable"})
+		return g.writeProjectAccessError(c, "project_slug", slug, err)
 	}
-	if p.ID <= 0 {
+	return storeResolvedProjectAccess(c, access)
+}
+
+func (g *Gateway) resolveRequestProjectAccessByID(
+	c fiber.Ctx,
+	subject account.AccessSubject,
+	projectID int,
+) error {
+	if g.account == nil {
+		_ = c.Status(fiber.StatusServiceUnavailable).
+			JSON(fiber.Map{"error": "project lookup temporarily unavailable"})
+		return errResponseWritten
+	}
+	access, err := g.account.ResolveProjectAccessByID(c.Context(), subject, projectID)
+	if err != nil {
+		return g.writeProjectAccessError(c, "project_id", projectID, err)
+	}
+	return storeResolvedProjectAccess(c, access)
+}
+
+func storeResolvedProjectAccess(c fiber.Ctx, access account.ProjectAccess) error {
+	if access.Project.ID <= 0 {
 		return fiber.NewError(fiber.StatusInternalServerError, "project context is missing")
 	}
-	c.Locals(projectLocal, p)
-	return c.Next()
+	c.Locals(projectLocal, access.Project)
+	c.Locals(projectAccessLocal, access)
+	return nil
+}
+
+func (g *Gateway) writeProjectAccessError(c fiber.Ctx, key string, value any, err error) error {
+	switch account.Code(err) {
+	case account.CodeProjectNotFound:
+		_ = c.Status(fiber.StatusNotFound).JSON(fiber.Map{
+			"code":  string(account.CodeProjectNotFound),
+			"error": "project not found",
+		})
+		return errResponseWritten
+	case account.CodeProjectForbidden:
+		_ = c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+			"code":  string(account.CodeProjectForbidden),
+			"error": "project access forbidden",
+		})
+		return errResponseWritten
+	default:
+		g.logger.Warn("project lookup failed", key, value, "error", err)
+		_ = c.Status(fiber.StatusServiceUnavailable).
+			JSON(fiber.Map{"error": "project lookup temporarily unavailable"})
+		return errResponseWritten
+	}
 }

@@ -387,9 +387,9 @@ func TestMetricsEndpointModesAndSecurityBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	viewerCookie := sessionCookie(t, store, "metrics-viewer", "password-123", "viewer")
-	memberCookie := sessionCookie(t, store, "metrics-member", "password-123", "member")
-	adminCookie := sessionCookie(t, store, "metrics-admin", "password-123", "admin")
+	viewerCookie := projectSessionCookie(t, store, project.ID, "metrics-viewer", "password-123", meta.ProjectRoleViewer)
+	memberCookie := projectSessionCookie(t, store, project.ID, "metrics-member", "password-123", meta.ProjectRoleMember)
+	adminCookie := sessionCookie(t, store, "metrics-admin", "password-123", meta.RoleAdmin)
 	adminID := mustUserID(t, store, "metrics-admin")
 	_, adminToken, err := store.CreateUserAPIToken(ctx, adminID, "metrics-admin-tok")
 	if err != nil {

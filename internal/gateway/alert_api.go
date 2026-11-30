@@ -512,7 +512,7 @@ func (g *Gateway) listChannels(c fiber.Ctx) error {
 		return apiError(c, e)
 	}
 	u, _ := c.Locals(userLocal).(meta.UserInfo)
-	if u.Role != "admin" {
+	if u.Role != meta.RoleAdmin {
 		return c.JSON(toNotificationChannelSummaryResponses(v))
 	}
 	return c.JSON(toNotificationChannelResponses(v))

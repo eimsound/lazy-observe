@@ -12,15 +12,15 @@
 
 - 必须使用用户 API Token（前缀 `lou_`），通过 `Authorization: Bearer lou_...` 发送；
 - 必须通过 `X-LO-Project: <project-slug>` 请求头指定项目（未传时默认查询 `default` 项目）；
-- 一个数据源实例对应一个项目。如需在 Grafana 或 Perses 中查看多个项目，请为每个项目分别配置一条数据源（更换 `X-LO-Project` 即可，可复用同一只读用户的 `lou_` Token）；
+- 一个数据源实例对应一个项目。如需在 Grafana 或 Perses 中查看多个项目，请为每个项目分别配置一条数据源（更换 `X-LO-Project` 即可），确保该集成账号已加入目标项目（`viewer` 或 `member`，或全局 `admin`），创建 `lou_` Token 时也可按需限定 `selected_projects`；
 - 严禁使用项目 API Token（`lo_`）或 Source Map 上传 Token（`los_`）：
   - 项目 API Token 会嵌入浏览器页面，只允许遥测写入；任何读接口收到 `lo_` Token 均返回 `403 Forbidden`（`code: ingest_only_token`）；
   - Source Map 上传 Token 收到读请求时返回 `403 Forbidden`（`code: upload_only_token`）。
 
 ### 创建只读用户 API Token
 
-1. 建议管理员先创建一个 `viewer` 角色的专用集成账号（例如 `grafana-reader`），避免将 `admin` 权限暴露给外部看板工具；
-2. 以该账号登录 Web UI，通过右上角用户菜单进入“账户设置”（`/account`）→ 个人 API Token 创建 Token；或在已登录会话中附带 `X-CSRF-Token` 调用 `POST /api/auth/tokens` 创建；
+1. 建议管理员先创建一个全局角色为 `user` 的专用集成账号（例如 `grafana-reader`），避免将 `admin` 权限暴露给外部看板工具，并在目标项目下将其加为 `viewer` 成员（`PUT /api/projects/:id/members/:userID`）；
+2. 以该账号登录 Web UI，通过右上角用户菜单进入“账户设置”（`/account`）→ 个人 API Token 创建 Token；或在已登录会话中附带 `X-CSRF-Token` 调用 `POST /api/auth/tokens` 创建（可选传 `project_scope: "selected_projects"` 与 `project_ids` 将 Token 范围收窄到指定项目）；
 3. 妥善保存仅展示一次的 `lou_...` 密钥，通过环境变量或 Secret 注入 Grafana 或 Perses，切勿明文提交到 Git 仓库。
 
 ## 2. 网关真实暴露的三类查询端点
@@ -225,6 +225,8 @@ curl -fsS -G "${LO_URL}/api/traces/search" \
 | --- | --- | --- |
 | `403` 且响应含 `code: ingest_only_token` | 误用了项目摄取 Token（`lo_...`） | 在“账户设置 → 个人 API Token”（`/account`）生成 `lou_...` 用户 API Token |
 | `403` 且响应含 `code: upload_only_token` | 误用了 Source Map 上传 Token（`los_...`） | 改为使用 `lou_...` 用户 API Token |
+| `403` 且响应含 `code: project_forbidden` | 用户尚未加入目标项目，或 `lou_...` Token 限定了其他项目子集（`selected_projects`） | 将用户加入目标项目（`PUT /api/projects/:id/members/:userID`），或签发包含目标项目 ID 的 Token |
+| `404` 且响应含 `code: project_not_found` | `X-LO-Project` 指定的项目 slug 不存在 | 核对 `X-LO-Project` 为已存在项目的 slug |
 | `401 unauthorized` | 缺失 `Authorization` 头、Token 已被吊销或拼写错误 | 检查是否带 `Bearer ` 前缀及 Token 是否有效 |
 | `404`（访问 `/select/logsql/...` 或 `/api/services`） | 插件直连网关，未经过路径重写代理 | 按第 3 节部署反向代理，将路径映射至 `/api/v1/logs/*` 与 `/api/traces/*` |
 | `404`（Grafana 测试连接时部分扩展探测报错） | Grafana 调用了未注册的 `/api/v1/status/buildinfo`、`/api/v1/metadata` 或 `/api/v1/rules` | 属于预期行为；直接在 Explore 执行 `up` 等查询验证即可 |

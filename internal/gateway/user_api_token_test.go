@@ -9,11 +9,12 @@ import (
 	"testing"
 
 	"github.com/eimsound/lazy-observe/internal/management"
+	"github.com/eimsound/lazy-observe/internal/meta"
 )
 
 func TestUserAPITokenAPIAndBearerAuthentication(t *testing.T) {
 	store := testStore(t)
-	cookie := sessionCookie(t, store, "api-user", "password", "member")
+	cookie := sessionCookie(t, store, "api-user", "password", meta.RoleUser)
 	app := newMetadataTestGateway(store, Config{Tokens: store, Store: store, Management: management.New(store)}).App()
 
 	request := func(method, target, body string, session *http.Cookie, bearer string) *http.Response {
@@ -101,8 +102,11 @@ func TestUserAPITokenQueriesSelectedProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u, err := store.CreateUser(t.Context(), "query-user", "password", "viewer")
+	u, err := store.CreateUser(t.Context(), "query-user", "password", meta.RoleUser)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertProjectMember(t.Context(), project.ID, u.ID, meta.ProjectRoleViewer); err != nil {
 		t.Fatal(err)
 	}
 	_, token, err := store.CreateUserAPIToken(t.Context(), u.ID, "query-cli")

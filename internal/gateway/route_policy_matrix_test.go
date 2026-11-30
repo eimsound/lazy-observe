@@ -13,6 +13,7 @@ import (
 	"github.com/eimsound/lazy-observe/internal/blob"
 	"github.com/eimsound/lazy-observe/internal/management"
 	"github.com/eimsound/lazy-observe/internal/meta"
+	"github.com/eimsound/lazy-observe/internal/selfmetrics"
 	"github.com/gofiber/fiber/v3"
 )
 
@@ -79,6 +80,11 @@ func TestAllRegisteredRoutesHaveExplicitDeclarativePolicy(t *testing.T) {
 				key := reg.method + " " + reg.path
 				if !seen[key] {
 					t.Errorf("declarative route %s was not registered on Fiber app", key)
+				}
+				if reg.path == "/api/projects/:id" || strings.HasPrefix(reg.path, "/api/projects/:id/") {
+					if !reg.policy.projectIDParam {
+						t.Errorf("route %s %s must declare projectIDParam: true", reg.method, reg.path)
+					}
 				}
 			}
 
@@ -163,6 +169,59 @@ func TestRoutePolicyValidationPanicsOnInvalidCombinations(t *testing.T) {
 			path:   "/bad",
 			policy: routePolicy{auth: authMetricsScrapeToken, projectScope: true},
 		},
+		{
+			name:   "both projectScope and projectIDParam",
+			method: fiber.MethodGet,
+			path:   "/api/projects/:id",
+			policy: routePolicy{auth: authUser, projectScope: true, projectIDParam: true},
+		},
+		{
+			name:   "projectIDParam without user auth",
+			method: fiber.MethodPost,
+			path:   "/api/projects/:id",
+			policy: routePolicy{
+				auth:            authProjectToken,
+				projectIDParam:  true,
+				ingestSignal:    selfmetrics.SignalMetrics,
+				hasIngestSignal: true,
+			},
+		},
+		{
+			name:   "projectIDParam without :id parameter",
+			method: fiber.MethodGet,
+			path:   "/api/other",
+			policy: routePolicy{auth: authUser, projectIDParam: true},
+		},
+		{
+			name:   "/api/projects/:id without projectIDParam",
+			method: fiber.MethodGet,
+			path:   "/api/projects/:id",
+			policy: routePolicy{auth: authUser},
+		},
+		{
+			name:   "/api/projects/:id/* without projectIDParam",
+			method: fiber.MethodGet,
+			path:   "/api/projects/:id/members",
+			policy: routePolicy{auth: authUser, role: roleAdmin},
+		},
+		{
+			name:   "projectScopeIfNonAdmin outside member route",
+			method: fiber.MethodGet,
+			path:   "/api/channels",
+			policy: routePolicy{auth: authUser, role: roleAny, projectScopeIfNonAdmin: true},
+		},
+		{
+			name:   "projectScopeIfNonAdmin combined with projectScope",
+			method: fiber.MethodGet,
+			path:   "/api/channels",
+			policy: routePolicy{auth: authUser, role: roleMember, projectScope: true, projectScopeIfNonAdmin: true},
+		},
+		{
+			name:   "roleMember without project scope",
+			method: fiber.MethodPost,
+			path:   "/api/no-project",
+			policy: routePolicy{auth: authUser, role: roleMember},
+		},
 	}
 
 	for _, tc := range cases {
@@ -177,9 +236,18 @@ func TestRoutePolicyValidationPanicsOnInvalidCombinations(t *testing.T) {
 	}
 }
 
-func samplePathForRoute(pattern string) string {
+func samplePathForRoute(pattern string, projectID, missingProjectID, userID int) string {
+	idValue := "999999"
+	if strings.Contains(pattern, "/api/projects/:id") {
+		if missingProjectID > 0 {
+			idValue = strconv.Itoa(missingProjectID)
+		} else {
+			idValue = strconv.Itoa(projectID)
+		}
+	}
 	replacer := strings.NewReplacer(
-		":id", "999999",
+		":id", idValue,
+		":userID", strconv.Itoa(userID),
 		":tokenID", "999999",
 		":release", "v1.0.0",
 		":session_id", "session-1",
@@ -222,6 +290,14 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 	if err != nil {
 		t.Fatal(err)
 	}
+	disposableProject, err := store.CreateProject(ctx, "Matrix Disposable Token", "matrix-disposable-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	disposableSessionProject, err := store.CreateProject(ctx, "Matrix Disposable Session", "matrix-disposable-session")
+	if err != nil {
+		t.Fatal(err)
+	}
 	projectToken, err := store.CreateProjectAPIToken(ctx, project.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -231,19 +307,48 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 		t.Fatal(err)
 	}
 
-	viewerCookie := sessionCookie(t, store, "matrix-viewer", "password-123", "viewer")
-	memberCookie := sessionCookie(t, store, "matrix-member", "password-123", "member")
-	adminCookie := sessionCookie(t, store, "matrix-admin", "password-123", "admin")
+	viewerCookie := projectSessionCookie(t, store, project.ID, "matrix-viewer", "password-123", meta.ProjectRoleViewer)
+	memberCookie := projectSessionCookie(t, store, project.ID, "matrix-member", "password-123", meta.ProjectRoleMember)
+	unassignedCookie := sessionCookie(t, store, "matrix-unassigned", "password-123", meta.RoleUser)
+	adminCookie := sessionCookie(t, store, "matrix-admin", "password-123", meta.RoleAdmin)
 
 	viewerID := mustUserID(t, store, "matrix-viewer")
 	memberID := mustUserID(t, store, "matrix-member")
+	unassignedID := mustUserID(t, store, "matrix-unassigned")
 	adminID := mustUserID(t, store, "matrix-admin")
+
+	if _, err := store.UpsertProjectMember(ctx, disposableProject.ID, viewerID, meta.ProjectRoleViewer); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertProjectMember(ctx, disposableProject.ID, memberID, meta.ProjectRoleMember); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertProjectMember(
+		ctx,
+		disposableSessionProject.ID,
+		viewerID,
+		meta.ProjectRoleViewer,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertProjectMember(
+		ctx,
+		disposableSessionProject.ID,
+		memberID,
+		meta.ProjectRoleMember,
+	); err != nil {
+		t.Fatal(err)
+	}
 
 	_, viewerToken, err := store.CreateUserAPIToken(ctx, viewerID, "matrix-viewer-tok")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, memberToken, err := store.CreateUserAPIToken(ctx, memberID, "matrix-member-tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, unassignedToken, err := store.CreateUserAPIToken(ctx, unassignedID, "matrix-unassigned-tok")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,8 +477,12 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 				code == "ingest_only_token" ||
 				code == "upload_only_token" ||
 				code == "source_map_upload_token_required" ||
+				code == "project_forbidden" ||
 				strings.Contains(body, `"forbidden"`)) {
 			t.Errorf("%s: unexpectedly rejected by route policy with 403 code=%q body=%s", label, code, body)
+		}
+		if status == http.StatusNotFound && code == "project_not_found" {
+			t.Errorf("%s: unexpectedly rejected with project_not_found body=%s", label, body)
 		}
 	}
 
@@ -382,7 +491,11 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 		if method == routeMethodAll {
 			method = fiber.MethodGet
 		}
-		target := samplePathForRoute(reg.path)
+		routeProjectID := project.ID
+		if method == fiber.MethodDelete && reg.path == "/api/projects/:id" {
+			routeProjectID = disposableProject.ID
+		}
+		target := samplePathForRoute(reg.path, routeProjectID, 0, unassignedID)
 		policy := reg.policy
 		// Skip logout for the shared flagged/admin session mutation or use a dedicated disposable session.
 		t.Run(reg.method+" "+reg.path, func(t *testing.T) {
@@ -436,24 +549,26 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 				t.Fatalf("unhandled authMode %v", policy.auth)
 			}
 
-			// 4. User API token (lou_...) across viewer / member / admin
+			// 4. User API token (lou_...) across viewer / member / unassigned / admin
 			userTokens := []struct {
+				label string
 				role  string
 				token string
 			}{
-				{"viewer", viewerToken},
-				{"member", memberToken},
-				{"admin", adminToken},
+				{"viewer", meta.ProjectRoleViewer, viewerToken},
+				{"member", meta.ProjectRoleMember, memberToken},
+				{"unassigned", "", unassignedToken},
+				{"admin", meta.RoleAdmin, adminToken},
 			}
 			for _, ut := range userTokens {
 				status, code, body = doReq(method, target, withBearer(ut.token, "default"))
 				switch policy.auth {
 				case authProjectToken:
-					assertDenied(t, "user token "+ut.role, status, code, body, http.StatusUnauthorized, "")
+					assertDenied(t, "user token "+ut.label, status, code, body, http.StatusUnauthorized, "")
 				case authUploadToken:
 					assertDenied(
 						t,
-						"user token "+ut.role,
+						"user token "+ut.label,
 						status,
 						code,
 						body,
@@ -461,33 +576,52 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 						"source_map_upload_token_required",
 					)
 				case authMetricsScrapeToken:
-					assertDenied(t, "user token "+ut.role, status, code, body, http.StatusUnauthorized, "")
+					assertDenied(t, "user token "+ut.label, status, code, body, http.StatusUnauthorized, "")
 				case authSessionOnly:
-					assertDenied(t, "user token "+ut.role, status, code, body, http.StatusUnauthorized, "")
+					assertDenied(t, "user token "+ut.label, status, code, body, http.StatusUnauthorized, "")
 				case authUser, authUserTokenOnly:
-					if !roleSatisfies(ut.role, policy.role) {
-						assertDenied(t, "user token "+ut.role, status, code, body, http.StatusForbidden, "")
-					} else {
-						assertPassedPolicy(t, "user token "+ut.role, status, code, body)
+					switch {
+					case policy.role == roleAdmin && ut.role != meta.RoleAdmin:
+						assertDenied(t, "user token "+ut.label, status, code, body, http.StatusForbidden, "")
+					case ut.label == "unassigned" && (policy.projectScope || policy.projectIDParam || policy.projectScopeIfNonAdmin):
+						assertDenied(
+							t,
+							"user token "+ut.label,
+							status,
+							code,
+							body,
+							http.StatusForbidden,
+							"project_forbidden",
+						)
+					case !roleSatisfies(ut.role, policy.role):
+						assertDenied(t, "user token "+ut.label, status, code, body, http.StatusForbidden, "")
+					default:
+						assertPassedPolicy(t, "user token "+ut.label, status, code, body)
 					}
 				default:
 					t.Fatalf("unhandled authMode %v", policy.auth)
 				}
 			}
 
-			// 5. Session cookie across viewer / member / admin (with & without CSRF)
+			// 5. Session cookie across viewer / member / unassigned / admin (with & without CSRF)
 			// For /api/auth/logout, mint a fresh disposable session so shared cookies stay valid.
-			freshSession := func(role string) *http.Cookie {
+			freshSession := func(label string) *http.Cookie {
 				if reg.path == "/api/auth/logout" {
-					uID := map[string]int{"viewer": viewerID, "member": memberID, "admin": adminID}[role]
+					uID := map[string]int{
+						"viewer":     viewerID,
+						"member":     memberID,
+						"unassigned": unassignedID,
+						"admin":      adminID,
+					}[label]
 					tok := metadataSession(t, store, uID, gw.now(), gw.now().Add(sessionTTL))
 					return &http.Cookie{Name: "lo_session", Value: tok}
 				}
 				return map[string]*http.Cookie{
-					"viewer": viewerCookie,
-					"member": memberCookie,
-					"admin":  adminCookie,
-				}[role]
+					"viewer":     viewerCookie,
+					"member":     memberCookie,
+					"unassigned": unassignedCookie,
+					"admin":      adminCookie,
+				}[label]
 			}
 
 			if policy.auth == authUserTokenOnly || policy.auth == authMetricsScrapeToken {
@@ -503,21 +637,49 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 			}
 
 			if policy.auth.supportsSessionCookie() {
+				sessionTarget := target
+				if method == fiber.MethodDelete && reg.path == "/api/projects/:id" {
+					sessionTarget = samplePathForRoute(reg.path, disposableSessionProject.ID, 0, unassignedID)
+				}
 				if policy.csrf && isMutatingMethod(method) {
-					status, code, body = doReq(method, target, withSession(freshSession("admin"), false, "default"))
+					status, code, body = doReq(
+						method,
+						sessionTarget,
+						withSession(freshSession("admin"), false, "default"),
+					)
 					assertDenied(t, "missing CSRF", status, code, body, http.StatusForbidden, "csrf_failed")
 				}
-				for _, role := range []string{"viewer", "member", "admin"} {
-					if reg.path == "/api/auth/password" && role == "admin" {
-						// Do not mutate shared admin password; use empty body which fails validation after auth/CSRF.
-						status, code, body = doReq(method, target, withSession(freshSession(role), true, "default"))
-					} else {
-						status, code, body = doReq(method, target, withSession(freshSession(role), true, "default"))
-					}
-					if !roleSatisfies(role, policy.role) {
-						assertDenied(t, "session "+role, status, code, body, http.StatusForbidden, "")
-					} else {
-						assertPassedPolicy(t, "session "+role, status, code, body)
+				for _, sess := range []struct {
+					label string
+					role  string
+				}{
+					{"viewer", meta.ProjectRoleViewer},
+					{"member", meta.ProjectRoleMember},
+					{"unassigned", ""},
+					{"admin", meta.RoleAdmin},
+				} {
+					status, code, body = doReq(
+						method,
+						sessionTarget,
+						withSession(freshSession(sess.label), true, "default"),
+					)
+					switch {
+					case policy.role == roleAdmin && sess.role != meta.RoleAdmin:
+						assertDenied(t, "session "+sess.label, status, code, body, http.StatusForbidden, "")
+					case sess.label == "unassigned" && (policy.projectScope || policy.projectIDParam || policy.projectScopeIfNonAdmin):
+						assertDenied(
+							t,
+							"session "+sess.label,
+							status,
+							code,
+							body,
+							http.StatusForbidden,
+							"project_forbidden",
+						)
+					case !roleSatisfies(sess.role, policy.role):
+						assertDenied(t, "session "+sess.label, status, code, body, http.StatusForbidden, "")
+					default:
+						assertPassedPolicy(t, "session "+sess.label, status, code, body)
 					}
 				}
 			}
@@ -576,6 +738,27 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 					withBearer(adminToken, "does-not-exist-"+strconv.Itoa(project.ID)),
 				)
 				assertDenied(t, "unknown project", status, code, body, http.StatusNotFound, "project_not_found")
+			}
+			if policy.projectScopeIfNonAdmin {
+				status, code, body = doReq(
+					method,
+					target,
+					withBearer(memberToken, "does-not-exist-"+strconv.Itoa(project.ID)),
+				)
+				assertDenied(
+					t,
+					"unknown project (non-admin)",
+					status,
+					code,
+					body,
+					http.StatusNotFound,
+					"project_not_found",
+				)
+			}
+			if policy.projectIDParam {
+				missingTarget := samplePathForRoute(reg.path, routeProjectID, 99999999, unassignedID)
+				status, code, body = doReq(method, missingTarget, withBearer(adminToken, ""))
+				assertDenied(t, "unknown project by id", status, code, body, http.StatusNotFound, "project_not_found")
 			}
 		})
 	}

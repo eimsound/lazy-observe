@@ -21,7 +21,7 @@ func TestCredentialsAreStoredAsDigests(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		user, err := store.CreateUser(ctx, "digest-user", "password", "viewer")
+		user, err := store.CreateUser(ctx, "digest-user", "password", RoleUser)
 		if err != nil {
 			t.Fatal(err)
 		}

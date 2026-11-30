@@ -54,8 +54,17 @@ node_filesystem_size_bytes{mountpoint="/",fstype="ext4"} 1000
 	}
 	defaultProject, _ := store.CreateProject(ctx, "Default", "default")
 	p2, _ := store.CreateProject(ctx, "P2", "p2")
-	_, _ = store.CreateUser(ctx, "admin", "admin-password", "admin")
-	_, _ = store.CreateUser(ctx, "viewer", "viewer-password", "viewer")
+	_, _ = store.CreateUser(ctx, "admin", "admin-password", meta.RoleAdmin)
+	viewerUser, err := store.CreateUser(ctx, "viewer", "viewer-password", meta.RoleUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertProjectMember(ctx, defaultProject.ID, viewerUser.ID, meta.ProjectRoleViewer); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertProjectMember(ctx, p2.ID, viewerUser.ID, meta.ProjectRoleViewer); err != nil {
+		t.Fatal(err)
+	}
 	readerToken := userQueryToken(t, store, "scrape-reader")
 	defaultToken := e2eReader{token: readerToken, project: defaultProject.Slug}
 	p2Token := e2eReader{token: readerToken, project: p2.Slug}

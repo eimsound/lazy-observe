@@ -367,10 +367,12 @@ func TestListAccessibleProjects(t *testing.T) {
 	wantAlice := []account.ProjectAccess{
 		{
 			Project:       meta.ProjectInfo{ID: alpha.ID, Name: alpha.Name, Slug: alpha.Slug},
+			CreatedAt:     alpha.CreatedAt,
 			EffectiveRole: meta.ProjectRoleViewer,
 		},
 		{
 			Project:       meta.ProjectInfo{ID: beta.ID, Name: beta.Name, Slug: beta.Slug},
+			CreatedAt:     beta.CreatedAt,
 			EffectiveRole: meta.ProjectRoleMember,
 		},
 	}
@@ -388,6 +390,7 @@ func TestListAccessibleProjects(t *testing.T) {
 	wantIntersected := []account.ProjectAccess{
 		{
 			Project:       meta.ProjectInfo{ID: beta.ID, Name: beta.Name, Slug: beta.Slug},
+			CreatedAt:     beta.CreatedAt,
 			EffectiveRole: meta.ProjectRoleMember,
 		},
 	}

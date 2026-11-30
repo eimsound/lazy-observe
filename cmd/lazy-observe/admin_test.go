@@ -41,7 +41,7 @@ func adminResetFixture(t *testing.T, extraUsers ...string) (string, string, int)
 	}
 	for _, username := range extraUsers {
 		if _, err := store.CreateUser(
-			context.Background(), username, "old-"+username+"-password", "member",
+			context.Background(), username, "old-"+username+"-password", meta.RoleUser,
 		); err != nil {
 			_ = store.Close()
 			t.Fatal(err)

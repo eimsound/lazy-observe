@@ -31,7 +31,7 @@ lazy-observe is built for small, medium, and larger self-hosted teams that want 
   - **VictoriaLogs and VictoriaTraces.** On both reads and writes, the gateway removes and overwrites upstream `AccountID` and `ProjectID` tenant headers.
 - **Strict separation across three token types.** See the [version compatibility matrix](version-matrix.md):
   - **Project API token (`lo_`).** Embedded in SDK DSNs, including public browser pages, and restricted to telemetry ingestion. Any read route, including `/mcp` and `/api/system/info`, returns `403 ingest_only_token`.
-  - **User API token (`lou_`).** Bound to the user's current RBAC role (`admin`, `member`, or `viewer`) and paired with the `X-LO-Project` header for Grafana, Perses, MCP, and CLI tools. It cannot ingest telemetry.
+  - **User API token (`lou_`).** Bound to the issuing user (`admin` or `user` global role plus explicit per-project `member`/`viewer` memberships, optionally narrowed at creation to `selected_projects`) and paired with the `X-LO-Project` header for Grafana, Perses, MCP, and CLI tools. It cannot ingest telemetry.
   - **Source Map upload token (`los_`).** Stored in a separate database table as a project-level CI secret for `POST /api/releases/:release/sourcemaps`. This keeps public browser `lo_` tokens from tampering with release Source Maps and avoids putting personal `lou_` tokens in CI pipelines. Any other route returns `403 upload_only_token`.
 
 ### 1.4 Single-leader leased alert engine, durable outbox, and built-in Chinese IM channels

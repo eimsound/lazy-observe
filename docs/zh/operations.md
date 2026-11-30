@@ -229,7 +229,7 @@ curl -fsS http://127.0.0.1:3100/api/traces/services \
   -H 'X-LO-Project: default'
 ```
 
-使用管理员账号时，可额外查看 `GET /api/system/error-inbox` 确认错误 Inbox 无异常积压，并在 Web UI 中抽查历史 Issue、Replay 会话和 Source Map 列表。
+其中 `GET /api/system/info` 在任意已登录账号无项目权限时也可读取，而三类信号查询端点要求调用者为全局 `admin` 或拥有目标项目的显式 `member`/`viewer` 成员关系（且 `lou_` Token 范围包含该项目）。使用管理员账号时，可额外查看 `GET /api/system/error-inbox` 确认错误 Inbox 无异常积压，并在 Web UI 中抽查历史 Issue、Replay 会话和 Source Map 列表。
 
 ## 4. 版本升级与回滚
 

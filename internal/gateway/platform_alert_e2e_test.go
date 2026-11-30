@@ -28,8 +28,8 @@ func TestPlatformAlertPipelineRealStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	member := sessionCookie(t, store, "platform-member", "password", "member")
-	viewer := sessionCookie(t, store, "platform-viewer", "password", "viewer")
+	member := projectSessionCookie(t, store, project.ID, "platform-member", "password", meta.ProjectRoleMember)
+	viewer := projectSessionCookie(t, store, project.ID, "platform-viewer", "password", meta.ProjectRoleViewer)
 
 	notifications := make(chan alert.Notification, 16)
 	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

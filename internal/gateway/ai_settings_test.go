@@ -39,8 +39,8 @@ func dynamicAITestApp(t *testing.T) (*httptest.Server, *Gateway, *meta.Store, *h
 		t.Fatal(err)
 	}
 	store := testStore(t)
-	admin := sessionCookie(t, store, "ai-settings-admin", "password", "admin")
-	viewer := sessionCookie(t, store, "ai-settings-viewer", "password", "viewer")
+	admin := sessionCookie(t, store, "ai-settings-admin", "password", meta.RoleAdmin)
+	viewer := sessionCookie(t, store, "ai-settings-viewer", "password", meta.RoleUser)
 	gw := newMetadataTestGateway(store, Config{
 		Tokens: store, Store: store,
 		AISettingsStore: store,

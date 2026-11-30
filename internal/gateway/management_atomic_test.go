@@ -12,14 +12,15 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/eimsound/lazy-observe/internal/account"
 	"github.com/eimsound/lazy-observe/internal/management"
+	"github.com/eimsound/lazy-observe/internal/meta"
 	"github.com/eimsound/lazy-observe/internal/state"
 	"github.com/redis/go-redis/v9"
 )
 
 func TestAdminCreateUserRollsBackOnProfileConflict(t *testing.T) {
 	store := testStore(t)
-	admin := sessionCookie(t, store, "atomic-create-admin", "password", "admin")
-	existing, err := store.CreateUser(context.Background(), "email-owner", "password", "member")
+	admin := sessionCookie(t, store, "atomic-create-admin", "password", meta.RoleAdmin)
+	existing, err := store.CreateUser(context.Background(), "email-owner", "password", meta.RoleUser)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +34,7 @@ func TestAdminCreateUserRollsBackOnProfileConflict(t *testing.T) {
 		http.MethodPost,
 		"/api/users",
 		strings.NewReader(
-			`{"username":"must-roll-back","password":"password","role":"member","email":"occupied@example.com"}`,
+			`{"username":"must-roll-back","password":"password","role":"user","email":"occupied@example.com"}`,
 		),
 	)
 	req.Header.Set("Content-Type", "application/json")
@@ -61,8 +62,8 @@ func TestAdminCreateUserRollsBackOnProfileConflict(t *testing.T) {
 
 func TestAdminUpdateUserRollsBackOnProfileConflict(t *testing.T) {
 	store := testStore(t)
-	admin := sessionCookie(t, store, "atomic-update-admin", "password", "admin")
-	target, err := store.CreateUser(context.Background(), "before-update", "password", "member")
+	admin := sessionCookie(t, store, "atomic-update-admin", "password", meta.RoleAdmin)
+	target, err := store.CreateUser(context.Background(), "before-update", "password", meta.RoleUser)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +76,7 @@ func TestAdminUpdateUserRollsBackOnProfileConflict(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	owner, err := store.CreateUser(context.Background(), "update-email-owner", "password", "member")
+	owner, err := store.CreateUser(context.Background(), "update-email-owner", "password", meta.RoleUser)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +90,7 @@ func TestAdminUpdateUserRollsBackOnProfileConflict(t *testing.T) {
 		http.MethodPatch,
 		"/api/users/"+strconvI(target.ID),
 		strings.NewReader(
-			`{"username":"after-update","role":"viewer","display_name":"After Update","email":"update-occupied@example.com"}`,
+			`{"username":"after-update","role":"admin","display_name":"After Update","email":"update-occupied@example.com"}`,
 		),
 	)
 	req.Header.Set("Content-Type", "application/json")
@@ -108,7 +109,7 @@ func TestAdminUpdateUserRollsBackOnProfileConflict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.Username != "before-update" || updated.Role != "member" ||
+	if updated.Username != "before-update" || updated.Role != meta.RoleUser ||
 		updated.DisplayName != originalDisplayName || updated.Email != originalEmail {
 		t.Fatalf("failed update changed user: %#v", updated)
 	}
@@ -116,14 +117,14 @@ func TestAdminUpdateUserRollsBackOnProfileConflict(t *testing.T) {
 
 func TestAdminCreateUserPersistsDisplayName(t *testing.T) {
 	store := testStore(t)
-	admin := sessionCookie(t, store, "display-name-admin", "password", "admin")
+	admin := sessionCookie(t, store, "display-name-admin", "password", meta.RoleAdmin)
 	app := newMetadataTestGateway(store, Config{Tokens: store, Store: store, Management: management.New(store)}).App()
 
 	req := httptest.NewRequest(
 		http.MethodPost,
 		"/api/users",
 		strings.NewReader(
-			`{"username":"alice-ops","password":"password-123","role":"member","display_name":"Alice Ops","email":"alice@example.com"}`,
+			`{"username":"alice-ops","password":"password-123","role":"user","display_name":"Alice Ops","email":"alice@example.com"}`,
 		),
 	)
 	req.Header.Set("Content-Type", "application/json")
@@ -174,13 +175,13 @@ func TestAdminUserMutationsRevokeRedisSessionsAndProtectLastAdminViaHTTP(t *test
 	mgr := management.New(store).WithSessions(sessions)
 
 	admin, _, err := mgr.CreateUser(ctx, management.CreateUserInput{
-		Username: "sole-http-admin", Password: "password-123", Role: "admin",
+		Username: "sole-http-admin", Password: "password-123", Role: meta.RoleAdmin,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	target, _, err := mgr.CreateUser(ctx, management.CreateUserInput{
-		Username: "target-member", Password: "password-123", Role: "member",
+		Username: "target-member", Password: "password-123", Role: meta.RoleUser,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -233,7 +234,7 @@ func TestAdminUserMutationsRevokeRedisSessionsAndProtectLastAdminViaHTTP(t *test
 	req := httptest.NewRequest(
 		http.MethodPatch,
 		"/api/users/"+strconvI(admin.ID),
-		strings.NewReader(`{"role":"member"}`),
+		strings.NewReader(`{"role":"user"}`),
 	)
 	req.Header.Set("Content-Type", "application/json")
 	req.AddCookie(adminCookie)
@@ -276,11 +277,24 @@ func TestAdminUserMutationsRevokeRedisSessionsAndProtectLastAdminViaHTTP(t *test
 	}
 
 	// 3. Role downgrade via HTTP revokes target's Redis session.
+	req = httptest.NewRequest(
+		http.MethodPut,
+		"/api/users/"+strconvI(target.ID),
+		strings.NewReader(`{"role":"admin"}`),
+	)
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(adminCookie)
+	resp, err = app.Test(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("role promote status=%d want=200 err=%v", resp.StatusCode, err)
+	}
+	_ = resp.Body.Close()
+
 	targetCookie = login("target-member", "new-password-456")
 	req = httptest.NewRequest(
 		http.MethodPut,
 		"/api/users/"+strconvI(target.ID),
-		strings.NewReader(`{"role":"viewer"}`),
+		strings.NewReader(`{"role":"user"}`),
 	)
 	req.Header.Set("Content-Type", "application/json")
 	req.AddCookie(adminCookie)

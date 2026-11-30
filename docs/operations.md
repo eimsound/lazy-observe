@@ -229,7 +229,7 @@ curl -fsS http://127.0.0.1:3100/api/traces/services \
   -H 'X-LO-Project: default'
 ```
 
-With an administrator account, also check `GET /api/system/error-inbox` to confirm there is no unexpected backlog, and spot-check historical Issues, Replay sessions, and Source Map lists in the web UI.
+`/api/system/info` works for any signed-in user regardless of project membership, while signal query routes require either a global `admin` account or explicit `member`/`viewer` membership on the target project (and a `lou_` token whose scope includes it). With an administrator account, also check `GET /api/system/error-inbox` to confirm there is no unexpected backlog, and spot-check historical Issues, Replay sessions, and Source Map lists in the web UI.
 
 ## 4. Upgrades and rollbacks
 

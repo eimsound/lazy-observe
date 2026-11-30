@@ -709,12 +709,13 @@ func TestChannelsRBACMemberReadOnlyRedactedList(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.SetSecretBox(box)
-	if _, err := store.CreateProject(ctx, "RBAC", "rbac"); err != nil {
+	proj, err := store.CreateProject(ctx, "Default", "default")
+	if err != nil {
 		t.Fatal(err)
 	}
-	admin := sessionCookie(t, store, "ch-rbac-admin", "password", "admin")
-	member := sessionCookie(t, store, "ch-rbac-member", "password", "member")
-	viewer := sessionCookie(t, store, "ch-rbac-viewer", "password", "viewer")
+	admin := sessionCookie(t, store, "ch-rbac-admin", "password", meta.RoleAdmin)
+	member := projectSessionCookie(t, store, proj.ID, "ch-rbac-member", "password", meta.ProjectRoleMember)
+	viewer := projectSessionCookie(t, store, proj.ID, "ch-rbac-viewer", "password", meta.ProjectRoleViewer)
 
 	alerts := alertpkg.NewService(alertpkg.Config{
 		Store:          store,
@@ -796,10 +797,11 @@ func TestChannelsRBACMemberReadOnlyRedactedList(t *testing.T) {
 func TestUpdateSilenceAllowsClearingComment(t *testing.T) {
 	ctx := context.Background()
 	store := testStore(t)
-	if _, err := store.CreateProject(ctx, "SilenceProj", "silence-proj"); err != nil {
+	silenceProj, err := store.CreateProject(ctx, "SilenceProj", "silence-proj")
+	if err != nil {
 		t.Fatal(err)
 	}
-	member := sessionCookie(t, store, "silence-member", "password", "member")
+	member := projectSessionCookie(t, store, silenceProj.ID, "silence-member", "password", meta.ProjectRoleMember)
 	alerts := alertpkg.NewService(alertpkg.Config{
 		Store:          store,
 		GroupWait:      time.Millisecond,

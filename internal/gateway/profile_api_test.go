@@ -187,8 +187,20 @@ func TestProfileAPIEndToEndAndProjectIsolation(t *testing.T) {
 	if len(listing.Profiles) != 2 {
 		t.Fatalf("default listing count=%d", len(listing.Profiles))
 	}
-	viewer, err := store.CreateUser(context.Background(), "profile-viewer", "password", "viewer")
+	viewer, err := store.CreateUser(context.Background(), "profile-viewer", "password", meta.RoleUser)
 	if err != nil {
+		t.Fatal(err)
+	}
+	defaultProj, err := store.ProjectBySlug(context.Background(), "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertProjectMember(
+		context.Background(),
+		defaultProj.ID,
+		viewer.ID,
+		meta.ProjectRoleViewer,
+	); err != nil {
 		t.Fatal(err)
 	}
 	session := metadataSession(t, store, viewer.ID, time.Now(), time.Now().Add(time.Hour))

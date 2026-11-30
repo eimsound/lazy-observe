@@ -7,12 +7,13 @@ import (
 	"testing"
 
 	"github.com/eimsound/lazy-observe/internal/account"
+	"github.com/eimsound/lazy-observe/internal/meta"
 )
 
 type logoutFailsAccount struct{ unavailableTestAccount }
 
 func (logoutFailsAccount) AuthenticateSession(context.Context, string) (account.User, error) {
-	return account.User{ID: 1, Username: "u", Role: "member"}, nil
+	return account.User{ID: 1, Username: "u", Role: meta.RoleUser}, nil
 }
 
 func (logoutFailsAccount) Logout(context.Context, string, account.User) (account.AuditFacts, error) {

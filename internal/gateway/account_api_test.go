@@ -49,7 +49,7 @@ func auditList(t *testing.T, store *meta.Store, action string) []meta.AuditRecor
 
 func TestChangePasswordEndpoint(t *testing.T) {
 	store := testStore(t)
-	cookie := sessionCookie(t, store, "changer", "password", "member")
+	cookie := sessionCookie(t, store, "changer", "password", meta.RoleUser)
 	app := newTestGateway(Config{
 		Store: store, Tokens: store,
 		Account: testAccount(store, account.Options{LoginFailureDelay: noLoginFailureDelay}),
@@ -113,7 +113,7 @@ func TestChangePasswordEndpoint(t *testing.T) {
 
 func TestChangePasswordRevokesOtherSessions(t *testing.T) {
 	store := testStore(t)
-	cookie := sessionCookie(t, store, "sweeper", "password", "member")
+	cookie := sessionCookie(t, store, "sweeper", "password", meta.RoleUser)
 	userID := mustUserID(t, store, "sweeper")
 	metadataSession(t, store, userID, time.Now(), time.Now().Add(time.Hour))
 	app := newTestGateway(Config{
@@ -145,7 +145,7 @@ func TestChangePasswordRevokesOtherSessions(t *testing.T) {
 
 func TestChangePasswordReportsSessionRevocationFailure(t *testing.T) {
 	store := testStore(t)
-	cookie := sessionCookie(t, store, "revoke-failure", "password", "member")
+	cookie := sessionCookie(t, store, "revoke-failure", "password", meta.RoleUser)
 	sessions := revokeOtherSessionsFailure{Sessions: account.NewMetadataSessions(store)}
 	accounts := account.New(store, sessions, account.Options{LoginFailureDelay: noLoginFailureDelay})
 	app := newMetadataTestGateway(store, Config{Store: store, Tokens: store, Account: accounts}).App()
@@ -170,7 +170,7 @@ func TestChangePasswordReportsSessionRevocationFailure(t *testing.T) {
 
 func TestUpdateMeProfile(t *testing.T) {
 	store := testStore(t)
-	cookie := sessionCookie(t, store, "profile", "password", "member")
+	cookie := sessionCookie(t, store, "profile", "password", meta.RoleUser)
 	app := newMetadataTestGateway(store, Config{Store: store, Tokens: store}).App()
 
 	put := func(body string) *http.Response {
@@ -222,7 +222,7 @@ func TestUpdateMeProfile(t *testing.T) {
 
 func TestSessionManagementEndpoints(t *testing.T) {
 	store := testStore(t)
-	cookie := sessionCookie(t, store, "sessions", "password", "member")
+	cookie := sessionCookie(t, store, "sessions", "password", meta.RoleUser)
 	userID := mustUserID(t, store, "sessions")
 	metadataSession(t, store, userID, time.Now(), time.Now().Add(time.Hour))
 	app := newMetadataTestGateway(store, Config{Store: store, Tokens: store}).App()
@@ -274,7 +274,7 @@ func TestSessionManagementEndpoints(t *testing.T) {
 		t.Fatal("session not revoked")
 	}
 	// Cross-user deletion of an existing session must 404.
-	otherCookie := sessionCookie(t, store, "intruder", "password", "member")
+	otherCookie := sessionCookie(t, store, "intruder", "password", meta.RoleUser)
 	req := httptest.NewRequest(http.MethodDelete, "/api/auth/sessions/"+otherID, nil)
 	req.AddCookie(otherCookie)
 	resp = mustTestRequest(t, app, req)
@@ -286,8 +286,8 @@ func TestSessionManagementEndpoints(t *testing.T) {
 
 func TestAuditEndpointAdminOnlyWithFilters(t *testing.T) {
 	store := testStore(t)
-	adminCookie := sessionCookie(t, store, "auditor", "password", "admin")
-	memberCookie := sessionCookie(t, store, "pleb", "password", "member")
+	adminCookie := sessionCookie(t, store, "auditor", "password", meta.RoleAdmin)
+	memberCookie := sessionCookie(t, store, "pleb", "password", meta.RoleUser)
 	app := newMetadataTestGateway(store, Config{Store: store, Tokens: store}).App()
 
 	req := httptest.NewRequest(
@@ -389,7 +389,7 @@ func TestCSRFEnforcementAndCookies(t *testing.T) {
 
 func TestSecureSessionCookieFlag(t *testing.T) {
 	store := testStore(t)
-	if _, err := store.CreateUser(t.Context(), "secure", "password", "member"); err != nil {
+	if _, err := store.CreateUser(t.Context(), "secure", "password", meta.RoleUser); err != nil {
 		t.Fatal(err)
 	}
 	app := newTestGateway(Config{
@@ -415,7 +415,7 @@ func TestSecureSessionCookieFlag(t *testing.T) {
 
 func TestLoginLockoutLiftsAfterWindow(t *testing.T) {
 	store := testStore(t)
-	if _, err := store.CreateUser(t.Context(), "locker", "password", "member"); err != nil {
+	if _, err := store.CreateUser(t.Context(), "locker", "password", meta.RoleUser); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
