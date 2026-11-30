@@ -13,6 +13,7 @@ import (
 	"github.com/eimsound/lazy-observe/internal/alert"
 	"github.com/eimsound/lazy-observe/internal/meta"
 	"github.com/eimsound/lazy-observe/internal/outbound"
+	"github.com/gofiber/fiber/v3"
 )
 
 func TestInhibitionPipelineRealStoreAndRBAC(t *testing.T) {
@@ -77,7 +78,7 @@ func TestInhibitionPipelineRealStoreAndRBAC(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-LO-Project", "inhibition")
 		req.AddCookie(cookie)
-		resp, requestErr := app.Test(req)
+		resp, requestErr := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
 		if requestErr != nil {
 			t.Fatal(requestErr)
 		}

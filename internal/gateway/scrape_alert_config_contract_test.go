@@ -15,6 +15,7 @@ import (
 
 	"github.com/eimsound/lazy-observe/internal/alert"
 	"github.com/eimsound/lazy-observe/internal/scrape"
+	"github.com/gofiber/fiber/v3"
 )
 
 func TestScrapeTargetHTTPContract(t *testing.T) {
@@ -58,7 +59,7 @@ func TestScrapeTargetHTTPContract(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 		}
 		req.AddCookie(member)
-		resp, err := app.Test(req)
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -167,9 +168,12 @@ func TestProjectAlertConfigHTTPContractUsesStringChannelIDs(t *testing.T) {
 		)
 		req.Header.Set("Content-Type", "application/json")
 		req.AddCookie(member)
-		resp, requestErr := app.Test(req)
-		if requestErr != nil || resp.StatusCode != http.StatusOK {
-			t.Fatalf("put status=%d err=%v", resp.StatusCode, requestErr)
+		resp, requestErr := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
+		if requestErr != nil {
+			t.Fatal(requestErr)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("put status=%d", resp.StatusCode)
 		}
 		defer resp.Body.Close()
 		var body map[string]any
