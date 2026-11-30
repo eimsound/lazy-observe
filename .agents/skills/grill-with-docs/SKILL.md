@@ -31,8 +31,8 @@ Match each frontier question against `.agents/docs/DECISION-PRINCIPLES.md` using
 
 Use the directory containing this `SKILL.md` as `<skill-dir>`.
 
-- **Default to the Visual Decision Board** (`<skill-dir>/scripts/board.mjs` + [BOARD-SCHEMA.md](./BOARD-SCHEMA.md)) for any round involving structural/architectural changes, Before-vs-After code/flow diffs, multi-option trade-offs, or ≥ 2 frontier questions.
-- **Fallback to concise inline chat** only when a round is a single trivial wording/scope clarification, or if Node / a browser is unavailable.
+- **Default to the Visual Decision Board** (`<skill-dir>/scripts/board.mjs` + [BOARD-SCHEMA.md](./BOARD-SCHEMA.md)) for **grilling rounds** involving structural/architectural changes, Before-vs-After code/flow diffs, multi-option trade-offs, or ≥ 2 frontier questions. Reserve HTML screens for visual comparisons — do **not** render giant multi-form HTML pages for the end-of-session review unless explicitly asked.
+- **Use concise inline chat** when a round is a single trivial wording/scope clarification, if Node / a browser is unavailable, and **by default for the end-of-session confirmation gate**.
 
 ### 3. Visual Comparison Standards
 
@@ -104,9 +104,9 @@ The grilling interview is done when the frontier is empty and nothing is left si
    1. **Hard to reverse**: the cost of changing your mind later is meaningful
    2. **Surprising without context**: a future reader will wonder "why did they do it this way?"
    3. **The result of a real trade-off**: there were genuine alternatives and you picked one for specific reasons
-3. **User confirmation gate**: If any principle updates or ADRs are proposed, publish a `kind: "review"` screen to the same live board (`board.mjs publish ...`) — or ask inline if no board was used — so the user can check/uncheck items, toggle `hypothesis`/`validated`, and edit wording before disk writes.
-4. **Persist confirmed artifacts**: Read the review response (`board.mjs read ...`) and write **only** user-confirmed entries to `.agents/docs/DECISION-PRINCIPLES.md` and `.agents/docs/adr/`.
-5. **Cleanup**: Stop the local board server once confirmation is complete:
+3. **User confirmation gate**: If any principle updates or ADRs are proposed, present a **compact, scannable Markdown summary inline in chat by default** (a 1-line-per-principle summary table + concise bullet list of created/merged/updated ADRs and delivery plan) so the user can approve, toggle `hypothesis`/`validated`, or drop items in one glance before disk writes. Only publish a `kind: "review"` browser screen (`board.mjs publish ...`) if the user explicitly asks to edit every field in a browser form.
+4. **Persist confirmed artifacts**: Write **only** user-confirmed entries (from their chat reply, or from `board.mjs read ...` if a `review` screen was requested) to `.agents/docs/DECISION-PRINCIPLES.md` and `.agents/docs/adr/`.
+5. **Cleanup**: If a local board server was started during earlier rounds, stop it once the session is confirmed:
    ```bash
    node <skill-dir>/scripts/board.mjs stop --session <sessionDir>
    ```
