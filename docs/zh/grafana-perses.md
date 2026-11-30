@@ -20,7 +20,7 @@
 ### 创建只读用户 API Token
 
 1. 建议管理员先创建一个 `viewer` 角色的专用集成账号（例如 `grafana-reader`），避免将 `admin` 权限暴露给外部看板工具；
-2. 以该账号登录 Web UI，进入“设置 → 个人 API Token”（Settings > Personal API tokens）创建 Token；或在已登录会话中附带 `X-CSRF-Token` 调用 `POST /api/auth/tokens` 创建；
+2. 以该账号登录 Web UI，通过右上角用户菜单进入“账户设置”（`/account`）→ 个人 API Token 创建 Token；或在已登录会话中附带 `X-CSRF-Token` 调用 `POST /api/auth/tokens` 创建；
 3. 妥善保存仅展示一次的 `lou_...` 密钥，通过环境变量或 Secret 注入 Grafana 或 Perses，切勿明文提交到 Git 仓库。
 
 ## 2. 网关真实暴露的三类查询端点
@@ -223,7 +223,7 @@ curl -fsS -G "${LO_URL}/api/traces/search" \
 
 | HTTP 状态 / 现象 | 原因 | 解决方法 |
 | --- | --- | --- |
-| `403` 且响应含 `code: ingest_only_token` | 误用了项目摄取 Token（`lo_...`） | 在“设置 → 个人 API Token”生成 `lou_...` 用户 API Token |
+| `403` 且响应含 `code: ingest_only_token` | 误用了项目摄取 Token（`lo_...`） | 在“账户设置 → 个人 API Token”（`/account`）生成 `lou_...` 用户 API Token |
 | `403` 且响应含 `code: upload_only_token` | 误用了 Source Map 上传 Token（`los_...`） | 改为使用 `lou_...` 用户 API Token |
 | `401 unauthorized` | 缺失 `Authorization` 头、Token 已被吊销或拼写错误 | 检查是否带 `Bearer ` 前缀及 Token 是否有效 |
 | `404`（访问 `/select/logsql/...` 或 `/api/services`） | 插件直连网关，未经过路径重写代理 | 按第 3 节部署反向代理，将路径映射至 `/api/v1/logs/*` 与 `/api/traces/*` |

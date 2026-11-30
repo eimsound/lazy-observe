@@ -186,7 +186,7 @@ lazy-observe admin reset-password --username operator --password-file /run/secre
 
 ### 平台加密密钥
 
-`security.secret_key_file`（环境变量 `LO_SECURITY_SECRET_KEY_FILE`）指定平台 256-bit AES-256-GCM 密钥的文件路径；环境变量只传路径，不传密钥明文。该密钥用于加密元数据中的敏感字段，例如在 **Settings > AI** 配置的 AI Provider API Key（密文存库，绝不返回浏览器）；服务端同时用它派生内置自监控项目的上报 Token，而不以可还原形式存库。
+`security.secret_key_file`（环境变量 `LO_SECURITY_SECRET_KEY_FILE`）指定平台 256-bit AES-256-GCM 密钥的文件路径；环境变量只传路径，不传密钥明文。该密钥用于加密元数据中的敏感字段，例如在 **系统 → AI 设置** 配置的 AI Provider API Key（密文存库，绝不返回浏览器）；服务端同时用它派生内置自监控项目的上报 Token，而不以可还原形式存库。
 
 密钥文件内容为 32 字节随机数据的标准 base64 编码（有无等号填充均可）。服务端会忽略首尾空白与换行，可以直接使用 `openssl rand -base64 32` 的输出。密钥必须来自密码学安全随机源，不得使用人工口令或对口令做 KDF 派生：人工口令可被字典攻击还原，一旦命中，既能匹配库中指纹，也能解开全部密文。该字段留空时默认使用 `<data_dir>/secret.key`：首次启动以 `0600` 权限生成新密钥；文件已存在时只读不写，并在进程整个生命周期内常驻内存。
 
@@ -254,13 +254,13 @@ Helm Chart 会将单一 Secret 以只读方式挂载到 `/etc/lazy-observe-key/s
 
    使用 `kubectl run` 配合相同的 `--env` 与 `--overrides` 卷挂载同样可行，只要该 Pod 能访问元数据数据库并读取密钥文件。
 
-轮换不是透明重加密，旧密文不会被重新封装，原有加密数据保持不可读。实操中需重新进入 **Settings > AI** 输入并保存 AI Provider API Key，用新密钥重新加密入库。换用新密钥后，下次启动也会派生新的自监控项目 Token，并由启动引导自动吊销旧密钥派生的 `self-monitoring` Token，旧凭据随即无法再用于上报。
+轮换不是透明重加密，旧密文不会被重新封装，原有加密数据保持不可读。实操中需重新进入 **系统 → AI 设置** 输入并保存 AI Provider API Key，用新密钥重新加密入库。换用新密钥后，下次启动也会派生新的自监控项目 Token，并由启动引导自动吊销旧密钥派生的 `self-monitoring` Token，旧凭据随即无法再用于上报。
 
 请像备份数据库一样妥善备份该密钥，密钥丢失后旧密文不可找回。`platform_key_fingerprints` 表已并入元数据基线，若元数据数据库（SQLite 文件或 PostgreSQL 库）由更早提交创建，启动会在指纹校验之前先因 `metadata migration 1 checksum mismatch` 失败。公开预览期间请按[运维指南](operations.md)重建该开发库并保留原密钥文件，首次启动即会记下当前密钥指纹。
 
 ### 可选 AI 访问层
 
-AI 功能默认关闭，仅管理员可在 **Settings > AI** 中配置 Provider（`openai`、`anthropic`、`deepseek` 或 `ollama`）、可选 `base_url`、模型与 API Key。Provider 配置和 API Key 存于元数据数据库，API Key 由 `security.secret_key_file` 加密且绝不返回浏览器。服务端 YAML 与 `LO_AI_*` 环境变量不提供 Provider 或 API Key 配置项，仅支持通过 `ai.pricing_file`（`LO_AI_PRICING_FILE`）配置静态 LLM Token 定价覆写。
+AI 功能默认关闭，仅管理员可在 **系统 → AI 设置** 中配置 Provider（`openai`、`anthropic`、`deepseek` 或 `ollama`）、可选 `base_url`、模型与 API Key。Provider 配置和 API Key 存于元数据数据库，API Key 由 `security.secret_key_file` 加密且绝不返回浏览器。服务端 YAML 与 `LO_AI_*` 环境变量不提供 Provider 或 API Key 配置项，仅支持通过 `ai.pricing_file`（`LO_AI_PRICING_FILE`）配置静态 LLM Token 定价覆写。
 
 启用后，网关提供管理员连通性测试、自然语言生成与解释 MetricsQL/LogsQL，以及新 Issue 的异步分析。AI 生成的查询仍经过按项目隔离的网关执行，并受响应大小与耗时上限约束。Issue 分析采用有界的跨信号证据，不会阻塞错误上报；除非 SDK 显式开启，否则不采集 Prompt 与 Completion 原文。
 
@@ -346,7 +346,7 @@ Standalone 模式下，指标、日志与链路的保留周期由外部存储自
 - 浏览器会话 Cookie（`lss_...`）；
 - 用户 API Token（`lou_...`），通过 `Authorization: Bearer ...` 传递，并配合 `X-LO-Project: <slug>` 指定目标项目。未传该请求头时默认查询 `default` 项目。
 
-在 **Settings > Personal API tokens** 中创建用户 API Token，明文仅展示一次。对应的 HTTP 接口为 `POST /api/auth/tokens`（需携带会话 Cookie 与 `X-CSRF-Token` 双重提交头）。用户 API Token 继承签发用户的当前角色（`admin`、`member` 或 `viewer`），管理员签发的 Token 可访问管理员专属接口。
+在 **账户设置 → 个人 API Token**（右上角用户菜单，`/account`）中创建用户 API Token，明文仅展示一次。对应的 HTTP 接口为 `POST /api/auth/tokens`（需携带会话 Cookie 与 `X-CSRF-Token` 双重提交头）。用户 API Token 继承签发用户的当前角色（`admin`、`member` 或 `viewer`），管理员签发的 Token 可访问管理员专属接口。
 
 ### Prometheus 兼容查询
 

@@ -78,7 +78,7 @@ flowchart LR
 - **浏览器 RUM 与隐私优先会话回放。** 采集 LCP、CLS、INP、TTFB、FCP 五项 Web Vitals，附带低基数地理与设备维度（`country`、`device_type`、`browser_family`、`os_family`），绝不将原始 IP 或原始 User-Agent 写入指标标签。SDK 自动向 `fetch` 与 `XHR` 注入 W3C `traceparent`，DOM 会话回放默认遮蔽所有输入值，支持 `[data-lo-block]` 子树屏蔽以及错误、HTTP 与 Web Vitals 时间线标记。
 - **持续性能剖析。** 提供 Go（CPU、heap、goroutine）、Node.js（V8 CPU 与 sampled-heap）以及 Python（实验性，仅在 Linux 无 GIL 的 free-threaded CPython 3.15t 及以上版本支持进程内 CPU 采样，详见 [docs/zh/sdk/python.md](docs/zh/sdk/python.md)）的 pprof 火焰图。
 - **单主租约告警引擎与内置 IM 渠道。** 网关进程内置 PromQL/MetricsQL、LogsQL 与平台事件（新 Issue、回归）评估器，基于 Rendezvous 哈希、基于数据库时钟的 PostgreSQL fencing 租约和事务级持久化 Outbox，无需额外部署 `vmalert` 或 Alertmanager。支持分组、去重、风暴合并、静默、告警抑制规则管理页面与按渠道限流，内置飞书（Lark）、钉钉、企业微信、Slack、Webhook（带 `Idempotency-Key`）与 SMTP/Email。
-- **GenAI 用量与成本、可选 BYO AI 与只读 MCP。** 基于 VictoriaTraces 中的 `gen_ai.*` Span 与内置定价表，默认常开统计 LLM Token 用量与估算费用，无需外部 LLM API Key。管理员可在 **Settings** 下的 **AI** 页面按需配置 BYO LLM（OpenAI、Anthropic、DeepSeek 或 Ollama，API Key 使用 256-bit 平台密钥加密存储且不回传浏览器），启用自然语言生成或解释 MetricsQL/LogsQL 查询以及新 Issue 异步跨信号分析。AI 助手可通过只读 MCP 端点（`/mcp` 与 `lazy-observe mcp` stdio 代理）配合 `lou_...` 用户 API Token 查询项目数据。
+- **GenAI 用量与成本、可选 BYO AI 与只读 MCP。** 基于 VictoriaTraces 中的 `gen_ai.*` Span 与内置定价表，默认常开统计 LLM Token 用量与估算费用，无需外部 LLM API Key。管理员可在 **系统** 下的 **AI 设置** 页面按需配置 BYO LLM（OpenAI、Anthropic、DeepSeek 或 Ollama，API Key 使用 256-bit 平台密钥加密存储且不回传浏览器），启用自然语言生成或解释 MetricsQL/LogsQL 查询以及新 Issue 异步跨信号分析。AI 助手可通过只读 MCP 端点（`/mcp` 与 `lazy-observe mcp` stdio 代理）配合 `lou_...` 用户 API Token 查询项目数据。
 - **生产安全护栏与自监控。** 严格区分四类隔离凭据：`lo_` 仅用于数据摄取，`lou_` 配合 `X-LO-Project` 用于用户读与 API，`los_` 仅用于 CI 上传 Source Map，`lss_` 用于 HTTP-only 浏览器会话 Cookie。提供可选按项目统一摄入限速（`ingest_rate_limit`，HTTP `429` 加 `Retry-After`、gRPC `ResourceExhausted` 加 `RetryInfo`）、可选 Prometheus `GET /metrics` 端点（`metrics_endpoint`，默认 fail-closed 鉴权）与内置自监控。
 
 ## 五分钟快速上手
@@ -136,10 +136,10 @@ docker run --rm --user 65532:65532 \
 
 ### 3. 获取项目摄取 Token（`lo_...`）
 
-可以直接使用首次启动日志里打印的 `default` 项目 `lo_...` Token，或在 Web UI 的 **Settings** 下进入 **Projects** 新建项目并生成项目 API Token。
+可以直接使用首次启动日志里打印的 `default` 项目 `lo_...` Token，或在 Web UI 的 **系统** 下进入 **项目** 新建项目并生成项目 API Token。
 
 - `lo_...` 令牌仅用于数据摄取，访问任何读接口都会返回 `403 ingest_only_token`。
-- 如需接入 Grafana、Perses、MCP 或查询 API，请在 **Settings** 下的 **Personal API tokens** 创建个人 API Token（`lou_...`），并在请求头附带 `X-LO-Project: <slug>`，详见 [docs/zh/deployment.md](docs/zh/deployment.md)。
+- 如需接入 Grafana、Perses、MCP 或查询 API，请在右上角用户菜单的 **账户设置**（`/account`）→ **个人 API Token** 创建个人 API Token（`lou_...`），并在请求头附带 `X-LO-Project: <slug>`，详见 [docs/zh/deployment.md](docs/zh/deployment.md)。
 
 ### 4. 发送遥测数据并在 Web UI 查看
 

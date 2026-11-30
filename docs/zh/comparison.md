@@ -46,8 +46,8 @@ lazy-observe 的目标不是超大规模多租户 SaaS 或替代 Grafana 的大�
   - Error Tracking：基于持久化元数据 Inbox 接收错误事件（已接管事件防背压驱逐、重启可恢复，Inbox 满载时显式返回 `503`），按堆栈指纹归并为 Issue、识别回归，并通过 Source Map 还原前端报错源码位置；
   - Browser RUM & Session Replay：采集 LCP / CLS / INP / TTFB / FCP 五项 Web Vitals、关联 `fetch`/`XHR` 后端链路，并提供隐私优先的 DOM 会话回放（默认遮蔽所有输入值、支持 `[data-lo-block]` 子树屏蔽）；
   - Continuous Profiling：pprof 火焰图汇聚，覆盖 Go（CPU / heap / goroutine）、Node.js（V8 CPU / sampled-heap），以及 Python（experimental，仅在 Linux 无 GIL 的 free-threaded CPython ≥ 3.15t 上支持进程内 CPU 采样，详见 [Python SDK 文档](sdk/python.md)）；
-  - GenAI 统计（默认常开）与只读 MCP：基于 VictoriaTraces 中的 `gen_ai.*` Span 与内置模型定价表，默认常开统计业务应用的 LLM 调用、Token 用量与估算费用，无需开启 `Settings > AI` 或配置外部 LLM API Key；`/mcp` 与 `lazy-observe mcp` 提供项目隔离的只读 MCP 工具；
-  - 可选平台 AI 助手（默认关闭）：管理员可在“Settings > AI”按需配置 BYO LLM（支持 OpenAI、Anthropic、DeepSeek 与原生 Ollama），仅控制平台侧自然语言生成与解释 MetricsQL、LogsQL 以及新 Issue 异步跨信号分析。
+  - GenAI 统计（默认常开）与只读 MCP：基于 VictoriaTraces 中的 `gen_ai.*` Span 与内置模型定价表，默认常开统计业务应用的 LLM 调用、Token 用量与估算费用，无需开启 `系统 > AI 设置` 或配置外部 LLM API Key；`/mcp` 与 `lazy-observe mcp` 提供项目隔离的只读 MCP 工具；
+  - 可选平台 AI 助手（默认关闭）：管理员可在“系统 → AI 设置”按需配置 BYO LLM（支持 OpenAI、Anthropic、DeepSeek 与原生 Ollama），仅控制平台侧自然语言生成与解释 MetricsQL、LogsQL 以及新 Issue 异步跨信号分析。
 - **四端显式接入 SDK**：同仓维护 [Go SDK](sdk/go.md)（Fiber v3、`slog`、`database/sql`）、[Node SDK](sdk/node.md)（Express、Pino、Winston）、[Browser / React SDK](sdk/browser.md)（含 `@lazy-observe/bundler-plugin` Vite 插件与 CLI）与 [Python SDK](sdk/python.md)（Django、DRF、`logging`、DB 与 LLM 埋点），不侵入全局 Monkey-Patch，并遵循统一的降级守则与[版本兼容矩阵](version-matrix.md)。
 
 ## 2. 平台横向对比矩阵

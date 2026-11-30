@@ -43,7 +43,7 @@ const ScrapeTargetsPage = lazyRouteComponent(
   () => import("@/routes/scrape-targets-page"),
   "ScrapeTargetsPage",
 );
-const SettingsPage = lazyRouteComponent(() => import("@/routes/settings-page"), "SettingsPage");
+const AccountPage = lazyRouteComponent(() => import("@/routes/account-page"), "AccountPage");
 const AiSettingsPage = lazyRouteComponent(() => import("@/routes/ai-settings-page"), "AiSettingsPage");
 const ProjectsPage = lazyRouteComponent(() => import("@/routes/projects-page"), "ProjectsPage");
 const UsersPage = lazyRouteComponent(() => import("@/routes/users-page"), "UsersPage");
@@ -63,6 +63,10 @@ const ChannelsPage = lazyRouteComponent(() => import("@/routes/channels-page"), 
 const NotificationHistoryPage = lazyRouteComponent(
   () => import("@/routes/notification-history-page"),
   "NotificationHistoryPage",
+);
+const AlertSettingsPage = lazyRouteComponent(
+  () => import("@/routes/alert-settings-page"),
+  "AlertSettingsPage",
 );
 
 /** Logs page search params (deep-link / cross-page prefill from a trace). */
@@ -319,6 +323,12 @@ const alertNotificationsRoute = createRoute({
   component: NotificationHistoryPage,
 });
 
+const alertSettingsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/alerts/settings",
+  component: AlertSettingsPage,
+});
+
 const projectsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/settings/projects",
@@ -349,10 +359,10 @@ const diagnosticsRoute = createRoute({
   component: DiagnosticsPage,
 });
 
-const settingsRoute = createRoute({
+const accountRoute = createRoute({
   getParentRoute: () => appRoute,
-  path: "/settings",
-  component: SettingsPage,
+  path: "/account",
+  component: AccountPage,
 });
 
 const routeTree = rootRoute.addChildren([
@@ -380,12 +390,13 @@ const routeTree = rootRoute.addChildren([
     alertInhibitionsRoute,
     alertChannelsRoute,
     alertNotificationsRoute,
+    alertSettingsRoute,
     projectsRoute,
     usersRoute,
     aiSettingsRoute,
     auditRoute,
     diagnosticsRoute,
-    settingsRoute,
+    accountRoute,
   ]),
 ]);
 

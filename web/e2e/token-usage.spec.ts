@@ -50,7 +50,7 @@ test("项目 Token 签发后才出现仅摄取说明与 DSN 片段", async ({ pa
 });
 
 test("个人 Token 签发后给出 MCP 命令与带 X-LO-Project 的 Grafana 片段", async ({ page }) => {
-  await openAsAdmin(page, "/settings");
+  await openAsAdmin(page, "/account");
   const origin = originOf(page);
 
   await page.locator("#user-token-name").fill("local-cli");

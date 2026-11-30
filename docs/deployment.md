@@ -186,7 +186,7 @@ When the administrator replaces a generated password through the UI or `POST /ap
 
 ### Platform encryption key
 
-`security.secret_key_file` (environment variable `LO_SECURITY_SECRET_KEY_FILE`) names the file holding the platform's 256-bit AES-256-GCM key. The variable holds a file path, never the key bytes. The key encrypts sensitive metadata values, such as the AI provider API key configured in **Settings > AI**, which is never returned to the browser. The server also uses this key to derive the built-in self-monitoring project token instead of storing that credential in recoverable form.
+`security.secret_key_file` (environment variable `LO_SECURITY_SECRET_KEY_FILE`) names the file holding the platform's 256-bit AES-256-GCM key. The variable holds a file path, never the key bytes. The key encrypts sensitive metadata values, such as the AI provider API key configured in **System > AI settings**, which is never returned to the browser. The server also uses this key to derive the built-in self-monitoring project token instead of storing that credential in recoverable form.
 
 The key file holds 32 random bytes encoded as standard base64, padded or unpadded. The server ignores surrounding whitespace and line breaks, so `openssl rand -base64 32` output works directly. Generate the bytes from a cryptographically secure random source, never from a passphrase or a KDF over a passphrase. A human-chosen key is vulnerable to dictionary attacks, which would recover both the key matching the recorded fingerprint and every encrypted value. Leaving the field empty defaults to `<data_dir>/secret.key`. On first start, the server creates a fresh key with mode `0600`. It reads an existing file without rewriting it and keeps the key in memory for the process lifetime.
 
@@ -254,13 +254,13 @@ A fingerprint mismatch means the configured key differs from the key this deploy
 
    `kubectl run` with the same `--env` and `--overrides` volume mounts works as well, provided the pod can reach the metadata database and read the key file.
 
-Key rotation does not re-encrypt existing ciphertext, so values sealed with the previous key remain unreadable. Re-enter the AI provider API key in **Settings > AI** to seal it under the new key. A new key also derives a new self-monitoring project token on the next startup, and that startup automatically revokes the `self-monitoring` token derived from the previous key, so the old credential stops authenticating ingest immediately.
+Key rotation does not re-encrypt existing ciphertext, so values sealed with the previous key remain unreadable. Re-enter the AI provider API key in **System > AI settings** to seal it under the new key. A new key also derives a new self-monitoring project token on the next startup, and that startup automatically revokes the `self-monitoring` token derived from the previous key, so the old credential stops authenticating ingest immediately.
 
 Back up the key with the same care as the metadata database, because losing it makes sealed values unrecoverable. Because the `platform_key_fingerprints` table is part of the metadata baseline, a SQLite or PostgreSQL database created by an earlier commit refuses to start with `metadata migration 1 checksum mismatch` before the fingerprint check runs. During public preview, recreate the development database (see [Operations](operations.md)) while keeping the same key file so the first startup records the matching fingerprint.
 
 ### Optional AI access layer
 
-AI is disabled by default. Administrators configure the provider (`openai`, `anthropic`, `deepseek`, or `ollama`), optional `base_url`, model, and API key exclusively in **Settings > AI**. The server stores provider settings and the API key in metadata, encrypts the API key with `security.secret_key_file`, and never returns the key to the browser. There is no server YAML or `LO_AI_*` interface for provider configuration or API keys. Only static LLM token pricing overrides live in server configuration under `ai.pricing_file` (`LO_AI_PRICING_FILE`).
+AI is disabled by default. Administrators configure the provider (`openai`, `anthropic`, `deepseek`, or `ollama`), optional `base_url`, model, and API key exclusively in **System > AI settings**. The server stores provider settings and the API key in metadata, encrypts the API key with `security.secret_key_file`, and never returns the key to the browser. There is no server YAML or `LO_AI_*` interface for provider configuration or API keys. Only static LLM token pricing overrides live in server configuration under `ai.pricing_file` (`LO_AI_PRICING_FILE`).
 
 When enabled, the gateway supports admin connectivity testing, natural-language MetricsQL and LogsQL generation and explanation, and asynchronous analysis for new Issues. Generated queries run through the project-isolated gateway with response and time limits. Issue analysis gathers bounded cross-signal evidence and never delays error ingestion. Prompt and completion content is not collected unless an SDK opts in.
 
@@ -346,7 +346,7 @@ Reads accept one of two user credentials:
 - The browser session cookie (`lss_...`).
 - A user API token (`lou_...`) sent in `Authorization: Bearer ...`, with the project chosen by `X-LO-Project: <slug>`. Without that header, the gateway queries the `default` project.
 
-Create a user API token in **Settings > Personal API tokens**; the secret displays once. The HTTP equivalent is `POST /api/auth/tokens` with a session cookie and the `X-CSRF-Token` double-submit header. A user API token inherits the issuing user's current role (`admin`, `member`, or `viewer`), so an admin token reaches admin-only routes.
+Create a user API token in **Account settings > Personal API tokens** (top-right user menu, `/account`); the secret displays once. The HTTP equivalent is `POST /api/auth/tokens` with a session cookie and the `X-CSRF-Token` double-submit header. A user API token inherits the issuing user's current role (`admin`, `member`, or `viewer`), so an admin token reaches admin-only routes.
 
 ### Prometheus-compatible queries
 

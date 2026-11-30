@@ -196,7 +196,7 @@ Jaeger JSON 契约。检索页 `src/routes/traces-page.tsx`、详情页 `src/rou
 ## ★ 平台管理页
 
 - **项目（`routes/projects-page.tsx`，`/settings/projects`）**：项目列表 + 新建、重命名、删除（admin，内置自监控项目 `lazy-observe` 不可编辑/删除）；每项目「管理令牌」对话框——顶部标注「仅摄取（ingest only）」（ADR 0009：项目 Token 只上报遥测，查询/MCP/Grafana 用个人 Token），签发（token 值只在创建响应显示一次，含复制按钮与告警文案，并给出可复制的 DSN `<origin>/p/<slug>@<token>`）、吊销（`ConfirmDialog` 确认）。片段字符串由 `lib/tokens/token-usage.ts` 纯函数生成（Vitest 覆盖）。
-- **设置页个人 Token（`components/settings/user-api-tokens-card.tsx`，`/settings`）**：签发后除 token 值外，给出可复制的 MCP 命令 `lazy-observe mcp --dsn '<origin>/p/<slug>@<lou_token>'`（slug 取当前项目，缺省 `default`）与 Grafana Prometheus 数据源要点（网关根 URL + `Authorization: Bearer …`、`X-LO-Project: <slug>` 两个自定义请求头），口径以 `docs/deployment.md` 为准。
+- **个人账户与 API Token（`routes/account-page.tsx`，`/account`，顶栏用户菜单「账户设置」）**：包含个人资料、修改密码、会话管理及个人 API Token（`components/settings/user-api-tokens-card.tsx`）；签发个人 Token 后除 token 值外，给出可复制的 MCP 命令 `lazy-observe mcp --dsn '<origin>/p/<slug>@<lou_token>'`（slug 取当前项目，缺省 `default`）与 Grafana Prometheus 数据源要点（网关根 URL + `Authorization: Bearer …`、`X-LO-Project: <slug>` 两个自定义请求头），口径以 `docs/deployment.md` 为准。
 - **用户（`routes/users-page.tsx`，`/settings/users`，仅 admin）**：列表、新建（用户名/密码/角色）、行内改角色、删除；对「自己的账户」禁用改角色/删除。非 admin 直达时渲染「无访问权限」空态（侧栏该项也隐藏）。
 
 ## ★ 告警页组（A1 契约，侧栏「告警」分组）
@@ -281,9 +281,9 @@ Jaeger JSON 契约。检索页 `src/routes/traces-page.tsx`、详情页 `src/rou
 - **主机详情（`host-detail-page.tsx`，`/infrastructure/hosts/$instance`）**：主机基本信息 + CPU / 内存 / 磁盘 / 网络 / 负载 5 个指标图表。图表直接走既有 `queryRange` + `TimeSeriesChart`，查询窗口为最近 1 小时、60s step；不再依赖已移除的 dashboard 引擎。
 - **抓取目标（`scrape-targets-page.tsx`，`/infrastructure/scrape-targets`）**：`/api/scrape-targets` CRUD + `GET /:id/health`。表格：name/url/interval、健康状态点（up/down/unknown，30s 轮询）带 `last_scrape_at` 相对时间、`enabled` 开关行内即时切换。新建/编辑对话框含 **URL 校验**（`new URL()` + http(s) 协议，非法时红框 + 内联提示）。**RBAC**：`canManageAlerts`（admin|member）才显示新建/编辑/删除与可用开关，viewer 只读并显示提示条。
 
-## ★ 项目告警配置（并入设置页）
+## ★ 项目告警设置（`/alerts/settings`）
 
-`components/settings/alert-config-card.tsx`，渲染于 `settings-page.tsx`，作用域为当前项目（`useProject().current`）。`GET/PUT /api/projects/:id/alert-config`（`api/alert-config.ts`）：`new_issue`/`regression` 开关、`error_rate_threshold_per_min` 数字输入、渠道多选（**复用 F2 `listChannels` 数据源**，chip 切换）。保存走 `useMutation`，`onSuccess` 写回 query 缓存并显示「已保存」反馈（1.5s）。
+`components/settings/alert-config-card.tsx`，渲染于 `routes/alert-settings-page.tsx`（`/alerts/settings`，member+），作用域为当前项目（`useProject().current`）。`GET/PUT /api/projects/:id/alert-config`（`api/alert-config.ts`）：`new_issue`/`regression` 开关、`error_rate_threshold_per_min` 数字输入、渠道多选（**复用 F2 `listChannels` 数据源**，chip 切换）。保存走 `useMutation`，`onSuccess` 写回 query 缓存并显示「已保存」反馈（1.5s）。
 
 ## ★ 主题系统收尾（§6）
 
@@ -341,7 +341,7 @@ Jaeger JSON 契约。检索页 `src/routes/traces-page.tsx`、详情页 `src/rou
 
 - **域文件 `api/ai.ts`**（base `/api`）：`getAiStatus / testAi / assistantQuery / assistantExplain / getIssueAiAnalysis / generateIssueAiAnalysis`。assistant 的原始结果「与 query_range/logs 同构」，在**领域层**归一化为 `AssistantResult = {kind:"metrics",series} | {kind:"logs",rows}`，组件不感知线上形状；404 归一化为 `null`。
 - **mock `api/mock-ai.ts`**：确定性——status 可切启用/禁用（持久化）；assistant 由问句 hash 派生稳定查询+解释+结果（metrics 复用 `mockQueryRange`、logs 复用 `mockQueryLogs`）；issue 分析按 id 生成一次并存内存，半数 id（`hash%2`）标记为 stale 以演示「刷新」流程，refresh 清除 stale；生成 prose 按当前语言产出（模型**输出**即数据，非 UI chrome）。禁用态下 test/query/generate 抛 409。
-- **入口/权限**：`config/nav.ts` 管理组新增 AI 设置（`adminOnly`）；`permissions.ts#canUseAi`（admin|member）。
+- **入口/权限**：`config/nav.ts` 系统组新增 AI 设置（`ai:manage`）；`permissions.ts#canUseAi`（admin|member）。
 
 ## 新增页面的自测约定
 

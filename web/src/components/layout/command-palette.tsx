@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "@tanstack/react-router";
 import { FolderKanban, LayoutGrid, Search, Waypoints } from "lucide-react";
-import { canAccessNavItem, NAV_GROUPS } from "@/config/nav";
+import { canAccessNavItem, NAV_GROUPS, SECONDARY_NAV_ITEMS } from "@/config/nav";
 import { useAuth } from "@/lib/auth/auth-provider";
 import { useProject } from "@/lib/project/project-provider";
 import { cn } from "@/lib/utils";
@@ -74,6 +74,21 @@ export function CommandPalette({
           },
         });
       }
+    }
+    for (const item of SECONDARY_NAV_ITEMS) {
+      if (!canAccessNavItem(item, role)) continue;
+      const Icon = item.icon;
+      items.push({
+        id: `page:${item.to}`,
+        icon: <Icon className="size-4" />,
+        label: t(item.labelKey),
+        group: t(item.groupLabelKey),
+        keywords: `${t(item.labelKey)} ${item.to}`,
+        action: () => {
+          onOpenChange(false);
+          void navigate({ to: item.to });
+        },
+      });
     }
     for (const project of projects) {
       items.push({

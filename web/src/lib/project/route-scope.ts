@@ -7,6 +7,7 @@
  */
 
 const GLOBAL_OR_SELF_MANAGED_PREFIXES = [
+  "/account",
   "/settings",
   "/alerts/channels",
   "/logs",

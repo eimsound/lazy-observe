@@ -89,7 +89,8 @@ test("UI layer never invokes raw fetch() directly, ensuring transport-layer 401 
 const NON_DATA_ROUTE_PAGES = new Set([
   "login-page.tsx",
   "change-password-page.tsx",
-  "settings-page.tsx",
+  "account-page.tsx",
+  "alert-settings-page.tsx",
 ]);
 
 test("every data-rendering route page uses queryViewState so errors never fall through to EmptyState", () => {

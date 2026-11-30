@@ -57,10 +57,10 @@ Open <http://localhost:3100> and sign in as `admin`. You must replace the genera
 
 ## 3. Get a project ingest token
 
-Use the `lo_...` token printed for the `default` project on first startup, or open **Settings**, then **Projects** in the web UI to create a new project and ingest token.
+Use the `lo_...` token printed for the `default` project on first startup, or open **System**, then **Projects** in the web UI to create a new project and ingest token.
 
 - `lo_...` tokens are ingest-only. Any read route returns `403 ingest_only_token`.
-- For Grafana, Perses, MCP, or Query API reads, create a Personal API token (`lou_...`) under **Settings**, then **Personal API tokens** and send it with `X-LO-Project: <slug>`. See [Deployment, Query API, MCP, and Grafana](deployment.md#query-api-mcp-and-grafana).
+- For Grafana, Perses, MCP, or Query API reads, create a Personal API token (`lou_...`) under **Account settings** (`/account`, from the top-right user menu), then **Personal API tokens** and send it with `X-LO-Project: <slug>`. See [Deployment, Query API, MCP, and Grafana](deployment.md#query-api-mcp-and-grafana).
 
 ## 4. Send telemetry and inspect it in the web UI
 

@@ -204,12 +204,30 @@ func TestPlatformAlertPipelineRealStore(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	viewerReq := httptest.NewRequest(
+		http.MethodGet,
+		fmt.Sprintf("/api/projects/%d/alert-config", project.ID),
+		nil,
+	)
+	viewerReq.AddCookie(viewer)
+	viewerResp, err := app.Test(viewerReq)
+	if err != nil {
+		t.Fatalf("viewer get config: %v", err)
+	}
+	if viewerResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("viewer get config: status=%d want=%d", viewerResp.StatusCode, http.StatusForbidden)
+	}
+	viewerResp.Body.Close()
+
 	var got projectAlertConfigResponse
 	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/projects/%d/alert-config", project.ID), nil)
-	req.AddCookie(viewer)
+	req.AddCookie(member)
 	resp, err := app.Test(req)
-	if err != nil || resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&got) != nil {
-		t.Fatalf("viewer get config: status=%d err=%v", resp.StatusCode, err)
+	if err != nil {
+		t.Fatalf("member get config: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&got) != nil {
+		t.Fatalf("member get config: status=%d", resp.StatusCode)
 	}
 	resp.Body.Close()
 	if len(got.ChannelIDs) != 1 || got.ChannelIDs[0] != strconv.Itoa(channel.ID) {
