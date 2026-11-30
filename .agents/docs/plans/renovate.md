@@ -91,12 +91,12 @@ Renovate 的 mise manager 只改 `mise.toml`，所以工具版本只在 `mise.to
 - `vulnerabilityAlerts` 开启并显式写 `minimumReleaseAge: "7 days"`（默认 `null`，安全更新不等，会开出 pnpm 装不上的 PR）；`osvVulnerabilityAlerts: false`。
   安全更新「插队」：无视 `prConcurrentLimit` 和 `schedule`。因为 `vulnerabilityAlerts.prCreation` 默认 `immediate`，年龄闸靠 `internalChecksFilter: strict` 在选版本阶段起作用。
 - `scripts/check-github-workflows.sh` 校验 `release-age.env`、`renovate.json`（顶层与 `vulnerabilityAlerts` 两处，且每个 `minimumReleaseAge` 都等于它）、各 pnpm 工程（分钟）、各 `pyproject.toml` 的 `exclude-newer` 一致；另校验 `renovate.json` 里的 `internalChecksFilter` 全是 `strict`（`flexible`/`none` 会在所有新版本都不满 7 天时照样开 PR）。
-- **没有时间戳的依赖**：`timestamp-optional` 豁免名单只保留真正不提供发布时间戳的 8 项——Quay 的 VictoriaMetrics 系列（vmstorage/vminsert/vmselect 与 compose 参考栈里的 victoria-metrics/victoria-logs/victoria-traces）、GCR distroless、`govulncheck`（mise 的 go 后端）（GHCR 同样不提供）；它们有新版就自动单独成 PR（`groupName: null`）、不设 `dependencyDashboardApproval`。
+- **没有时间戳的依赖**：`timestamp-optional` 豁免名单只保留真正不提供发布时间戳的 2 项——`gcr.io/distroless/static-debian13` 与 `go:golang.org/x/vuln/cmd/govulncheck`（mise 的 go 后端）（GHCR 同样不提供）；它们有新版就自动单独成 PR（`groupName: null`）、不设 `dependencyDashboardApproval`。
+  6 个 Quay.io Victoria 镜像（`vmstorage`、`vminsert`、`vmselect`、`victoria-metrics`、`victoria-logs`、`victoria-traces`）在仓库文件中继续保留 `quay.io/victoriametrics/*` 引用，并通过顶层 `registryAliases`（`quay.io/victoriametrics` → `docker.io/victoriametrics`）改向 Docker Hub 查询版本、发布时间戳与一致的多架构 digest，从而统一受全局 7 天 `timestamp-required` 门禁约束。
   **Docker Hub 不放进 `timestamp-optional`（统一走全局默认 `timestamp-required`，fail-closed）**：托管 Renovate 上 seaweedfs、postgres、debian（标签均超过 1000 个）正常情况下能拿到时间戳并等满 7 天。
   早先因本地 `--platform=local` 的 44.253.4 抓 Hub 标签请求 `page_size=1000`、Hub 每页只给 100 条且第 11 页起返回 403 导致整次回退成无时间戳（2026-11-20 的标签数：debian 3090、seaweedfs 4345、postgres 1469、Victoria 集群镜像约 1900），曾把三者留在 `timestamp-optional` 作兜底；
   但 2026-11-21 PR #283（`chrislusf/seaweedfs:4.54` 仅发布 5 天即被提前开 PR）实测表明，托管环境偶发抓不到 Hub 分页时间戳时，`timestamp-optional` 会直接绕过 7 天门禁提前开 PR。
   将 `chrislusf/seaweedfs`、`postgres`、`debian` 移出豁免后，偶发抓取失败只会在后台维持 pending 状态（可在 Mend Web Portal `https://developer.mend.io/github/eimsound/lazy-observe` 查看），待下一轮正常抓取并满 7 天后自动开 PR。
-  Victoria 集群镜像在 Docker Hub 有同 tag、同 index digest 的发布（逐个比对一致），所以如果想让 e2e 也受 7 天限制，可以改到 Docker Hub；这是单独的决定，本切片不做。
   `renovate/stability-days` 是 Mend 托管 App 自己加的 commit status，不影响 ruleset（required check 只有 `ci-ok`）。
 - postgres、valkey 是 e2e 夹具，规则里关掉 major，只升 minor/patch。
 
@@ -164,7 +164,7 @@ curl --proto '=https' --tlsv1.2 -fsSL --retry 3 \
 - **首个固定点 PR 人工看 diff**：抽查任一 sha 与上游 release 的 `*_checksums.txt` / `SHASUMS256.txt` 一致；
 - Renovate 不会做 `gh release verify`；Trivy 升级只有 7 天年龄和 sha 校验两道闸；Trivy 的 sha 来自 release 自己的 `*_checksums.txt`，信任模型与过去人工抄清单相同；
 - Victoria PR：`third_party/victoria/SOURCES.txt` 的版本与 LICENSE 链接改成新 tag（`license-check` 用 `scripts/third-party-notices.sh` 校验，不改就红），并对照上游该 tag 的 LICENSE 是否变化；
-- 无时间戳的依赖（Quay 的 vm* 与 victoria-{metrics,logs,traces}、`govulncheck`、distroless）合并前看一眼上游 release 说明（Docker Hub 的 seaweedfs、postgres、debian 走默认 `timestamp-required`，满 7 天才开 PR）。
+- 无时间戳的依赖（仅 `govulncheck`、distroless）合并前看一眼上游 release 说明（Docker Hub 的 seaweedfs、postgres、debian 以及经 `registryAliases` 查询 Docker Hub 的 6 个 Quay Victoria 镜像统一走默认 `timestamp-required`，满 7 天才开 PR；若某次上游发布在 Docker Hub 与 Quay 之间出现镜像或 digest 漂移，PR CI 的 `HA E2E` 会按 digest 直接从 Quay 拉取镜像作为 fail-closed 兜底）。
 
 **Go major PR（fiber v3、embedded-postgres v2 等）**：第一个 Go major PR 上验证 `gomodUpdateImportPaths` 在托管 App 上是否生效：`.go` 文件的 import 路径应随 `go.mod` 的 `/v3`、`/v2` 一起改，`go build ./...` 通过。没生效就由 agent 手工改 import（或在计划里换方案）。
 
@@ -224,3 +224,4 @@ git add web/THIRD_PARTY_LICENSES.md
 | Trivy 的 `github-release-attachments` | 不可用（403），已改为 agent 补 sha；本切片合入后 Dashboard 的 `lookupUpdates error (scripts/install-trivy.sh)` 应消失，没消失说明版本依赖也受影响，要另想办法 |
 | 勾 rebase/retry 重建分支 | 已验证（#137：head 894e653 → 17e8e3c，CI 变绿后合并） |
 | e2e 的 postgres、valkey 不升 major | 已验证：Dashboard 没有 major 分支，只有 `valkey-valkey-8.x` 和 postgres digest。Detected 列表和本地 lookup 报告里的 `Updates` 仍会列出 major 版本，因为它们是 flatten 之前的数据（`enabled: false` 在 flatten 阶段才过滤） |
+| registryAliases（quay.io/victoriametrics → docker.io/victoriametrics） | 待下一轮托管 Renovate 运行验证 |
