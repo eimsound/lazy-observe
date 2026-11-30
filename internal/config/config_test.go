@@ -397,8 +397,7 @@ func TestDefaultConfigUsesEmbeddedStorage(t *testing.T) {
 func TestStandaloneFlagLoadsExternalSignalEndpoints(t *testing.T) {
 	cfg, _, err := Load([]string{
 		"--standalone",
-		"--metrics-kind", "prometheus",
-		"--metrics-query-url", "http://prometheus:9090",
+		"--metrics-query-url", "http://victoria-metrics:8428",
 		"--metrics-ingest-url", "http://victoria-metrics:8428",
 		"--logs-url", "http://victoria-logs:9428",
 		"--traces-url", "http://victoria-traces:10428",
@@ -406,8 +405,8 @@ func TestStandaloneFlagLoadsExternalSignalEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Standalone || cfg.Storage.Metrics.Kind != "prometheus" ||
-		cfg.Storage.Metrics.QueryURL != "http://prometheus:9090" ||
+	if !cfg.Standalone ||
+		cfg.Storage.Metrics.QueryURL != "http://victoria-metrics:8428" ||
 		cfg.Storage.Metrics.IngestURL != "http://victoria-metrics:8428" ||
 		cfg.Storage.Logs.URL != "http://victoria-logs:9428" ||
 		cfg.Storage.Traces.URL != "http://victoria-traces:10428" {
@@ -1344,4 +1343,79 @@ func TestAlertRepeatIntervalDefaultAndOverrides(t *testing.T) {
 	if fromFlag.Alert.RepeatInterval.Value() != 15*time.Minute {
 		t.Fatalf("flag alert.repeat_interval=%s want 15m", fromFlag.Alert.RepeatInterval)
 	}
+}
+
+func TestRemovedStorageMetricsKindRejected(t *testing.T) {
+	for _, kind := range []string{"prometheus", "vm"} {
+		t.Run("yaml/"+kind, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			data := "storage:\n  metrics:\n    kind: " + kind + "\n"
+			if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := Load([]string{"--config", path}, func(string) (string, bool) { return "", false })
+			if err == nil || !strings.Contains(err.Error(), "kind") {
+				t.Fatalf("expected unknown field error for storage.metrics.kind=%q, got %v", kind, err)
+			}
+		})
+		t.Run("flag/"+kind, func(t *testing.T) {
+			_, _, err := Load(
+				[]string{"--metrics-kind=" + kind},
+				func(string) (string, bool) { return "", false },
+			)
+			if err == nil || !strings.Contains(err.Error(), "metrics-kind") {
+				t.Fatalf("expected unknown flag error for --metrics-kind=%q, got %v", kind, err)
+			}
+		})
+		t.Run("env/"+kind, func(t *testing.T) {
+			_, _, err := Load(nil, func(key string) (string, bool) {
+				if key == "LO_STORAGE_METRICS_KIND" {
+					return kind, true
+				}
+				return "", false
+			})
+			if err == nil || !strings.Contains(err.Error(), "LO_STORAGE_METRICS_KIND") ||
+				!strings.Contains(err.Error(), "no longer supported") {
+				t.Fatalf("expected error for LO_STORAGE_METRICS_KIND=%q, got %v", kind, err)
+			}
+		})
+	}
+
+	t.Run("env/other", func(t *testing.T) {
+		_, _, err := Load(nil, func(key string) (string, bool) {
+			if key == "LO_STORAGE_METRICS_KIND" {
+				return "custom", true
+			}
+			return "", false
+		})
+		if err == nil || !strings.Contains(err.Error(), "LO_STORAGE_METRICS_KIND") ||
+			!strings.Contains(err.Error(), "no longer supported") {
+			t.Fatalf("expected error for non-empty LO_STORAGE_METRICS_KIND, got %v", err)
+		}
+	})
+
+	t.Run("env/empty", func(t *testing.T) {
+		cfg, _, err := Load(nil, func(key string) (string, bool) {
+			if key == "LO_STORAGE_METRICS_KIND" {
+				return "", true
+			}
+			return "", false
+		})
+		if err != nil {
+			t.Fatalf("unexpected error when LO_STORAGE_METRICS_KIND is empty: %v", err)
+		}
+		if cfg.IsStandalone() || cfg.Storage.Metrics.Cluster {
+			t.Fatalf("empty env var mutated config: %#v", cfg)
+		}
+	})
+
+	t.Run("env/unset", func(t *testing.T) {
+		cfg, _, err := Load(nil, func(string) (string, bool) { return "", false })
+		if err != nil {
+			t.Fatalf("unexpected error when LO_STORAGE_METRICS_KIND is unset: %v", err)
+		}
+		if cfg.IsStandalone() || cfg.Storage.Metrics.Cluster {
+			t.Fatalf("unset env var mutated config: %#v", cfg)
+		}
+	})
 }

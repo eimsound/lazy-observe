@@ -293,7 +293,6 @@ func TestSplitLogsAndTracesQueryAndIngestRouting(t *testing.T) {
 	defer tracesIngest.Close()
 
 	backend, err := storage.NewWithOptions(storage.BackendOptions{
-		MetricsKind:      storage.MetricsVM,
 		MetricsQueryURL:  metricsSrv.URL,
 		MetricsIngestURL: metricsSrv.URL,
 		Metrics:          storage.MetricsOptions{TenantAccountID: "7"},

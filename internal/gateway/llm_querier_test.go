@@ -34,7 +34,7 @@ func TestLLMTracesQuerierFailClosedOnInvalidProjectOrBackend(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	backend, err := storage.New(storage.MetricsVM, upstream.URL, upstream.URL, upstream.URL, upstream.URL, nil)
+	backend, err := storage.New(upstream.URL, upstream.URL, upstream.URL, upstream.URL, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestLLMTracesQuerierAppliesTenantHeadersDisablesLatencyOffsetAndClonesQuery
 	}))
 	defer upstream.Close()
 
-	backend, err := storage.New(storage.MetricsVM, upstream.URL, upstream.URL, upstream.URL, upstream.URL, nil)
+	backend, err := storage.New(upstream.URL, upstream.URL, upstream.URL, upstream.URL, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestLLMTracesQuerierEnforcesConfigurableResponseLimitAndTimeout(t *testing.
 		}))
 		defer upstream.Close()
 
-		backend, err := storage.New(storage.MetricsVM, upstream.URL, upstream.URL, upstream.URL, upstream.URL, nil)
+		backend, err := storage.New(upstream.URL, upstream.URL, upstream.URL, upstream.URL, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -183,7 +183,7 @@ func TestLLMTracesQuerierEnforcesConfigurableResponseLimitAndTimeout(t *testing.
 			upstream.Close()
 		}()
 
-		backend, err := storage.New(storage.MetricsVM, upstream.URL, upstream.URL, upstream.URL, upstream.URL, nil)
+		backend, err := storage.New(upstream.URL, upstream.URL, upstream.URL, upstream.URL, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -206,7 +206,7 @@ func TestLLMTracesQuerierEnforcesConfigurableResponseLimitAndTimeout(t *testing.
 		}))
 		defer upstream.Close()
 
-		backend, err := storage.New(storage.MetricsVM, upstream.URL, upstream.URL, upstream.URL, upstream.URL, nil)
+		backend, err := storage.New(upstream.URL, upstream.URL, upstream.URL, upstream.URL, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

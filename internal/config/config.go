@@ -189,7 +189,6 @@ type Storage struct {
 	Traces  Endpoint `yaml:"traces"`
 }
 type Metrics struct {
-	Kind            string `yaml:"kind"`
 	Cluster         bool   `yaml:"cluster"`
 	TenantAccountID string `yaml:"tenant_account_id"`
 	QueryURL        string `yaml:"query_url"`
@@ -311,9 +310,8 @@ func Defaults() Config {
 			BearerToken:          "",
 			AllowUnauthenticated: false,
 		},
-		Meta:    Meta{MigrationLockTimeout: Duration(time.Minute)},
-		Redis:   Redis{Addr: "127.0.0.1:6379", KeyPrefix: "lazy-observe"},
-		Storage: Storage{Metrics: Metrics{Kind: "vm"}},
+		Meta:  Meta{MigrationLockTimeout: Duration(time.Minute)},
+		Redis: Redis{Addr: "127.0.0.1:6379", KeyPrefix: "lazy-observe"},
 		Retention: Retention{
 			Metrics: Duration(
 				90 * 24 * time.Hour,
@@ -654,12 +652,6 @@ func bindFlags(fs *pflag.FlagSet, cfg *Config, configPath *string) {
 	)
 	fs.Var(&cfg.Alert.GroupWait, "alert-group-wait", "alert group wait")
 	fs.Var(&cfg.Alert.RepeatInterval, "alert-repeat-interval", "alert repeat interval")
-	fs.StringVar(
-		&cfg.Storage.Metrics.Kind,
-		"metrics-kind",
-		cfg.Storage.Metrics.Kind,
-		"metrics backend: vm or prometheus",
-	)
 	fs.BoolVar(
 		&cfg.Storage.Metrics.Cluster,
 		"metrics-cluster",
@@ -731,6 +723,11 @@ func configFlag(args []string) (string, error) {
 }
 
 func applyEnv(c *Config, lookup func(string) (string, bool)) error {
+	if v, ok := lookup("LO_STORAGE_METRICS_KIND"); ok && strings.TrimSpace(v) != "" {
+		return errors.New(
+			"LO_STORAGE_METRICS_KIND is no longer supported; metrics storage is fixed to VictoriaMetrics",
+		)
+	}
 	stringsMap := map[string]*string{
 		"LO_LISTEN":                        &c.Listen,
 		"LO_EXTERNAL_URL":                  &c.ExternalURL,
@@ -763,7 +760,6 @@ func applyEnv(c *Config, lookup func(string) (string, bool)) error {
 		"LO_BLOB_S3_ENDPOINT":                  &c.Blob.S3.Endpoint,
 		"LO_BLOB_S3_ACCESS_KEY":                &c.Blob.S3.AccessKey,
 		"LO_BLOB_S3_SECRET_KEY":                &c.Blob.S3.SecretKey,
-		"LO_STORAGE_METRICS_KIND":              &c.Storage.Metrics.Kind,
 		"LO_STORAGE_METRICS_QUERY_URL":         &c.Storage.Metrics.QueryURL,
 		"LO_STORAGE_METRICS_INGEST_URL":        &c.Storage.Metrics.IngestURL,
 		"LO_STORAGE_METRICS_TENANT_ACCOUNT_ID": &c.Storage.Metrics.TenantAccountID,
@@ -1103,12 +1099,9 @@ func (c Config) Validate() error {
 	if c.Scrape.Mode != ScrapeModeAuto && c.Scrape.Mode != ScrapeModeDisabled {
 		return fmt.Errorf("scrape.mode must be %q or %q, got %q", ScrapeModeAuto, ScrapeModeDisabled, c.Scrape.Mode)
 	}
-	if c.Storage.Metrics.Kind != "vm" && c.Storage.Metrics.Kind != "prometheus" {
-		return fmt.Errorf("metrics kind must be vm or prometheus, got %q", c.Storage.Metrics.Kind)
-	}
 	standalone := c.IsStandalone()
-	if c.Storage.Metrics.Cluster && (!standalone || c.Storage.Metrics.Kind != "vm") {
-		return errors.New("metrics.cluster requires standalone mode with metrics.kind vm")
+	if c.Storage.Metrics.Cluster && !standalone {
+		return errors.New("metrics.cluster requires standalone mode")
 	}
 	if c.Storage.Metrics.Cluster {
 		if _, err := strconv.ParseUint(c.Storage.Metrics.TenantAccountID, 10, 32); err != nil {

@@ -224,7 +224,6 @@ func startPassthroughBenchServer(b *testing.B) *grpc.ClientConn {
 	b.Helper()
 	httpClient := &http.Client{Transport: discardRoundTripper{}}
 	backend, err := storagepkg.New(
-		storagepkg.MetricsVM,
 		"http://bench.invalid",
 		"http://bench.invalid",
 		"http://bench.invalid",
@@ -256,7 +255,6 @@ func startLegacyBenchServer(b *testing.B) *grpc.ClientConn {
 	b.Helper()
 	httpClient := &http.Client{Transport: discardRoundTripper{}}
 	backend, err := storagepkg.New(
-		storagepkg.MetricsVM,
 		"http://bench.invalid",
 		"http://bench.invalid",
 		"http://bench.invalid",

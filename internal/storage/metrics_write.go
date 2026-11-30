@@ -1,20 +1,15 @@
 package storage
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/golang/snappy"
-	"github.com/prometheus/prometheus/prompb"
 )
 
 // MetricLabel is one structured label pair attached to a written metric sample.
@@ -32,10 +27,9 @@ type MetricSample struct {
 	Timestamp time.Time
 }
 
-// WriteMetricSamples writes structured samples to the configured metrics ingest
-// backend. VictoriaMetrics receives Prometheus text exposition on
-// /api/v1/import/prometheus (with cluster prefix when clustered); Prometheus
-// backends receive Snappy-compressed Prometheus Remote Write 1.0 on /api/v1/write.
+// WriteMetricSamples writes structured samples to VictoriaMetrics in Prometheus
+// text exposition format on /api/v1/import/prometheus (with cluster prefix when
+// clustered).
 func WriteMetricSamples(
 	ctx context.Context,
 	backend SignalBackend,
@@ -51,37 +45,20 @@ func WriteMetricSamples(
 	if client == nil {
 		client = http.DefaultClient
 	}
-	var req *http.Request
-	var err error
-	if backend.MetricsMode() == MetricsPrometheus {
-		payload, encodeErr := EncodeRemoteWrite(samples)
-		if encodeErr != nil {
-			return encodeErr
-		}
-		target := strings.TrimRight(backend.PrometheusRemoteWriteBase(), "/") + "/api/v1/write"
-		req, err = http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(payload))
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Content-Type", "application/x-protobuf")
-		req.Header.Set("Content-Encoding", "snappy")
-		req.Header.Set("X-Prometheus-Remote-Write-Version", "0.1.0")
-	} else {
-		text, encodeErr := EncodePrometheusText(samples)
-		if encodeErr != nil {
-			return encodeErr
-		}
-		importPath := "/api/v1/import/prometheus"
-		if backend.MetricsClustered() {
-			importPath = "/prometheus" + importPath
-		}
-		target := strings.TrimRight(backend.MetricsIngestBase(), "/") + importPath
-		req, err = http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(text))
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Content-Type", "text/plain")
+	text, encodeErr := EncodePrometheusText(samples)
+	if encodeErr != nil {
+		return encodeErr
 	}
+	importPath := "/api/v1/import/prometheus"
+	if backend.MetricsClustered() {
+		importPath = "/prometheus" + importPath
+	}
+	target := strings.TrimRight(backend.MetricsIngestBase(), "/") + importPath
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(text))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "text/plain")
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -125,51 +102,6 @@ func EncodePrometheusText(samples []MetricSample) (string, error) {
 	return b.String(), nil
 }
 
-// EncodeRemoteWrite encodes structured samples into a Snappy-compressed
-// Prometheus Remote Write 1.0 WriteRequest protobuf payload with sorted unique
-// labels per time series.
-func EncodeRemoteWrite(samples []MetricSample) ([]byte, error) {
-	timeseries := make([]prompb.TimeSeries, 0, len(samples))
-	for i, sample := range samples {
-		if err := validateMetricSample(sample); err != nil {
-			return nil, fmt.Errorf("sample[%d]: %w", i, err)
-		}
-		lbls := make([]prompb.Label, 0, len(sample.Labels)+1)
-		lbls = append(lbls, prompb.Label{Name: "__name__", Value: sample.Name})
-		for _, label := range sample.Labels {
-			if label.Name == "__name__" {
-				continue
-			}
-			lbls = append(lbls, prompb.Label{
-				Name:  label.Name,
-				Value: sanitizeMetricLabelValue(label.Value),
-			})
-		}
-		sort.Slice(lbls, func(a, b int) bool { return lbls[a].Name < lbls[b].Name })
-		deduped := lbls[:0]
-		for _, lbl := range lbls {
-			if len(deduped) > 0 && deduped[len(deduped)-1].Name == lbl.Name {
-				deduped[len(deduped)-1].Value = lbl.Value
-				continue
-			}
-			deduped = append(deduped, lbl)
-		}
-		timeseries = append(timeseries, prompb.TimeSeries{
-			Labels: deduped,
-			Samples: []prompb.Sample{{
-				Value:     sample.Value,
-				Timestamp: sample.Timestamp.UTC().UnixMilli(),
-			}},
-		})
-	}
-	request := prompb.WriteRequest{Timeseries: timeseries}
-	encoded, err := request.Marshal()
-	if err != nil {
-		return nil, fmt.Errorf("encode remote-write metrics: %w", err)
-	}
-	return snappy.Encode(nil, encoded), nil
-}
-
 // FormatPromLabelValue formats a Prometheus text exposition label value using
 // only the three escapes allowed by the Prometheus exposition spec (\, ", \n),
 // preventing Go-only strconv.Quote escapes (\t, \r, \x.., \u....) from causing
@@ -200,8 +132,7 @@ func sanitizeMetricLabelValue(value string) string {
 	if !strings.ContainsRune(valid, '\r') {
 		return valid
 	}
-	// Strip CR so it cannot split line-oriented exposition records or leak
-	// inconsistent values between text and remote-write encodings.
+	// Strip CR so it cannot split line-oriented exposition records.
 	return strings.ReplaceAll(valid, "\r", "")
 }
 

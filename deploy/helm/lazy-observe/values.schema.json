@@ -247,12 +247,8 @@
         "metrics": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["kind", "cluster", "tenantAccountID", "queryURL", "ingestURL"],
+          "required": ["cluster", "tenantAccountID", "queryURL", "ingestURL"],
           "properties": {
-            "kind": {
-              "type": "string",
-              "enum": ["vm", "prometheus"]
-            },
             "cluster": {
               "type": "boolean"
             },

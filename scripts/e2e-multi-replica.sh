@@ -374,7 +374,6 @@ redis:
   key_prefix: "lazy-observe-e2e"
 storage:
   metrics:
-    kind: vm
     cluster: true
     tenant_account_id: "42"
     query_url: "http://$VMSELECT_HOST:8481"
@@ -426,7 +425,6 @@ redis:
   key_prefix: "lazy-observe-e2e"
 storage:
   metrics:
-    kind: vm
     cluster: true
     tenant_account_id: "42"
     query_url: "$sink_url"

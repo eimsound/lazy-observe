@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/eimsound/lazy-observe/internal/meta"
-	"github.com/eimsound/lazy-observe/internal/storage"
 )
 
 const vitalPagesSelector = `{__name__=~"web_vitals_(lcp|inp|cls|ttfb|fcp)"}`
@@ -87,42 +86,5 @@ func TestPerformanceVitalPageDiscoveryUsesIsolatedSeriesAPI(t *testing.T) {
 	}
 	if got := request(t, "error", http.StatusServiceUnavailable); got["error"] != "metrics unavailable" {
 		t.Fatalf("error series response=%#v", got)
-	}
-}
-
-func TestPerformanceVitalPageDiscoveryInjectsPrometheusMatcher(t *testing.T) {
-	captured := make(chan url.Values, 1)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		captured <- r.URL.Query()
-		_, _ = io.WriteString(w, `{"status":"success","data":[]}`)
-	}))
-	defer upstream.Close()
-	backend, err := storage.New(storage.MetricsPrometheus, upstream.URL, upstream.URL, upstream.URL, upstream.URL, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	app := newTestGateway(Config{
-		Tokens:  &fakeTokens{project: meta.ProjectInfo{ID: 42, Slug: "alpha"}},
-		Storage: backend,
-	}).App()
-	params := url.Values{"match[]": {vitalPagesSelector}, "extra_filters[]": {`{project_id="attacker"}`}}
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/series?"+params.Encode(), nil)
-	req.Header.Set("Authorization", "Bearer "+"lou_valid")
-	resp, err := app.Test(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status=%d", resp.StatusCode)
-	}
-
-	want, err := storage.InjectPromQL(vitalPagesSelector, "alpha")
-	if err != nil {
-		t.Fatal(err)
-	}
-	query := <-captured
-	if query.Get("match[]") != want || query.Has("extra_filters[]") {
-		t.Fatalf("isolated Prometheus series query=%v want matcher=%q", query, want)
 	}
 }

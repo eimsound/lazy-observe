@@ -427,7 +427,6 @@ func New(cfg Config) *Gateway {
 		// validated backend explicitly, so every handler still consumes the same
 		// storage interface.
 		backend, err := storagepkg.New(
-			storagepkg.MetricsVM,
 			cfg.Metrics,
 			cfg.Metrics,
 			cfg.Logs,

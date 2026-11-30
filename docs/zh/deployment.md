@@ -95,11 +95,10 @@ cp config.example.yaml config.yaml
 | `storage_bin_dir` | 空 | 可选开发或离线覆写目录；留空则使用校验后的内嵌 Victoria 二进制 |
 | `meta.db_url` | 空 | 留空时使用 `data_dir/meta/lazy-observe.db`；否则填写 `sqlite://...`、`postgres://...` 或 `postgresql://...` |
 | `meta.migration_lock_timeout` | `60s` | PostgreSQL 迁移咨询锁等待上限 |
-| `storage.metrics.kind` | `vm` | `vm`（官方支持）或 `prometheus`（通用 Prometheus 兼容 API，非官方支持），决定查询租户隔离方式 |
-| `storage.metrics.cluster` | `false` | 使用 VictoriaMetrics 集群的 `vmselect`/`vminsert` 路径；需处于 standalone 模式且 `kind: vm` |
+| `storage.metrics.cluster` | `false` | 使用 VictoriaMetrics 集群的 `vmselect`/`vminsert` 路径；需处于 standalone 模式 |
 | `storage.metrics.tenant_account_id` | 空 | 平台级无符号 32 位 VictoriaMetrics 账号 ID；开启集群模式时必填 |
-| `storage.metrics.query_url` | 空 | standalone 模式必填；Prometheus 兼容查询根地址或 `vmselect` 根地址 |
-| `storage.metrics.ingest_url` | 空 | standalone 可选写入地址或 `vminsert` 根地址；`/api/v1/write` 走 remote-write 1.0，OTLP 与 Web Vitals 依赖 VictoriaMetrics 端点；配置后启用 `vmagent` |
+| `storage.metrics.query_url` | 空 | standalone 模式必填；VictoriaMetrics 查询根地址或 `vmselect` 根地址 |
+| `storage.metrics.ingest_url` | 空 | standalone 可选写入地址或 `vminsert` 根地址；接收 Prometheus remote-write 1.0（`/api/v1/write`）、OTLP 与 Web Vitals；配置后启用 `vmagent` |
 | `storage.logs.url` | 空 | standalone 模式下 VictoriaLogs 根地址（未同时配置分拆读写地址时必填） |
 | `storage.logs.query_url` | 空 | 可选 `vlselect` 查询地址覆写；留空回退至 `storage.logs.url` |
 | `storage.logs.ingest_url` | 空 | 可选 `vlinsert` 写入地址覆写；留空回退至 `storage.logs.url` |
@@ -303,7 +302,6 @@ Standalone 模式仍运行网关、进程内告警引擎、元数据数据库、
 standalone: true
 storage:
   metrics:
-    kind: vm
     query_url: "http://victoria-metrics:8428"
     ingest_url: "http://victoria-metrics:8428"
   logs:
@@ -312,7 +310,7 @@ storage:
     url: "http://victoria-traces:10428"
 ```
 
-发布包已内嵌经过校验的 `vmagent-prod`，最小 Standalone 配置保持 `storage_bin_dir` 为空即可。如果显式配置了开发或离线 `storage_bin_dir` 覆写目录，在设置 `ingest_url` 时该目录必须包含 `vmagent-prod`。未配置 `ingest_url` 时，指标 OTLP 上报与抓取管理均会关闭。外部信号存储必须为 Victoria 家族（VictoriaMetrics、VictoriaLogs、VictoriaTraces），Loki 与 Tempo 按设计不支持。`kind: prometheus` 目前虽保留兼容转发，但已计划于预发布期内移除，不属于官方支持范围，也不在发布验证覆盖内。
+发布包已内嵌经过校验的 `vmagent-prod`，最小 Standalone 配置保持 `storage_bin_dir` 为空即可。如果显式配置了开发或离线 `storage_bin_dir` 覆写目录，在设置 `ingest_url` 时该目录必须包含 `vmagent-prod`。未配置 `ingest_url` 时，指标 OTLP 上报与抓取管理均会关闭。外部信号存储必须为 Victoria 家族（VictoriaMetrics、VictoriaLogs、VictoriaTraces），Loki 与 Tempo 按设计不支持；协议层继续完整支持 Prometheus remote-write 1.0 摄入与 PromQL/MetricsQL 查询。
 
 内置 Supervisor 不会启动、发信号或重启外部指标、日志与链路服务。若 lazy-observe 启动了可选的 `vmagent`，该子进程仍由 Supervisor 托管并自动重启。
 
@@ -326,12 +324,12 @@ Jaeger API 没有单次请求开关。对接外部 VictoriaTraces 时，链路�
 
 | 配置项 | 网关流量 |
 | --- | --- |
-| `storage.metrics.query_url` | Prometheus 兼容查询与元数据接口 |
+| `storage.metrics.query_url` | VictoriaMetrics PromQL/MetricsQL 查询与元数据接口 |
 | `storage.metrics.ingest_url` | OTLP 指标、Prometheus remote-write、Web Vitals 导入以及可选的 `vmagent` remote-write |
 | `storage.logs.url`（或分拆的 `query_url` / `ingest_url`） | VictoriaLogs OTLP/JSON-line 写入与 LogsQL 读取 |
 | `storage.traces.url`（或分拆的 `query_url` / `ingest_url`） | VictoriaTraces OTLP 写入与 Jaeger 兼容读取 |
 
-`/api/v1/write` 接收 Prometheus remote-write 1.0（`prometheus.WriteRequest`），在网关侧重写 protobuf 标签以强制写入鉴权后的 `project_id`，因此不依赖 VictoriaMetrics 专有的 `extra_label` 查询参数。目标接收端须暴露标准的 `/api/v1/write` 路径。`/v1/metrics` 依赖 VictoriaMetrics 的 `/opentelemetry/v1/metrics` 端点，Web Vitals 依赖 `/api/v1/import/prometheus` 端点。未配置 `ingest_url` 时，这些写入接口返回 `501`，不会回退到 `query_url`。独立配置的写入端点也会纳入健康与就绪探针。
+`/api/v1/write` 接收 Prometheus remote-write 1.0（`prometheus.WriteRequest`），在网关侧重写 protobuf 标签以强制写入鉴权后的 `project_id`，因此不依赖 VictoriaMetrics 专有的 `extra_label` 查询参数。目标 VictoriaMetrics 接收端须暴露标准的 `/api/v1/write` 路径。`/v1/metrics` 依赖 VictoriaMetrics 的 `/opentelemetry/v1/metrics` 端点，Web Vitals 依赖 `/api/v1/import/prometheus` 端点。未配置 `ingest_url` 时，这些写入接口返回 `501`，不会回退到 `query_url`。独立配置的写入端点也会纳入健康与就绪探针。
 
 VictoriaLogs 与 VictoriaTraces 请求沿用官方文档定义的单节点路径，网关会在读写两侧把客户端传入的 `AccountID`/`ProjectID` 请求头替换为鉴权后的项目租户标识。
 

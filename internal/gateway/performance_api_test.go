@@ -227,27 +227,6 @@ func TestPerformanceTrendRateWindow(t *testing.T) {
 	}
 }
 
-func TestPerformancePrometheusQuantilesQuerySupportsProjectIsolation(t *testing.T) {
-	queries := []string{
-		performanceQuantilesQuery(time.Minute, storagepkg.MetricsPrometheus),
-		performanceThroughputQuery(time.Minute, storagepkg.MetricsPrometheus),
-		performanceErrorRateQuery(time.Minute, storagepkg.MetricsPrometheus),
-	}
-	for _, query := range queries {
-		isolated, err := storagepkg.InjectPromQL(query, "alpha")
-		if err != nil {
-			t.Fatalf("query=%q: %v", query, err)
-		}
-		if !strings.Contains(isolated, `project_id="alpha"`) {
-			t.Fatalf("isolated query=%q", isolated)
-		}
-	}
-	if query := queries[0]; strings.Contains(query, "histogram_quantiles") ||
-		strings.Count(query, "histogram_quantile") != 3 {
-		t.Fatalf("quantiles query=%q", query)
-	}
-}
-
 func TestPerformanceEndpointsRejectInvalidWindowAndMalformedBackend(t *testing.T) {
 	now := time.Date(2026, 7, 18, 10, 0, 0, 0, time.UTC)
 	badBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -436,90 +415,75 @@ func TestPerformanceEndpointsTruncatesHighCardinalityAndRejectsSubSecondWindow(t
 	}
 }
 
-func TestPerformanceEndpointsDualModeMetricsPrometheusParityAndErrorSanitization(t *testing.T) {
+func TestPerformanceEndpointsIsolationTopkFallbackAndErrorSanitization(t *testing.T) {
 	start := time.Date(2026, 7, 18, 10, 0, 0, 0, time.UTC)
 	end := start.Add(2 * time.Minute)
 
-	runMode := func(mode storagepkg.MetricsKind) performanceResponse {
-		t.Helper()
-		var requests atomic.Int32
-		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			requests.Add(1)
-			q := r.URL.Query()
-			expr := q.Get("query")
-			if mode == storagepkg.MetricsPrometheus {
-				if q.Has("extra_filters[]") {
-					t.Errorf("prometheus mode sent extra_filters[]: %v", q)
-				}
-				if !strings.Contains(expr, `project_id="alpha"`) {
-					t.Errorf("prometheus mode missing project_id injection: %q", expr)
-				}
-			} else if got := q.Get("extra_filters[]"); got != `{project_id="alpha"}` {
-				t.Errorf("vm mode extra_filters[]=%q", got)
-			}
+	var requests atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		q := r.URL.Query()
+		expr := q.Get("query")
+		if got := q.Get("extra_filters[]"); got != `{project_id="alpha"}` {
+			t.Errorf("extra_filters[]=%q", got)
+		}
 
-			resultType := "vector"
-			if r.URL.Path == "/api/v1/query_range" {
-				resultType = "matrix"
-			}
-			var result []map[string]any
-			switch {
-			case strings.Contains(expr, "histogram_quantile"):
-				result = performanceQuantileFixture(resultType, start)
-			case strings.Contains(expr, `5..`):
-				result = performanceScalarFixture(resultType, start, 2.0/3.0, 0.5)
-			default:
-				result = performanceScalarFixture(resultType, start, 3.0/120.0, 2.0/60.0)
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"status": "success",
-				"data":   map[string]any{"resultType": resultType, "result": result},
-			})
-		}))
-		defer upstream.Close()
+		resultType := "vector"
+		if r.URL.Path == "/api/v1/query_range" {
+			resultType = "matrix"
+		}
+		var result []map[string]any
+		switch {
+		case strings.Contains(expr, "histogram_quantile"):
+			result = performanceQuantileFixture(resultType, start)
+		case strings.Contains(expr, `5..`):
+			result = performanceScalarFixture(resultType, start, 2.0/3.0, 0.5)
+		default:
+			result = performanceScalarFixture(resultType, start, 3.0/120.0, 2.0/60.0)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "success",
+			"data":   map[string]any{"resultType": resultType, "result": result},
+		})
+	}))
+	defer upstream.Close()
 
-		backend, err := storagepkg.New(mode, upstream.URL, upstream.URL, upstream.URL, upstream.URL, upstream.Client())
-		if err != nil {
-			t.Fatal(err)
-		}
-		app := newTestGateway(Config{
-			Tokens:  &fakeTokens{project: meta.ProjectInfo{ID: 42, Slug: "alpha"}},
-			Storage: backend,
-			Client:  upstream.Client(),
-			Now:     func() time.Time { return end },
-		}).App()
-
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/performance/endpoints?"+url.Values{
-			"start": {fmt.Sprint(start.Unix())},
-			"end":   {fmt.Sprint(end.Unix())},
-			"step":  {"60"},
-		}.Encode(), nil)
-		req.Header.Set("Authorization", "Bearer lou_valid")
-		resp, err := app.Test(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		body, _ := io.ReadAll(resp.Body)
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("mode=%s status=%d body=%s", mode, resp.StatusCode, body)
-		}
-		if requests.Load() != 6 {
-			t.Fatalf("mode=%s requests=%d want=6", mode, requests.Load())
-		}
-		var out performanceResponse
-		if err := json.Unmarshal(body, &out); err != nil {
-			t.Fatal(err)
-		}
-		return out
+	backend, err := storagepkg.New(upstream.URL, upstream.URL, upstream.URL, upstream.URL, upstream.Client())
+	if err != nil {
+		t.Fatal(err)
 	}
+	app := newTestGateway(Config{
+		Tokens:  &fakeTokens{project: meta.ProjectInfo{ID: 42, Slug: "alpha"}},
+		Storage: backend,
+		Client:  upstream.Client(),
+		Now:     func() time.Time { return end },
+	}).App()
 
-	vmResp := runMode(storagepkg.MetricsVM)
-	promResp := runMode(storagepkg.MetricsPrometheus)
-	vmJSON, _ := json.Marshal(vmResp)
-	promJSON, _ := json.Marshal(promResp)
-	if string(vmJSON) != string(promJSON) {
-		t.Fatalf("MetricsPrometheus parity mismatch:\nVM:   %s\nProm: %s", vmJSON, promJSON)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/performance/endpoints?"+url.Values{
+		"start": {fmt.Sprint(start.Unix())},
+		"end":   {fmt.Sprint(end.Unix())},
+		"step":  {"60"},
+	}.Encode(), nil)
+	req.Header.Set("Authorization", "Bearer lou_valid")
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.StatusCode, body)
+	}
+	if requests.Load() != 6 {
+		t.Fatalf("requests=%d want=6", requests.Load())
+	}
+	var out performanceResponse
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Endpoints) != 2 || out.Endpoints[0].Service != "checkout" || out.Endpoints[0].Method != "POST" ||
+		out.Endpoints[0].Route != "/orders/:id" || out.Endpoints[0].P50 != 30 || out.Endpoints[0].P95 != 48 {
+		t.Fatalf("unexpected performance response: %+v", out)
 	}
 
 	// Verify oversized response triggers graceful topk(...) fallback via MetricsClient.

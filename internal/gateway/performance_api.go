@@ -30,7 +30,7 @@ const (
 	performanceDurationBucketMetric = "http.server.request.duration_bucket"
 	performanceDurationCountMetric  = "http.server.request.duration_count"
 	performanceEndpointLabels       = `service\.name, http\.request\.method, http\.route`
-	performancePrometheusLabels     = `"service.name", "http.request.method", "http.route"`
+	performanceStatusCodeLabel      = `http\.response\.status_code`
 )
 
 type performancePoint struct {
@@ -225,25 +225,24 @@ func (g *Gateway) queryPerformanceMetrics(
 ) (performanceResponse, error) {
 	window := end.Sub(start)
 	trendWindow := performanceTrendRateWindow(window, step)
-	metricsKind := g.storage.MetricsMode()
 	queries := []performanceMetricQuery{
-		{kind: performanceQuantiles, expression: performanceQuantilesQuery(window, metricsKind)},
-		{kind: performanceThroughput, expression: performanceThroughputQuery(window, metricsKind)},
-		{kind: performanceErrorRate, expression: performanceErrorRateQuery(window, metricsKind)},
+		{kind: performanceQuantiles, expression: performanceQuantilesQuery(window)},
+		{kind: performanceThroughput, expression: performanceThroughputQuery(window)},
+		{kind: performanceErrorRate, expression: performanceErrorRateQuery(window)},
 		{
 			kind:       performanceQuantiles,
 			rangeQuery: true,
-			expression: performanceQuantilesQuery(trendWindow, metricsKind),
+			expression: performanceQuantilesQuery(trendWindow),
 		},
 		{
 			kind:       performanceThroughput,
 			rangeQuery: true,
-			expression: performanceThroughputQuery(trendWindow, metricsKind),
+			expression: performanceThroughputQuery(trendWindow),
 		},
 		{
 			kind:       performanceErrorRate,
 			rangeQuery: true,
-			expression: performanceErrorRateQuery(trendWindow, metricsKind),
+			expression: performanceErrorRateQuery(trendWindow),
 		},
 	}
 
@@ -349,74 +348,45 @@ func performanceTrendRateWindow(window, step time.Duration) time.Duration {
 	return rateWindow
 }
 
-func performanceQuantilesQuery(window time.Duration, metricsKind storagepkg.MetricsKind) string {
+func performanceQuantilesQuery(window time.Duration) string {
 	histogram := fmt.Sprintf(
 		`sum by (le, %s) (rate({__name__=%q}[%s]))`,
-		performanceLabels(metricsKind),
+		performanceEndpointLabels,
 		performanceDurationBucketMetric,
 		performanceDurationLiteral(window),
 	)
-	if metricsKind == storagepkg.MetricsVM {
-		return fmt.Sprintf(
-			`histogram_quantiles("quantile", 0.5, 0.95, 0.99, `+
-				`%s)`,
-			histogram,
-		)
-	}
-	queries := make([]string, 0, 3)
-	for _, quantile := range []string{"0.5", "0.95", "0.99"} {
-		queries = append(
-			queries,
-			fmt.Sprintf(
-				`label_replace(histogram_quantile(%s, %s), "quantile", %q, "", "")`,
-				quantile,
-				histogram,
-				quantile,
-			),
-		)
-	}
-	return strings.Join(queries, " or ")
+	return fmt.Sprintf(
+		`histogram_quantiles("quantile", 0.5, 0.95, 0.99, `+
+			`%s)`,
+		histogram,
+	)
 }
 
-func performanceThroughputQuery(window time.Duration, metricsKind storagepkg.MetricsKind) string {
+func performanceThroughputQuery(window time.Duration) string {
 	return fmt.Sprintf(
 		`sum by (%s) (rate({__name__=%q}[%s]))`,
-		performanceLabels(metricsKind),
+		performanceEndpointLabels,
 		performanceDurationCountMetric,
 		performanceDurationLiteral(window),
 	)
 }
 
-func performanceErrorRateQuery(window time.Duration, metricsKind storagepkg.MetricsKind) string {
+func performanceErrorRateQuery(window time.Duration) string {
 	duration := performanceDurationLiteral(window)
 	total := fmt.Sprintf(
 		`sum by (%s) (rate({__name__=%q}[%s]))`,
-		performanceLabels(metricsKind),
+		performanceEndpointLabels,
 		performanceDurationCountMetric,
 		duration,
 	)
 	errorsExpr := fmt.Sprintf(
 		`sum by (%s) (rate({__name__=%q,%s=~"5.."}[%s]))`,
-		performanceLabels(metricsKind),
+		performanceEndpointLabels,
 		performanceDurationCountMetric,
-		performanceStatusCodeLabel(metricsKind),
+		performanceStatusCodeLabel,
 		duration,
 	)
 	return fmt.Sprintf(`(%s / %s) or (%s * 0)`, errorsExpr, total, total)
-}
-
-func performanceLabels(metricsKind storagepkg.MetricsKind) string {
-	if metricsKind == storagepkg.MetricsPrometheus {
-		return performancePrometheusLabels
-	}
-	return performanceEndpointLabels
-}
-
-func performanceStatusCodeLabel(metricsKind storagepkg.MetricsKind) string {
-	if metricsKind == storagepkg.MetricsPrometheus {
-		return `"http.response.status_code"`
-	}
-	return `http\.response\.status_code`
 }
 
 func performanceDurationLiteral(duration time.Duration) string {

@@ -39,7 +39,7 @@ const (
 )
 
 type SignalBackend interface {
-	MetricsMode() storage.MetricsKind
+	ApplyMetricsQueryIsolation(url.Values, string) error
 	MetricsQueryBase() string
 	LogsBase() string
 	SetTenantHeaders(http.Header, int)
@@ -1160,6 +1160,9 @@ func (q *HTTPRuleQuery) Evaluate(
 	if q.Backend == nil {
 		return nil, errors.New("alert query backend is required")
 	}
+	if project == nil {
+		return nil, fmt.Errorf("%w: project is required", storage.ErrInvalidTenant)
+	}
 	client := q.Client
 	if client == nil {
 		client = &http.Client{Timeout: defaultEvaluatorQueryTimeout}
@@ -1173,14 +1176,8 @@ func (q *HTTPRuleQuery) Evaluate(
 		endpoint = strings.TrimRight(q.Backend.LogsBase(), "/") + "/select/logsql/stats_query"
 	} else {
 		endpoint = strings.TrimRight(q.Backend.MetricsQueryBase(), "/") + "/api/v1/query"
-		if q.Backend.MetricsMode() == storage.MetricsPrometheus {
-			expr, err := storage.InjectPromQL(rule.Expression, project.Slug)
-			if err != nil {
-				return nil, fmt.Errorf("inject project into PromQL: %w", err)
-			}
-			values.Set("query", expr)
-		} else {
-			values.Set("extra_filters[]", fmt.Sprintf(`{project_id=%q}`, project.Slug))
+		if err := q.Backend.ApplyMetricsQueryIsolation(values, project.Slug); err != nil {
+			return nil, err
 		}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+values.Encode(), nil)

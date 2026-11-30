@@ -4,7 +4,7 @@
 
 ## 1. 网关跨项目隔离、RBAC 与输入边界（`#159`、`#171`、`#173`、`#181`）
 
-- **表单与代理内容类型归一化**：解析 `Content-Type` 前先做媒体类型解析与大小写归一化，覆盖 `application/x-www-form-urlencoded` 及 `multipart/form-data`，防止上游大小写无关解析绕过 `StripReservedMetricsParams` 与 `InjectPromQL`；检查 `parser.Inspect` 等 AST 遍历返回的错误。
+- **表单与代理内容类型归一化**：解析 `Content-Type` 前先做媒体类型解析与大小写归一化，覆盖 `application/x-www-form-urlencoded` 及 `multipart/form-data`，防止上游大小写无关解析绕过 `StripReservedMetricsParams`；非表单带请求体的指标请求统一返 `415`。
 - **项目解析 fail-closed 与清晰状态码**：所有项目级路由统一走会话项目解析（`routePolicy{projectScope: true}` / `resolveRequestProject`）并校验 `project.ID > 0`；项目不存在或无权限返回 404/403，切勿返回裸 401 误触发前端会话过期登出。
 - **白名单 RBAC 与标识校验**：角色鉴权用白名单判定目标权限集合，不用黑名单排除单个角色；对 `trace_id`、`Project.Slug` 等路由与租户参数执行严格字符白名单校验，防止路径穿越、路由碰撞与标签注入。
 - **多层解压与流式连接边界**：请求解压处理多值 `Content-Encoding`、嵌套层数上限与 `zstd`/双层 `gzip`（如 pprof 经 `gunzipBounded` 后再次触发 `ParseData` 解压）的统一字节预算；Live Tail 等长流绑定客户端断连与关机取消信号、设并发上限，并启用 `ImmediateHeaderFlush` 与 `X-Accel-Buffering: no`。

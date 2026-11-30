@@ -218,7 +218,6 @@ func TestOTLPGRPCExportTracesMetricsLogsEndToEnd(t *testing.T) {
 	defer upstream.Close()
 
 	backend, err := storagepkg.NewWithOptions(storagepkg.BackendOptions{
-		MetricsKind:      storagepkg.MetricsVM,
 		MetricsQueryURL:  upstream.URL,
 		MetricsIngestURL: upstream.URL,
 		Metrics: storagepkg.MetricsOptions{
@@ -334,7 +333,6 @@ func TestOTLPGRPCAuthenticationAndTokenKinds(t *testing.T) {
 	defer upstream.Close()
 
 	backend, err := storagepkg.New(
-		storagepkg.MetricsVM,
 		upstream.URL,
 		upstream.URL,
 		upstream.URL,
@@ -458,7 +456,6 @@ func TestOTLPGRPCWithSharedGatewayAuthenticatorAndRevocation(t *testing.T) {
 	defer upstream.Close()
 
 	backend, err := storagepkg.New(
-		storagepkg.MetricsVM,
 		upstream.URL,
 		upstream.URL,
 		upstream.URL,
@@ -508,7 +505,6 @@ func TestOTLPGRPCMessageSizeConcurrencyAndDisabledMetrics(t *testing.T) {
 
 	// MetricsIngestURL intentionally empty to verify Unimplemented mapping.
 	backend, err := storagepkg.New(
-		storagepkg.MetricsVM,
 		upstream.URL,
 		"",
 		upstream.URL,
@@ -654,7 +650,6 @@ func TestOTLPGRPCUpstreamStatusMappingAndErrorSanitization(t *testing.T) {
 	defer upstream.Close()
 
 	backend, err := storagepkg.New(
-		storagepkg.MetricsVM,
 		upstream.URL,
 		upstream.URL,
 		upstream.URL,
@@ -783,7 +778,6 @@ func TestOTLPGRPCNativeTLSEndToEnd(t *testing.T) {
 	defer upstream.Close()
 
 	backend, err := storagepkg.New(
-		storagepkg.MetricsVM,
 		upstream.URL,
 		upstream.URL,
 		upstream.URL,
@@ -826,7 +820,6 @@ func TestOTLPGRPCGracefulShutdownAndForcedTimeoutFallback(t *testing.T) {
 		defer upstream.Close()
 
 		backend, err := storagepkg.New(
-			storagepkg.MetricsVM,
 			upstream.URL,
 			upstream.URL,
 			upstream.URL,
@@ -892,7 +885,6 @@ func TestOTLPGRPCGracefulShutdownAndForcedTimeoutFallback(t *testing.T) {
 		defer close(release)
 
 		backend, err := storagepkg.New(
-			storagepkg.MetricsVM,
 			upstream.URL,
 			upstream.URL,
 			upstream.URL,
@@ -1027,7 +1019,6 @@ func TestOTLPGRPCAuthAndConcurrencyRunBeforeRecvMsg(t *testing.T) {
 		defer upstream.Close()
 
 		backend, err := storagepkg.New(
-			storagepkg.MetricsVM,
 			upstream.URL,
 			upstream.URL,
 			upstream.URL,
@@ -1107,7 +1098,6 @@ func TestOTLPGRPCAuthAndConcurrencyRunBeforeRecvMsg(t *testing.T) {
 		defer upstream.Close()
 
 		backend, err := storagepkg.New(
-			storagepkg.MetricsVM,
 			upstream.URL,
 			upstream.URL,
 			upstream.URL,
@@ -1189,7 +1179,6 @@ func TestOTLPGRPCMalformedWireFramesRejectedWithInvalidArgument(t *testing.T) {
 	defer upstream.Close()
 
 	backend, err := storagepkg.New(
-		storagepkg.MetricsVM,
 		upstream.URL,
 		upstream.URL,
 		upstream.URL,
@@ -1313,7 +1302,6 @@ func TestOTLPGRPCRawPassthroughExactBytesGzipAndUnknownService(t *testing.T) {
 	defer upstream.Close()
 
 	backend, err := storagepkg.New(
-		storagepkg.MetricsVM,
 		upstream.URL,
 		upstream.URL,
 		upstream.URL,
@@ -1411,7 +1399,6 @@ func TestOTLPGRPCPlaintextHTTP200ResponseCompatibility(t *testing.T) {
 	defer upstream.Close()
 
 	backend, err := storagepkg.New(
-		storagepkg.MetricsVM,
 		upstream.URL,
 		upstream.URL,
 		upstream.URL,

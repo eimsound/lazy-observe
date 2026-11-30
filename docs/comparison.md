@@ -93,7 +93,7 @@ Do not choose lazy-observe right now if your team has any of these hard requirem
    - This is an MIT-licensed community open-source project with no commercial SLA or round-the-clock support contract.
 
 5. **Reusing existing non-Victoria signal stores such as Loki, Tempo, Jaeger, Mimir, or Thanos.**
-   - Metrics, logs, and traces storage is fixed to the Victoria stack (VictoriaMetrics, VictoriaLogs, and VictoriaTraces). Loki LogQL and Tempo TraceQL adapters are out of scope. `storage.metrics.kind: prometheus` is deprecated and slated for removal before the first supported release; it is neither officially supported nor release-verified.
+   - Metrics, logs, and traces storage is fixed to the Victoria stack (VictoriaMetrics, VictoriaLogs, and VictoriaTraces). Loki LogQL and Tempo TraceQL adapters are out of scope, while protocol-level Prometheus remote-write 1.0 ingest and PromQL/MetricsQL queries remain supported.
    - Trace storage limits and release cadence are tied to upstream VictoriaTraces (currently v0.x) and cannot be swapped for Tempo or Jaeger.
 
 ## Related documents

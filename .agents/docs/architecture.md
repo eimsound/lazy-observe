@@ -16,7 +16,7 @@ All architecture decisions (0001–0018) are indexed below, aligned with the cro
 - [ADR 0009](adr/0009-three-token-capability-separation.md): Merges project API token (`lo_`, ingest-only) and source map upload token (`los_`, CI upload-only) policies alongside `lou_` (user read/MCP) and `lss_` (session) credentials in physically separate tables with explicit `403` codes.
 - [ADR 0010](adr/0010-sqlite-alert-lease-millisecond-clock.md): Requires `alert_engine_members`, `alert_rule_leases`, `source_map_upload_pins`, and `platform_alert_transitions` to read database time exclusively via `alertClockSQL` / `alertLeaseExpiry`.
 - [ADR 0011](adr/0011-monorepo-sdks-and-github-hosting.md): Hosts the server and all four SDKs (`sdk/{go,node,browser,python}`) in one GitHub repository under MIT, using change-scoped GitHub-hosted CI and automated release notes (no `CHANGELOG.md`; `bench.yml` runs on a weekly cron schedule plus manual/release dispatch).
-- [ADR 0012](adr/0012-signal-storage-is-victoria-only.md): Fixes signal storage to VictoriaMetrics, VictoriaLogs, and VictoriaTraces; rejects Loki/Tempo adapters; and decides to remove the unofficial `storage.metrics.kind: prometheus` AST-injection path during pre-release preview while preserving PromQL/MetricsQL and remote-write 1.0 protocol compatibility.
+- [ADR 0012](adr/0012-signal-storage-is-victoria-only.md): Fixes signal storage to VictoriaMetrics, VictoriaLogs, and VictoriaTraces; rejects Loki/Tempo adapters; and removes the legacy `storage.metrics.kind` knob and `prometheus` AST-injection backend dual-track while preserving PromQL/MetricsQL and remote-write 1.0 protocol compatibility.
 - [ADR 0013](adr/0013-python-profiling-on-cpython-315-sampling.md): Limits experimental Python in-process CPU profiling to Linux free-threaded CPython 3.15t+ with runtime GIL disabled, failing safe via feature probing.
 - [ADR 0014](adr/0014-renovate-and-embedded-victoria-cve-policy.md): Unifies dependency updates under hosted Renovate (`7 days` release age, fail-closed `timestamp-required` for Docker Hub, Dependency Dashboard disabled in favor of Mend Web Portal) and embeds unmodified official Victoria binaries whose Trivy CVE hits only warn (`storage-bin-scan` fails only on execution errors).
 - [ADR 0015](adr/0015-no-built-in-dashboards.md): Ships fixed diagnostic views only and delegates custom dashboards to Grafana or Perses (`docs/grafana-perses.md` and `deploy/integrations/` cover metrics, LogsQL logs, and Jaeger-compatible traces).
@@ -36,7 +36,6 @@ All architecture decisions (0001–0018) are indexed below, aligned with the cro
 
 ## Pending evaluation queue
 
-- Remove legacy `storage.metrics.kind: prometheus` (PromQL AST injection) in a dedicated pre-release cleanup PR per [ADR 0012](adr/0012-signal-storage-is-victoria-only.md).
 - Fold error-rate bucket accounting into the Issue projection transaction with periodic flushing (architecture proposal, awaiting design sign-off).
 - Unify lease/claim primitives across domains prior to freezing `001_baseline.sql` (architecture proposal, awaiting design sign-off).
 
@@ -115,7 +114,7 @@ API.
 
 UI sessions use an HTTP-only session cookie. MCP clients, scripts, and CLIs use a user API token plus `X-LO-Project`. Project API tokens are ingest-only and every query route rejects them with `403 ingest_only_token` (ADR 0009); user tokens cannot ingest telemetry. Before a query reaches storage, the gateway resolves its project and applies the same isolation boundary as ingest:
 
-- Metrics queries use VictoriaMetrics `extra_filters` in VM mode or server-side PromQL AST matcher injection in `prometheus` mode.
+- Metrics queries enforce VictoriaMetrics `extra_filters[]={project_id="<slug>"}`.
 - Metrics autocomplete uses the same isolated label-name and label-value APIs,
   so switching projects cannot reuse another project's storage suggestions;
   PromQL prettification is an authenticated parser-only route and never reads
@@ -126,7 +125,7 @@ UI sessions use an HTTP-only session cookie. MCP clients, scripts, and CLIs use 
 
 ### Isolation enforcement
 
-VictoriaMetrics single-node has no native tenant boundary. The gateway overwrites the incoming `project_id` label on writes and removes client-supplied `extra_filters`, `extra_filters[]`, and `extra_label` before adding its trusted filter. It rewrites Prometheus remote-write 1.0 protobuf labels directly. In Prometheus-compatible standalone mode it parses PromQL and adds `project_id=<project>` to every vector selector.
+VictoriaMetrics single-node has no native tenant boundary. The gateway overwrites the incoming `project_id` label on writes and removes client-supplied `extra_filters`, `extra_filters[]`, and `extra_label` before adding its trusted `extra_filters[]` filter. It rewrites Prometheus remote-write 1.0 protobuf labels directly.
 
 VictoriaLogs and VictoriaTraces use their native `AccountID`/`ProjectID` headers. Incoming tenant headers are removed or overwritten. Their loopback endpoints are implementation details and must not be exposed publicly.
 
@@ -224,7 +223,7 @@ The Logs React adapter executes finite query plans through React Query, connects
 
 ## Extension points and current limits
 
-- **Standalone:** implemented through `storage.SignalBackend` for external VictoriaMetrics queries and optional writes, VictoriaLogs, and VictoriaTraces. Signal storage is fixed to the Victoria family ([ADR 0012](adr/0012-signal-storage-is-victoria-only.md)): Loki/LogQL and Tempo/TraceQL adapters are out of scope, and the legacy `kind: prometheus` PromQL AST path still in code is approved for pre-release removal.
+- **Standalone:** implemented through `storage.SignalBackend` for external VictoriaMetrics queries and optional writes, VictoriaLogs, and VictoriaTraces. Signal storage is fixed to the Victoria family ([ADR 0012](adr/0012-signal-storage-is-victoria-only.md)): Loki/LogQL and Tempo/TraceQL adapters are out of scope, and the legacy `storage.metrics.kind` knob and `kind: prometheus` PromQL AST path have been removed while preserving protocol-level PromQL/MetricsQL and remote-write 1.0 compatibility.
 - **PostgreSQL:** implemented as an optional metadata backend and required for multi-replica metadata and alert-engine coordination. Durable error Inbox claims, rule membership, leases, fencing, state, and notification Outbox correctness live in PostgreSQL. Redis supplies shared sessions and rate limits.
 - **S3:** implemented for replay, source-map, and profile blobs. Metadata remains SQLite or PostgreSQL.
 - **MCP:** `/mcp` exposes project-scoped read-only observability tools over HTTP, including bounded Replay metadata; `lazy-observe mcp --dsn ...` provides a stdio proxy for MCP clients. Raw Replay events and URL queries are not exposed.

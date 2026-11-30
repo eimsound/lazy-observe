@@ -401,7 +401,6 @@ func TestCompositeGatewayLifecycleDrainsOTLPGRPCAndHTTPConcurrently(t *testing.T
 	defer upstream.Close()
 
 	backend, err := storagepkg.New(
-		storagepkg.MetricsVM,
 		upstream.URL,
 		upstream.URL,
 		upstream.URL,

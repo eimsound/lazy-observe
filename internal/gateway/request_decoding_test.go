@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/eimsound/lazy-observe/internal/meta"
-	storagepkg "github.com/eimsound/lazy-observe/internal/storage"
 	"github.com/gofiber/fiber/v3"
 	"github.com/valyala/fasthttp"
 )
@@ -487,7 +486,7 @@ func TestOTLPGzipPassthroughAutoRemoteVictoriaAndExclusions(t *testing.T) {
 	}
 }
 
-func TestOTLPGzipPassthroughExplicitRealTCPAndPrometheusFormExclusions(t *testing.T) {
+func TestOTLPGzipPassthroughExplicitRealTCPAndFormExclusions(t *testing.T) {
 	type captured struct {
 		path     string
 		encoding string
@@ -590,40 +589,6 @@ func TestOTLPGzipPassthroughExplicitRealTCPAndPrometheusFormExclusions(t *testin
 	capZstd := <-got
 	if capZstd.encoding != "" || !bytes.Equal(capZstd.body, plain) {
 		t.Fatalf("zstd must decode to plaintext: encoding=%q body=%q", capZstd.encoding, capZstd.body)
-	}
-
-	// Prometheus metrics backend must NEVER pass through gzip on /v1/metrics.
-	promBackend, err := storagepkg.New(
-		storagepkg.MetricsPrometheus,
-		upstream.URL,
-		upstream.URL,
-		upstream.URL,
-		upstream.URL,
-		nil,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	promApp := newTestGateway(Config{
-		Tokens:              &fakeTokens{project: meta.ProjectInfo{ID: 7, Slug: "alpha"}},
-		Storage:             promBackend,
-		OTLPGzipPassthrough: boolPtr(true),
-	}).App()
-	promReq := httptest.NewRequest(http.MethodPost, "/v1/metrics", bytes.NewReader(gz))
-	promReq.Header.Set("Content-Type", "application/x-protobuf")
-	promReq.Header.Set("Content-Encoding", "gzip")
-	promReq.Header.Set("Authorization", "Bearer lo_valid")
-	promResp, err := promApp.Test(promReq)
-	if err != nil {
-		t.Fatalf("prometheus /v1/metrics err=%v", err)
-	}
-	_ = promResp.Body.Close()
-	if promResp.StatusCode != http.StatusNoContent {
-		t.Fatalf("prometheus /v1/metrics status=%d", promResp.StatusCode)
-	}
-	capProm := <-got
-	if capProm.encoding != "" || !bytes.Equal(capProm.body, plain) {
-		t.Fatalf("prometheus metrics must decode to plaintext: encoding=%q body=%q", capProm.encoding, capProm.body)
 	}
 }
 

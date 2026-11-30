@@ -48,7 +48,7 @@ var (
 )
 
 // MetricsIsolator enforces project_id isolation on metrics query parameters.
-type MetricsIsolator func(values url.Values, projectSlug string, defaultMatcher bool) error
+type MetricsIsolator func(values url.Values, projectSlug string) error
 
 // ProjectQuerier is the project-isolated read-only telemetry query port.
 // Implementations must fail closed whenever project identity is missing or
@@ -151,9 +151,8 @@ func (q *StorageQuerier) QueryWithLimit(
 		if q.isolateMetrics == nil {
 			return nil, errors.New("metrics isolator is unavailable")
 		}
-		defaultMatcher := path != "/api/v1/query" && path != "/api/v1/query_range"
-		if err := q.isolateMetrics(cloned, project.Slug, defaultMatcher); err != nil {
-			return nil, fmt.Errorf("invalid PromQL: %w", err)
+		if err := q.isolateMetrics(cloned, project.Slug); err != nil {
+			return nil, fmt.Errorf("invalid metrics query: %w", err)
 		}
 	}
 	target := strings.TrimRight(base, "/") + path
