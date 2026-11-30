@@ -26,10 +26,7 @@ func TestAuthMutationsRequireCSRF(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 			req.AddCookie(cookie)
 			req.AddCookie(&http.Cookie{Name: csrfCookieName, Value: "expected"})
-			resp, err := app.Test(req)
-			if err != nil {
-				t.Fatal(err)
-			}
+			resp := mustTestRequest(t, app, req)
 			if resp.StatusCode != http.StatusForbidden {
 				t.Fatalf("status=%d want=403 body=%s", resp.StatusCode, readBody(resp))
 			}
@@ -42,9 +39,9 @@ func TestAuthMutationsRequireCSRF(t *testing.T) {
 		req.Header.Set(csrfHeaderName, "expected")
 		req.AddCookie(cookie)
 		req.AddCookie(&http.Cookie{Name: csrfCookieName, Value: "expected"})
-		resp, err := app.Test(req)
-		if err != nil || resp.StatusCode != http.StatusCreated {
-			t.Fatalf("status=%d err=%v", resp.StatusCode, err)
+		resp := mustTestRequest(t, app, req)
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("status=%d", resp.StatusCode)
 		}
 	})
 	t.Run("login is exempt", func(t *testing.T) {
@@ -54,9 +51,9 @@ func TestAuthMutationsRequireCSRF(t *testing.T) {
 			bytes.NewBufferString(`{"username":"csrf-user","password":"password"}`),
 		)
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := app.Test(req)
-		if err != nil || resp.StatusCode != http.StatusOK {
-			t.Fatalf("login status=%d err=%v body=%s", resp.StatusCode, err, readBody(resp))
+		resp := mustTestRequest(t, app, req)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("login status=%d body=%s", resp.StatusCode, readBody(resp))
 		}
 	})
 }

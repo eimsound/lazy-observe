@@ -64,11 +64,7 @@ func TestChangePasswordEndpoint(t *testing.T) {
 			req.AddCookie(&http.Cookie{Name: csrfCookieName, Value: csrf})
 			req.Header.Set(csrfHeaderName, csrf)
 		}
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return resp
+		return mustTestRequest(t, app, req)
 	}
 
 	if resp := post(
@@ -131,10 +127,7 @@ func TestChangePasswordRevokesOtherSessions(t *testing.T) {
 	)
 	req.Header.Set("Content-Type", "application/json")
 	req.AddCookie(cookie)
-	resp, err := app.Test(req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	resp := mustTestRequest(t, app, req)
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("change password: status=%d", resp.StatusCode)
 	}
@@ -164,10 +157,7 @@ func TestChangePasswordReportsSessionRevocationFailure(t *testing.T) {
 	)
 	req.Header.Set("Content-Type", "application/json")
 	req.AddCookie(cookie)
-	resp, err := app.Test(req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	resp := mustTestRequest(t, app, req)
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		body, _ := io.ReadAll(resp.Body)
 		t.Fatalf("status=%d body=%s", resp.StatusCode, body)
@@ -188,11 +178,7 @@ func TestUpdateMeProfile(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPut, "/api/auth/me", bytes.NewReader([]byte(body)))
 		req.Header.Set("Content-Type", "application/json")
 		req.AddCookie(cookie)
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return resp
+		return mustTestRequest(t, app, req)
 	}
 	resp := put(`{"display_name":"Ada","email":"ada@example.com"}`)
 	if resp.StatusCode != http.StatusOK {
@@ -221,10 +207,7 @@ func TestUpdateMeProfile(t *testing.T) {
 	}
 	me := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
 	me.AddCookie(cookie)
-	resp, err := app.Test(me)
-	if err != nil {
-		t.Fatal(err)
-	}
+	resp = mustTestRequest(t, app, me)
 	var meBody struct {
 		DisplayName string `json:"display_name"`
 		Email       string `json:"email"`
@@ -251,10 +234,7 @@ func TestSessionManagementEndpoints(t *testing.T) {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, "/api/auth/sessions", nil)
 		req.AddCookie(cookie)
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
-		if err != nil {
-			t.Fatal(err)
-		}
+		resp := mustTestRequest(t, app, req)
 		if resp.StatusCode != http.StatusOK {
 			body, _ := io.ReadAll(resp.Body)
 			t.Fatalf("list sessions: status=%d body=%s", resp.StatusCode, body)
@@ -286,9 +266,9 @@ func TestSessionManagementEndpoints(t *testing.T) {
 	}
 	del := httptest.NewRequest(http.MethodDelete, "/api/auth/sessions/"+otherID, nil)
 	del.AddCookie(cookie)
-	resp, err := app.Test(del)
-	if err != nil || resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("delete session: status=%d err=%v", resp.StatusCode, err)
+	resp := mustTestRequest(t, app, del)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete session: status=%d", resp.StatusCode)
 	}
 	if len(list()) != 1 {
 		t.Fatal("session not revoked")
@@ -297,9 +277,9 @@ func TestSessionManagementEndpoints(t *testing.T) {
 	otherCookie := sessionCookie(t, store, "intruder", "password", "member")
 	req := httptest.NewRequest(http.MethodDelete, "/api/auth/sessions/"+otherID, nil)
 	req.AddCookie(otherCookie)
-	resp, err = app.Test(req)
-	if err != nil || resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("cross-user delete: status=%d err=%v", resp.StatusCode, err)
+	resp = mustTestRequest(t, app, req)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("cross-user delete: status=%d", resp.StatusCode)
 	}
 	_ = userID
 }
@@ -316,17 +296,15 @@ func TestAuditEndpointAdminOnlyWithFilters(t *testing.T) {
 		bytes.NewReader([]byte(`{"username":"auditor","password":"wrong"}`)),
 	)
 	req.Header.Set("Content-Type", "application/json")
-	_, _ = app.Test(req)
+	if resp := mustTestRequest(t, app, req); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("failed login: status=%d", resp.StatusCode)
+	}
 
 	get := func(cookie *http.Cookie, query string) *http.Response {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, "/api/audit"+query, nil)
 		req.AddCookie(cookie)
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return resp
+		return mustTestRequest(t, app, req)
 	}
 	if resp := get(memberCookie, ""); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("member audit: status=%d", resp.StatusCode)
@@ -365,9 +343,9 @@ func TestCSRFEnforcementAndCookies(t *testing.T) {
 		bytes.NewReader([]byte(`{"username":"csrf","password":"password"}`)),
 	)
 	loginReq.Header.Set("Content-Type", "application/json")
-	resp, err := app.Test(loginReq)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("login: status=%d err=%v", resp.StatusCode, err)
+	resp := mustTestRequest(t, app, loginReq)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login: status=%d", resp.StatusCode)
 	}
 	var sessionCookie *http.Cookie
 	var csrfValue string
@@ -391,11 +369,7 @@ func TestCSRFEnforcementAndCookies(t *testing.T) {
 			req.AddCookie(&http.Cookie{Name: csrfCookieName, Value: csrfValue})
 			req.Header.Set(csrfHeaderName, csrfValue)
 		}
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return resp
+		return mustTestRequest(t, app, req)
 	}
 	if resp := mutate(false); resp.StatusCode != http.StatusForbidden {
 		body, _ := io.ReadAll(resp.Body)
@@ -407,9 +381,9 @@ func TestCSRFEnforcementAndCookies(t *testing.T) {
 	// GET requests are exempt.
 	req := httptest.NewRequest(http.MethodGet, "/api/projects", nil)
 	req.AddCookie(sessionCookie)
-	resp, err = app.Test(req)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET with session: status=%d err=%v", resp.StatusCode, err)
+	resp = mustTestRequest(t, app, req)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET with session: status=%d", resp.StatusCode)
 	}
 }
 
@@ -428,9 +402,9 @@ func TestSecureSessionCookieFlag(t *testing.T) {
 		bytes.NewReader([]byte(`{"username":"secure","password":"password"}`)),
 	)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := app.Test(req)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("login: status=%d err=%v", resp.StatusCode, err)
+	resp := mustTestRequest(t, app, req)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login: status=%d", resp.StatusCode)
 	}
 	for _, cookie := range resp.Cookies() {
 		if cookie.Name == "lo_session" && !cookie.Secure {
@@ -458,11 +432,7 @@ func TestLoginLockoutLiftsAfterWindow(t *testing.T) {
 		payload, _ := json.Marshal(map[string]string{"username": "locker", "password": password})
 		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(payload))
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return resp
+		return mustTestRequest(t, app, req)
 	}
 	for i := 0; i < 5; i++ {
 		if resp := attempt("wrong"); resp.StatusCode != http.StatusUnauthorized {

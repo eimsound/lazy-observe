@@ -257,6 +257,15 @@ func metadataSession(
 	return token
 }
 
+func mustTestRequest(t *testing.T, app *fiber.App, req *http.Request) *http.Response {
+	t.Helper()
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
 func TestRBACViewerForbiddenAdminAllowed(t *testing.T) {
 	store := testStore(t)
 	viewer := sessionCookie(t, store, "view", "password", "viewer")
@@ -267,17 +276,17 @@ func TestRBACViewerForbiddenAdminAllowed(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/projects", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.AddCookie(viewer)
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
-	if err != nil || resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("viewer create: status=%d err=%v", resp.StatusCode, err)
+	resp := mustTestRequest(t, app, req)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("viewer create: status=%d", resp.StatusCode)
 	}
 
 	req = httptest.NewRequest(http.MethodPost, "/api/projects", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.AddCookie(admin)
-	resp, err = app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("admin create: status=%d err=%v", resp.StatusCode, err)
+	resp = mustTestRequest(t, app, req)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("admin create: status=%d", resp.StatusCode)
 	}
 }
 
@@ -288,9 +297,9 @@ func TestAlertWriteRBAC(t *testing.T) {
 	body := bytes.NewReader([]byte(`{"name":"Always","expr":"vector(1)"}`))
 	req := httptest.NewRequest(http.MethodPost, "/api/alert-rules", body)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
-	if err != nil || resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("anonymous rule write: status=%d err=%v", resp.StatusCode, err)
+	resp := mustTestRequest(t, app, req)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("anonymous rule write: status=%d", resp.StatusCode)
 	}
 	req = httptest.NewRequest(
 		http.MethodPost,
@@ -299,9 +308,9 @@ func TestAlertWriteRBAC(t *testing.T) {
 	)
 	req.Header.Set("Content-Type", "application/json")
 	req.AddCookie(viewer)
-	resp, err = app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
-	if err != nil || resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("viewer rule write: status=%d err=%v", resp.StatusCode, err)
+	resp = mustTestRequest(t, app, req)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("viewer rule write: status=%d", resp.StatusCode)
 	}
 }
 
@@ -327,22 +336,22 @@ func TestQueryAuthenticationBothChannels(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/logs/query?query=*", nil)
 	req.Header.Set("Authorization", "Bearer "+userQueryToken(t, store, "token-reader"))
 	req.Header.Set("X-LO-Project", "alpha")
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
-	if err != nil || resp.StatusCode != http.StatusNoContent || <-projects != strconvI(project.ID) {
-		t.Fatalf("user token channel: status=%d err=%v", resp.StatusCode, err)
+	resp := mustTestRequest(t, app, req)
+	if resp.StatusCode != http.StatusNoContent || <-projects != strconvI(project.ID) {
+		t.Fatalf("user token channel: status=%d", resp.StatusCode)
 	}
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/logs/query?query=*", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err = app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
-	if err != nil || resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("project token channel: status=%d err=%v", resp.StatusCode, err)
+	resp = mustTestRequest(t, app, req)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("project token channel: status=%d", resp.StatusCode)
 	}
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/logs/query?query=*", nil)
 	req.Header.Set("X-LO-Project", "alpha")
 	req.AddCookie(cookie)
-	resp, err = app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
-	if err != nil || resp.StatusCode != http.StatusNoContent || <-projects != strconvI(project.ID) {
-		t.Fatalf("session channel: status=%d err=%v", resp.StatusCode, err)
+	resp = mustTestRequest(t, app, req)
+	if resp.StatusCode != http.StatusNoContent || <-projects != strconvI(project.ID) {
+		t.Fatalf("session channel: status=%d", resp.StatusCode)
 	}
 }
 
@@ -355,10 +364,7 @@ func TestLoginRateLimit(t *testing.T) {
 	for i := 1; i <= 11; i++ {
 		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader([]byte(`{}`)))
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
-		if err != nil {
-			t.Fatal(err)
-		}
+		resp := mustTestRequest(t, app, req)
 		want := http.StatusUnauthorized
 		if i == 11 {
 			want = http.StatusTooManyRequests
@@ -381,10 +387,7 @@ func TestLoginAccountRateLimitAcrossSourceIPs(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(payload))
 		req.Header.Set("Content-Type", "application/json")
 		req.RemoteAddr = fmt.Sprintf("10.0.0.%d:1234", i)
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
-		if err != nil {
-			t.Fatal(err)
-		}
+		resp := mustTestRequest(t, app, req)
 		want := http.StatusUnauthorized
 		if i > 5 {
 			want = http.StatusTooManyRequests
@@ -420,10 +423,7 @@ func TestLoginFailureResponseAndDelayDoNotRevealUsername(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(payload))
 		req.Header.Set("Content-Type", "application/json")
 		started := time.Now()
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
-		if err != nil {
-			t.Fatal(err)
-		}
+		resp := mustTestRequest(t, app, req)
 		if elapsed := time.Since(started); elapsed < delay {
 			t.Fatalf("%s response delay = %s, want at least %s", username, elapsed, delay)
 		}
@@ -452,10 +452,7 @@ func TestLoginReportsAuthenticationServiceFailure(t *testing.T) {
 		bytes.NewReader([]byte(`{"username":"admin","password":"secret"}`)),
 	)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	resp := mustTestRequest(t, app, req)
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		body, _ := io.ReadAll(resp.Body)
 		t.Fatalf("status=%d want=%d body=%s", resp.StatusCode, http.StatusServiceUnavailable, body)
@@ -478,10 +475,7 @@ func TestSharedSessionLoginFailureDoesNotLeaveSession(t *testing.T) {
 	payload, _ := json.Marshal(map[string]string{"username": "partial", "password": "secret"})
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	resp := mustTestRequest(t, app, req)
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		body, _ := io.ReadAll(resp.Body)
 		t.Fatalf("status=%d body=%s", resp.StatusCode, body)
@@ -518,10 +512,7 @@ func TestSharedSessionUsesCurrentUserRole(t *testing.T) {
 	payload, _ := json.Marshal(map[string]string{"username": "changing-role", "password": "secret"})
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
-	if err != nil {
-		t.Fatalf("login failed: %v", err)
-	}
+	resp := mustTestRequest(t, app, req)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("login status=%d", resp.StatusCode)
 	}
@@ -537,9 +528,9 @@ func TestSharedSessionUsesCurrentUserRole(t *testing.T) {
 	)
 	req.Header.Set("Content-Type", "application/json")
 	req.AddCookie(cookie)
-	resp, err = app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
-	if err != nil || resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("stale member role status=%d err=%v", resp.StatusCode, err)
+	resp = mustTestRequest(t, app, req)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("stale member role status=%d", resp.StatusCode)
 	}
 
 	if err := store.DeleteUser(t.Context(), user.ID); err != nil {
@@ -547,9 +538,9 @@ func TestSharedSessionUsesCurrentUserRole(t *testing.T) {
 	}
 	req = httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
 	req.AddCookie(cookie)
-	resp, err = app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
-	if err != nil || resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("deleted user session status=%d err=%v", resp.StatusCode, err)
+	resp = mustTestRequest(t, app, req)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("deleted user session status=%d", resp.StatusCode)
 	}
 }
 
@@ -562,9 +553,9 @@ func TestLoginCookieAndMe(t *testing.T) {
 	payload, _ := json.Marshal(map[string]string{"username": "admin", "password": "secret"})
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
-	if err != nil || resp.StatusCode != http.StatusOK || len(resp.Cookies()) != 1 {
-		t.Fatalf("login: status=%d cookies=%v err=%v", resp.StatusCode, resp.Cookies(), err)
+	resp := mustTestRequest(t, app, req)
+	if resp.StatusCode != http.StatusOK || len(resp.Cookies()) != 1 {
+		t.Fatalf("login: status=%d cookies=%v", resp.StatusCode, resp.Cookies())
 	}
 	cookie := resp.Cookies()[0]
 	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode {
@@ -572,9 +563,9 @@ func TestLoginCookieAndMe(t *testing.T) {
 	}
 	req = httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
 	req.AddCookie(cookie)
-	resp, err = app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("me: status=%d err=%v", resp.StatusCode, err)
+	resp = mustTestRequest(t, app, req)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("me: status=%d", resp.StatusCode)
 	}
 }
 
@@ -605,15 +596,15 @@ func TestRedisSessionAndLoginLimitSharedAcrossGatewayReplicas(t *testing.T) {
 	payload, _ := json.Marshal(map[string]string{"username": "shared-admin", "password": "secret"})
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := appA.Test(req)
-	if err != nil || resp.StatusCode != http.StatusOK || len(resp.Cookies()) != 1 {
-		t.Fatalf("replica A login: status=%d cookies=%v err=%v", resp.StatusCode, resp.Cookies(), err)
+	resp := mustTestRequest(t, appA, req)
+	if resp.StatusCode != http.StatusOK || len(resp.Cookies()) != 1 {
+		t.Fatalf("replica A login: status=%d cookies=%v", resp.StatusCode, resp.Cookies())
 	}
 	req = httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
 	req.AddCookie(resp.Cookies()[0])
-	resp, err = appB.Test(req)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("replica B session: status=%d err=%v", resp.StatusCode, err)
+	resp = mustTestRequest(t, appB, req)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("replica B session: status=%d", resp.StatusCode)
 	}
 
 	for i := 1; i <= 11; i++ {
@@ -623,10 +614,7 @@ func TestRedisSessionAndLoginLimitSharedAcrossGatewayReplicas(t *testing.T) {
 		}
 		req = httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader([]byte(`{}`)))
 		req.Header.Set("Content-Type", "application/json")
-		resp, err = app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
-		if err != nil {
-			t.Fatal(err)
-		}
+		resp = mustTestRequest(t, app, req)
 		want := http.StatusUnauthorized
 		if i == 10 || i == 11 { // The successful login above consumed one shared slot.
 			want = http.StatusTooManyRequests
