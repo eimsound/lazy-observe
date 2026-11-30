@@ -31,7 +31,7 @@ function ScopedOutlet() {
             <CardContent className="py-12">
               <EmptyState
                 icon={<FolderKanban className="size-6" />}
-                title={t("projects.noAccessTitle")}
+                title={isAdmin ? t("projects.empty") : t("projects.noAccessTitle")}
                 desc={isAdmin ? t("projects.noProjectsAdminDesc") : t("projects.noAccessUserDesc")}
                 action={
                   <Button

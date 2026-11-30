@@ -1,13 +1,18 @@
 import { expect, test, type Page } from "@playwright/test";
 
+let openSeedCounter = 0;
+
 async function openMockSession(
   page: Page,
   session: { username: string; role: "admin" | "user" },
   path: string,
   options?: { project?: string; userTokens?: unknown[] },
 ): Promise<void> {
+  const seedKey = `__lo_e2e_seed_${++openSeedCounter}`;
   await page.addInitScript(
-    ({ rawSession, project, rawTokens }) => {
+    ({ key, rawSession, project, rawTokens }) => {
+      if (window.sessionStorage.getItem(key) === "1") return;
+      window.sessionStorage.setItem(key, "1");
       window.localStorage.setItem("lo-language", "zh");
       window.localStorage.setItem("lo-mock-session", rawSession);
       if (project !== undefined) {
@@ -20,6 +25,7 @@ async function openMockSession(
       }
     },
     {
+      key: seedKey,
       rawSession: JSON.stringify(session),
       project: options?.project,
       rawTokens: options?.userTokens ? JSON.stringify(options.userTokens) : undefined,
@@ -51,7 +57,10 @@ test("0 项目空态：普通用户与全局管理员分别引导至账户设置
 
   // Admin with 0 projects still retains /settings/* access and gets guided to /settings/projects.
   await openMockSession(page, { username: "emptyadmin", role: "admin" }, "/");
-  await expect(page.getByText("暂无可访问的项目")).toBeVisible();
+  await expect(page.locator("main").getByText("暂无项目", { exact: true })).toBeVisible();
+  await expect(
+    page.locator("main").getByText("实例中尚未创建任何项目，请前往项目管理页面新建。"),
+  ).toBeVisible();
   await page.getByRole("button", { name: "前往项目管理" }).click();
   await expect(page).toHaveURL(/\/settings\/projects$/);
   await expect(page.getByRole("button", { name: "新建项目" })).toBeVisible();

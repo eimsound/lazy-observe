@@ -241,8 +241,12 @@ export function UserAPITokensCard() {
 
           {projectScope === "selected_projects" && projects.length > 0 && (
             <div className="space-y-1.5">
-              <Label>{t("userTokens.selectProjects")}</Label>
-              <div className="grid gap-2 rounded-lg border border-border p-3 sm:grid-cols-2">
+              <Label id="user-token-projects-label">{t("userTokens.selectProjects")}</Label>
+              <div
+                role="group"
+                aria-labelledby="user-token-projects-label"
+                className="grid gap-2 rounded-lg border border-border p-3 sm:grid-cols-2"
+              >
                 {projects.map((project) => {
                   const pid = Number(project.id);
                   const checked = Number.isSafeInteger(pid) && validSelectedIds.includes(pid);
@@ -258,7 +262,7 @@ export function UserAPITokensCard() {
                         onChange={() => toggleProjectId(pid)}
                       />
                       <span className="truncate font-medium">{project.name}</span>
-                      <span className="ml-auto font-mono text-xs text-muted-foreground">
+                      <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">
                         {project.slug}
                       </span>
                     </label>
@@ -316,12 +320,18 @@ export function UserAPITokensCard() {
                         ) : token.project_ids.length === 0 ? (
                           <Badge variant="destructive">{t("userTokens.scopeZeroProjects")}</Badge>
                         ) : (
-                          <Badge variant="outline" title={matchedNames.join(", ")}>
-                            {matchedNames.length <= 2
-                              ? matchedNames.join(", ")
-                              : t("userTokens.scopeSelectedCount", {
-                                  count: matchedNames.length,
-                                })}
+                          <Badge
+                            variant="outline"
+                            className="max-w-56 truncate"
+                            title={matchedNames.join(", ")}
+                          >
+                            <span className="optical-center truncate">
+                              {matchedNames.length <= 2
+                                ? matchedNames.join(", ")
+                                : t("userTokens.scopeSelectedCount", {
+                                    count: matchedNames.length,
+                                  })}
+                            </span>
                           </Badge>
                         )}
                       </td>
