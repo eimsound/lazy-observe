@@ -1310,20 +1310,31 @@ func (s *Store) CreateManagedUser(ctx context.Context, input ManagedUserCreate) 
 	return result, nil
 }
 
-func (s *Store) UpdateUser(ctx context.Context, id int, username, password, role string) (UserInfo, error) {
+func (s *Store) UpdateUser(ctx context.Context, id int, username, password, role string) (result UserInfo, err error) {
 	var hash string
 	if password != "" {
-		var err error
 		hash, err = HashPassword(password)
 		if err != nil {
 			return UserInfo{}, err
 		}
+	}
+	if role != "" {
+		release, lockErr := s.acquireAdminRoleCoordination(ctx)
+		if lockErr != nil {
+			return UserInfo{}, lockErr
+		}
+		defer func() { err = errors.Join(err, release()) }()
 	}
 	tx, err := s.client.Tx(ctx)
 	if err != nil {
 		return UserInfo{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	existing, err := tx.User.Get(ctx, id)
+	if err != nil {
+		return UserInfo{}, err
+	}
 
 	b := tx.User.UpdateOneID(id)
 	if username != "" {
@@ -1339,7 +1350,8 @@ func (s *Store) UpdateUser(ctx context.Context, id int, username, password, role
 	if err != nil {
 		return UserInfo{}, err
 	}
-	if role == RoleAdmin {
+	clearMemberships := role == RoleAdmin || (existing.Role == user.RoleAdmin && role != "" && role != RoleAdmin)
+	if clearMemberships {
 		if _, err := tx.ProjectMember.Delete().Where(projectmember.UserIDEQ(id)).Exec(ctx); err != nil {
 			return UserInfo{}, err
 		}
@@ -1347,7 +1359,7 @@ func (s *Store) UpdateUser(ctx context.Context, id int, username, password, role
 	if err := tx.Commit(); err != nil {
 		return UserInfo{}, err
 	}
-	if role == RoleAdmin {
+	if clearMemberships {
 		s.revision.Add(1)
 	}
 	return userInfo(u), nil
@@ -1364,7 +1376,7 @@ func (s *Store) UpdateManagedUser(ctx context.Context, input ManagedUserUpdate) 
 			return UserInfo{}, err
 		}
 	}
-	if input.Role != "" && input.Role != string(user.RoleAdmin) {
+	if input.Role != "" {
 		release, lockErr := s.acquireAdminRoleCoordination(ctx)
 		if lockErr != nil {
 			return UserInfo{}, lockErr
@@ -1421,7 +1433,8 @@ func (s *Store) UpdateManagedUser(ctx context.Context, input ManagedUserUpdate) 
 			return UserInfo{}, err
 		}
 	}
-	if input.Role == RoleAdmin {
+	clearMemberships := input.Role == RoleAdmin || demotingAdmin
+	if clearMemberships {
 		if _, err := tx.ProjectMember.Delete().Where(projectmember.UserIDEQ(input.ID)).Exec(ctx); err != nil {
 			return UserInfo{}, err
 		}
@@ -1430,7 +1443,7 @@ func (s *Store) UpdateManagedUser(ctx context.Context, input ManagedUserUpdate) 
 	if err := tx.Commit(); err != nil {
 		return UserInfo{}, err
 	}
-	if input.Role == RoleAdmin {
+	if clearMemberships {
 		s.revision.Add(1)
 	}
 	return result, nil

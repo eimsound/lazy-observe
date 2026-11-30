@@ -3,10 +3,14 @@ package meta
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"entgo.io/ent/dialect"
 )
 
 func TestProjectMemberCRUDAndValidation(t *testing.T) {
@@ -59,13 +63,16 @@ func TestProjectMemberCRUDAndValidation(t *testing.T) {
 		if created.ProjectID != projA.ID || created.UserID != alice.ID ||
 			created.Username != "alice" || created.DisplayName != "Alice" ||
 			created.Email != "alice@example.com" || created.Role != ProjectRoleViewer ||
-			created.CreatedAt.IsZero() || created.UpdatedAt.IsZero() {
+			created.CreatedAt.IsZero() || created.UpdatedAt.IsZero() ||
+			created.CreatedAt.Location() != time.UTC || created.UpdatedAt.Location() != time.UTC {
 			t.Fatalf("created member = %#v", created)
 		}
 
 		got, err := store.GetProjectMember(ctx, projA.ID, alice.ID)
-		if err != nil || got.ID != created.ID || got.Role != ProjectRoleViewer {
-			t.Fatalf("GetProjectMember = (%#v, %v)", got, err)
+		if err != nil || got.ID != created.ID || got.Role != ProjectRoleViewer ||
+			!got.CreatedAt.Equal(created.CreatedAt) || !got.UpdatedAt.Equal(created.UpdatedAt) ||
+			got.CreatedAt.Location() != time.UTC || got.UpdatedAt.Location() != time.UTC {
+			t.Fatalf("GetProjectMember = (%#v, %v) (created = %#v)", got, err, created)
 		}
 
 		time.Sleep(5 * time.Millisecond)
@@ -74,8 +81,16 @@ func TestProjectMemberCRUDAndValidation(t *testing.T) {
 			t.Fatal(err)
 		}
 		if updated.ID != created.ID || updated.Role != ProjectRoleMember ||
-			!updated.CreatedAt.Equal(created.CreatedAt) || updated.UpdatedAt.Before(created.UpdatedAt) {
+			!updated.CreatedAt.Equal(created.CreatedAt) || updated.UpdatedAt.Before(created.UpdatedAt) ||
+			updated.CreatedAt.Location() != time.UTC || updated.UpdatedAt.Location() != time.UTC {
 			t.Fatalf("updated member = %#v (created = %#v)", updated, created)
+		}
+
+		gotAfterUpdate, err := store.GetProjectMember(ctx, projA.ID, alice.ID)
+		if err != nil || gotAfterUpdate.ID != updated.ID || gotAfterUpdate.Role != ProjectRoleMember ||
+			!gotAfterUpdate.CreatedAt.Equal(updated.CreatedAt) || !gotAfterUpdate.UpdatedAt.Equal(updated.UpdatedAt) ||
+			gotAfterUpdate.CreatedAt.Location() != time.UTC || gotAfterUpdate.UpdatedAt.Location() != time.UTC {
+			t.Fatalf("GetProjectMember after update = (%#v, %v) (updated = %#v)", gotAfterUpdate, err, updated)
 		}
 
 		if _, err := store.UpsertProjectMember(ctx, projA.ID, bob.ID, ProjectRoleViewer); err != nil {
@@ -379,6 +394,237 @@ func TestPromoteToAdminClearsProjectMembersAndDeleteUserCleansDependents(t *test
 			}
 		}
 	})
+}
+
+func TestProjectMemberAdminRoleCoordination(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, store *Store) {
+		ctx := context.Background()
+		proj, err := store.CreateProject(ctx, "Coordination", "coordination")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Keep an anchor admin so last-admin protection never blocks demoting test admins.
+		if _, err := store.CreateUser(ctx, "coord-anchor-admin", "password-123", RoleAdmin); err != nil {
+			t.Fatal(err)
+		}
+
+		// Defensive cleanup on demotion (both UpdateUser and UpdateManagedUser).
+		demoteViaUser, err := store.CreateUser(ctx, "coord-demote-user", "password-123", RoleAdmin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		demoteViaManaged, err := store.CreateUser(ctx, "coord-demote-managed", "password-123", RoleAdmin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, uid := range []int{demoteViaUser.ID, demoteViaManaged.ID} {
+			if _, execErr := store.db.ExecContext(
+				ctx,
+				bind(
+					store.dialect,
+					`INSERT INTO project_members (project_id, user_id, role, created_at, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+				),
+				proj.ID,
+				uid,
+				ProjectRoleViewer,
+			); execErr != nil {
+				t.Fatalf("seed stray project_members row for user %d: %v", uid, execErr)
+			}
+		}
+		if _, err := store.UpdateUser(ctx, demoteViaUser.ID, "", "", RoleUser); err != nil {
+			t.Fatalf("UpdateUser demote err = %v", err)
+		}
+		if _, err := store.UpdateManagedUser(ctx, ManagedUserUpdate{
+			ID:   demoteViaManaged.ID,
+			Role: RoleUser,
+		}); err != nil {
+			t.Fatalf("UpdateManagedUser demote err = %v", err)
+		}
+		for _, uid := range []int{demoteViaUser.ID, demoteViaManaged.ID} {
+			assertUserHasNoProjectMembers(t, store, uid)
+		}
+
+		// Concurrent UpsertProjectMember vs promotion to admin (UpdateUser & UpdateManagedUser).
+		for i := range 12 {
+			u, err := store.CreateUser(ctx, fmt.Sprintf("coord-race-promote-%d", i), "password-123", RoleUser)
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			var upsertErrA, upsertErrB, promoteErr error
+
+			wg.Add(3)
+			go func() {
+				defer wg.Done()
+				<-start
+				_, upsertErrA = store.UpsertProjectMember(ctx, proj.ID, u.ID, ProjectRoleMember)
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				_, upsertErrB = store.UpsertProjectMember(ctx, proj.ID, u.ID, ProjectRoleViewer)
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				if i%2 == 0 {
+					_, promoteErr = store.UpdateUser(ctx, u.ID, "", "", RoleAdmin)
+				} else {
+					_, promoteErr = store.UpdateManagedUser(ctx, ManagedUserUpdate{ID: u.ID, Role: RoleAdmin})
+				}
+			}()
+			close(start)
+			wg.Wait()
+
+			if promoteErr != nil {
+				t.Fatalf("iteration %d promote err = %v", i, promoteErr)
+			}
+			for _, uErr := range []error{upsertErrA, upsertErrB} {
+				if uErr != nil && !IsInvalidArgument(uErr) {
+					t.Fatalf("iteration %d unexpected upsert err = %v", i, uErr)
+				}
+			}
+			gotUser, err := store.GetUser(ctx, u.ID)
+			if err != nil || gotUser.Role != RoleAdmin {
+				t.Fatalf("iteration %d user = (%#v, %v), want role=%s", i, gotUser, err, RoleAdmin)
+			}
+			assertUserHasNoProjectMembers(t, store, u.ID)
+			if _, err := store.GetProjectMember(ctx, proj.ID, u.ID); !IsNotFound(err) {
+				t.Fatalf("iteration %d GetProjectMember err = %v, want IsNotFound", i, err)
+			}
+		}
+
+		// Concurrent UpsertProjectMember vs demotion from admin (UpdateUser & UpdateManagedUser).
+		for i := range 8 {
+			u, err := store.CreateUser(ctx, fmt.Sprintf("coord-race-demote-%d", i), "password-123", RoleAdmin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			var upsertErr, demoteErr error
+
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-start
+				_, upsertErr = store.UpsertProjectMember(ctx, proj.ID, u.ID, ProjectRoleViewer)
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				if i%2 == 0 {
+					_, demoteErr = store.UpdateUser(ctx, u.ID, "", "", RoleUser)
+				} else {
+					_, demoteErr = store.UpdateManagedUser(ctx, ManagedUserUpdate{ID: u.ID, Role: RoleUser})
+				}
+			}()
+			close(start)
+			wg.Wait()
+
+			if demoteErr != nil {
+				t.Fatalf("iteration %d demote err = %v", i, demoteErr)
+			}
+			switch {
+			case IsInvalidArgument(upsertErr):
+				assertUserHasNoProjectMembers(t, store, u.ID)
+			case upsertErr == nil:
+				memberships, listErr := store.ListUserProjectMemberships(ctx, u.ID)
+				if listErr != nil || len(memberships) != 1 || memberships[0].Role != ProjectRoleViewer {
+					t.Fatalf("iteration %d memberships = (%#v, %v), want 1 viewer row", i, memberships, listErr)
+				}
+			default:
+				t.Fatalf("iteration %d unexpected upsert err = %v", i, upsertErr)
+			}
+		}
+
+		// Deterministic PostgreSQL advisory-lock serialization proof for every coordinated path.
+		if store.dialect == dialect.Postgres {
+			lockUser, err := store.CreateUser(ctx, "coord-pg-lock-user", "password-123", RoleUser)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertBlocksUntilAdminLockReleased(t, store, "UpsertProjectMember", func() error {
+				_, upsertErr := store.UpsertProjectMember(ctx, proj.ID, lockUser.ID, ProjectRoleViewer)
+				return upsertErr
+			})
+			assertBlocksUntilAdminLockReleased(t, store, "UpdateUser promote", func() error {
+				_, updateErr := store.UpdateUser(ctx, lockUser.ID, "", "", RoleAdmin)
+				return updateErr
+			})
+			assertBlocksUntilAdminLockReleased(t, store, "UpdateUser demote", func() error {
+				_, updateErr := store.UpdateUser(ctx, lockUser.ID, "", "", RoleUser)
+				return updateErr
+			})
+			assertBlocksUntilAdminLockReleased(t, store, "UpdateManagedUser promote", func() error {
+				_, updateErr := store.UpdateManagedUser(ctx, ManagedUserUpdate{ID: lockUser.ID, Role: RoleAdmin})
+				return updateErr
+			})
+			assertBlocksUntilAdminLockReleased(t, store, "UpdateManagedUser demote", func() error {
+				_, updateErr := store.UpdateManagedUser(ctx, ManagedUserUpdate{ID: lockUser.ID, Role: RoleUser})
+				return updateErr
+			})
+			assertUserHasNoProjectMembers(t, store, lockUser.ID)
+		}
+	})
+}
+
+func assertUserHasNoProjectMembers(t *testing.T, store *Store, userID int) {
+	t.Helper()
+	ctx := context.Background()
+	memberships, err := store.ListUserProjectMemberships(ctx, userID)
+	if err != nil || len(memberships) != 0 {
+		t.Fatalf("ListUserProjectMemberships(%d) = (%#v, %v), want empty", userID, memberships, err)
+	}
+	var count int
+	if err := store.db.QueryRowContext(
+		ctx,
+		bind(store.dialect, `SELECT COUNT(*) FROM project_members WHERE user_id = ?`),
+		userID,
+	).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("raw project_members count for user %d = (%d, %v), want 0", userID, count, err)
+	}
+}
+
+func assertBlocksUntilAdminLockReleased(t *testing.T, store *Store, opName string, fn func() error) {
+	t.Helper()
+	ctx := context.Background()
+	release, err := store.acquireAdminRoleCoordination(ctx)
+	if err != nil {
+		t.Fatalf("%s: acquire admin-role lock: %v", opName, err)
+	}
+	released := false
+	defer func() {
+		if !released {
+			_ = release()
+		}
+	}()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- fn()
+	}()
+
+	select {
+	case opErr := <-done:
+		t.Fatalf("%s completed while admin-role advisory lock was held (err=%v)", opName, opErr)
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	released = true
+	if err := release(); err != nil {
+		t.Fatalf("%s: release admin-role lock: %v", opName, err)
+	}
+
+	select {
+	case opErr := <-done:
+		if opErr != nil {
+			t.Fatalf("%s returned error after lock release: %v", opName, opErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s timed out after admin-role lock release", opName)
+	}
 }
 
 func assertNoRawDBErrorLeaked(t *testing.T, err error) {

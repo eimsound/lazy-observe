@@ -154,8 +154,8 @@ func TestProjectMemberManagementAndAuditFacts(t *testing.T) {
 		{"global admin rejected", UpsertProjectMemberInput{ProjectID: proj.ID, UserID: adminUser.ID, Role: meta.ProjectRoleMember}, ErrorInvalidInput},
 	} {
 		_, facts, err := manager.UpsertProjectMember(ctx, tc.input)
-		if !IsErrorKind(err, tc.wantKind) || facts.Success {
-			t.Fatalf("%s: err=%v facts=%#v, want kind=%s", tc.name, err, facts, tc.wantKind)
+		if !IsErrorKind(err, tc.wantKind) || facts.Success || facts.FailureReason == "" {
+			t.Fatalf("%s: err=%v facts=%#v, want kind=%s and non-empty FailureReason", tc.name, err, facts, tc.wantKind)
 		}
 	}
 

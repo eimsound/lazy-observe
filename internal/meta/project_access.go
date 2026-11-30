@@ -122,7 +122,7 @@ func (s *Store) UpsertProjectMember(
 	ctx context.Context,
 	projectID, userID int,
 	role string,
-) (ProjectMemberInfo, error) {
+) (result ProjectMemberInfo, err error) {
 	role = strings.TrimSpace(role)
 	if projectID <= 0 || userID <= 0 {
 		return ProjectMemberInfo{}, fmt.Errorf("%w: project_id and user_id must be positive", ErrInvalidArgument)
@@ -130,6 +130,12 @@ func (s *Store) UpsertProjectMember(
 	if !validProjectMemberRole(role) {
 		return ProjectMemberInfo{}, fmt.Errorf("%w: project member role must be member or viewer", ErrInvalidArgument)
 	}
+
+	release, lockErr := s.acquireAdminRoleCoordination(ctx)
+	if lockErr != nil {
+		return ProjectMemberInfo{}, lockErr
+	}
+	defer func() { err = errors.Join(err, release()) }()
 
 	tx, err := s.client.Tx(ctx)
 	if err != nil {
@@ -159,6 +165,7 @@ func (s *Store) UpsertProjectMember(
 		)
 	}
 
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	existing, err := tx.ProjectMember.Query().
 		Where(projectmember.ProjectIDEQ(projectID), projectmember.UserIDEQ(userID)).
 		Only(ctx)
@@ -167,12 +174,15 @@ func (s *Store) UpsertProjectMember(
 	case err == nil:
 		saved, err = tx.ProjectMember.UpdateOneID(existing.ID).
 			SetRole(projectmember.Role(role)).
+			SetUpdatedAt(now).
 			Save(ctx)
 	case IsNotFound(err):
 		saved, err = tx.ProjectMember.Create().
 			SetProjectID(projectID).
 			SetUserID(userID).
 			SetRole(projectmember.Role(role)).
+			SetCreatedAt(now).
+			SetUpdatedAt(now).
 			Save(ctx)
 	default:
 		return ProjectMemberInfo{}, err
@@ -246,8 +256,8 @@ func projectMemberInfo(row *dbent.ProjectMember, u *dbent.User) ProjectMemberInf
 		DisplayName: u.DisplayName,
 		Email:       u.Email,
 		Role:        string(row.Role),
-		CreatedAt:   row.CreatedAt,
-		UpdatedAt:   row.UpdatedAt,
+		CreatedAt:   row.CreatedAt.UTC().Truncate(time.Microsecond),
+		UpdatedAt:   row.UpdatedAt.UTC().Truncate(time.Microsecond),
 	}
 }
 

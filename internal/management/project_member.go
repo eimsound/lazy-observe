@@ -68,8 +68,8 @@ func (m *Manager) UpsertProjectMember(
 		ChangedFields: []string{"role"},
 	}
 	if input.ProjectID <= 0 || input.UserID <= 0 {
-		_, err := failed(facts, ErrorInvalidInput, "bad request")
-		return ProjectMemberView{}, facts, err
+		facts, managementErr := failed(facts, ErrorInvalidInput, "bad request")
+		return ProjectMemberView{}, facts, managementErr
 	}
 	project, err := m.store.GetProject(ctx, input.ProjectID)
 	if err != nil {
