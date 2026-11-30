@@ -42,18 +42,18 @@ afterEach(() => {
   }
 });
 
-test("POST /api/users payload includes display_name when provided and omits empty display_name", () => {
+test("POST /api/users payload uses global roles (admin | user) and omits empty display_name", () => {
   assert.deepEqual(
     buildCreateUserPayload({
       username: "  alice  ",
       password: "Password123!",
-      role: "member",
+      role: "user",
       display_name: "  Alice Chen  ",
     }),
     {
       username: "alice",
       password: "Password123!",
-      role: "member",
+      role: "user",
       display_name: "Alice Chen",
     },
   );
@@ -62,23 +62,42 @@ test("POST /api/users payload includes display_name when provided and omits empt
     buildCreateUserPayload({
       username: "bob",
       password: "Password123!",
-      role: "viewer",
+      role: "admin",
       display_name: "   ",
     }),
     {
       username: "bob",
       password: "Password123!",
-      role: "viewer",
+      role: "admin",
     },
+  );
+
+  assert.throws(
+    () =>
+      buildCreateUserPayload({
+        username: "legacy",
+        password: "Password123!",
+        role: "member" as never,
+      }),
+    /role/,
+  );
+  assert.throws(
+    () =>
+      buildCreateUserPayload({
+        username: "legacy2",
+        password: "Password123!",
+        role: "viewer" as never,
+      }),
+    /role/,
   );
 });
 
-test("normalizeManagedUser matches real Go meta.UserInfo JSON (numeric id + display_name)", () => {
+test("normalizeManagedUser matches real Go meta.UserInfo JSON (numeric id + global role)", () => {
   // Exact wire JSON emitted by internal/gateway/api.go createUser / listUsers:
   const wire = {
     id: 7,
     username: "alice",
-    role: "member",
+    role: "user",
     display_name: "Alice Chen",
     email: "alice@example.com",
     created_at: "2026-11-21T00:00:00Z",
@@ -89,7 +108,7 @@ test("normalizeManagedUser matches real Go meta.UserInfo JSON (numeric id + disp
   assert.deepEqual(normalizeManagedUser(wire), {
     id: "7",
     username: "alice",
-    role: "member",
+    role: "user",
     display_name: "Alice Chen",
     email: "alice@example.com",
     created_at: "2026-11-21T00:00:00Z",
@@ -99,6 +118,8 @@ test("normalizeManagedUser matches real Go meta.UserInfo JSON (numeric id + disp
 
   assert.deepEqual(normalizeManagedUserList([wire]), [normalizeManagedUser(wire)]);
   assert.throws(() => normalizeManagedUser({ ...wire, role: "superuser" }), /role/);
+  assert.throws(() => normalizeManagedUser({ ...wire, role: "member" }), /role/);
+  assert.throws(() => normalizeManagedUser({ ...wire, role: "viewer" }), /role/);
   assert.throws(() => normalizeManagedUser({ ...wire, id: 0 }), /id/);
 });
 
@@ -113,7 +134,7 @@ test("createUser sends display_name in POST /api/users body and normalizes numer
         JSON.stringify({
           id: 42,
           username: "charlie",
-          role: "member",
+          role: "user",
           display_name: "Charlie",
           created_at: "2026-11-21T00:00:00Z",
           must_change_password: false,
@@ -123,7 +144,7 @@ test("createUser sends display_name in POST /api/users body and normalizes numer
     }),
   );
 
-  const created = await createUser("charlie", "SecretPass123!", "member", {
+  const created = await createUser("charlie", "SecretPass123!", "user", {
     display_name: "Charlie",
   });
   assert.equal(captured.length, 1);
@@ -131,9 +152,10 @@ test("createUser sends display_name in POST /api/users body and normalizes numer
   assert.deepEqual(JSON.parse(captured[0]!.body), {
     username: "charlie",
     password: "SecretPass123!",
-    role: "member",
+    role: "user",
     display_name: "Charlie",
   });
   assert.equal(created.id, "42");
+  assert.equal(created.role, "user");
   assert.equal(created.display_name, "Charlie");
 });

@@ -6,10 +6,14 @@
  * that manage their own project-switch transitions.
  */
 
-const GLOBAL_OR_SELF_MANAGED_PREFIXES = [
+const GLOBAL_ROUTE_PREFIXES = [
   "/account",
   "/settings",
   "/alerts/channels",
+] as const;
+
+const GLOBAL_OR_SELF_MANAGED_PREFIXES = [
+  ...GLOBAL_ROUTE_PREFIXES,
   "/logs",
   "/metrics",
   "/traces",
@@ -27,6 +31,21 @@ function normalizePath(pathname: string): string {
     return pathname.slice(0, -1);
   }
   return pathname || "/";
+}
+
+/**
+ * True when the route does not require an active project (account settings,
+ * instance-wide `/settings/*`, and instance-wide `/alerts/channels`), so it
+ * can render normally even when `projects.length === 0`.
+ */
+export function isGlobalProjectRoute(pathname: string): boolean {
+  const path = normalizePath(pathname);
+  for (const prefix of GLOBAL_ROUTE_PREFIXES) {
+    if (path === prefix || path.startsWith(`${prefix}/`)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**

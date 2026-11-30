@@ -22,7 +22,7 @@ import {
 } from "@/lib/api/ai";
 import { ApiError } from "@/lib/api/client";
 import { IS_MOCK } from "@/lib/settings";
-import { useAuth } from "@/lib/auth/auth-provider";
+import { useEffectiveRole } from "@/lib/auth/use-effective-role";
 import { hasCapability } from "@/lib/auth/permissions";
 import {
   INITIAL_AI_SETTINGS_FORM,
@@ -70,7 +70,7 @@ import { queryViewState } from "./query-view-state";
  */
 export function AiSettingsPage() {
   const { t } = useTranslation();
-  const { role } = useAuth();
+  const role = useEffectiveRole();
   const canManage = hasCapability(role, "ai:manage");
   const queryClient = useQueryClient();
 

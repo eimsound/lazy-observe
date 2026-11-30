@@ -24,7 +24,7 @@ import {
   type IssueStatus,
 } from "@/lib/api/issues";
 import { ApiError } from "@/lib/api/client";
-import { useAuth } from "@/lib/auth/auth-provider";
+import { useEffectiveRole } from "@/lib/auth/use-effective-role";
 import { hasCapability } from "@/lib/auth/permissions";
 import { useProject } from "@/lib/project/project-provider";
 import { projectQueryKey } from "@/lib/project/project-scope";
@@ -44,7 +44,7 @@ import { queryViewState, type QueryViewState } from "./query-view-state";
 
 export function IssueDetailPage() {
   const { t } = useTranslation();
-  const { role } = useAuth();
+  const role = useEffectiveRole();
   const { currentSlug: project } = useProject();
   const canManage = hasCapability(role, "issues:write");
   const navigate = useNavigate();

@@ -29,7 +29,7 @@ import {
   formatChannelSummary,
   initChannelFormConfig,
 } from "@/lib/alerts/channel-summary";
-import { useAuth } from "@/lib/auth/auth-provider";
+import { useEffectiveRole } from "@/lib/auth/use-effective-role";
 import { hasCapability } from "@/lib/auth/permissions";
 import { PageActions, PageContainer } from "@/components/layout/page";
 import { EmptyState } from "@/components/common/empty-state";
@@ -69,7 +69,7 @@ function typeLabelKey(type: ChannelType): string {
 
 export function ChannelsPage() {
   const { t } = useTranslation();
-  const { role } = useAuth();
+  const role = useEffectiveRole();
   const canManage = hasCapability(role, "channels:write");
   const queryClient = useQueryClient();
 

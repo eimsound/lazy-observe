@@ -10,6 +10,7 @@ import {
   Pencil,
   Plus,
   Trash2,
+  Users,
 } from "lucide-react";
 import {
   listProjects,
@@ -23,7 +24,7 @@ import {
   type IssuedProjectAPIToken,
   type ProjectAPIToken,
 } from "@/lib/api/projects";
-import { useAuth } from "@/lib/auth/auth-provider";
+import { useEffectiveRole } from "@/lib/auth/use-effective-role";
 import { hasCapability } from "@/lib/auth/permissions";
 import { formatDateTime } from "@/lib/format";
 import dayjs from "@/lib/dayjs";
@@ -34,8 +35,10 @@ import { QueryStaleNotice } from "@/components/common/query-stale-notice";
 import { ConfirmDialog } from "@/components/common/confirm-dialog";
 import { HelpTip } from "@/components/common/help-tip";
 import { SnippetBlock } from "@/components/common/snippet-block";
+import { ProjectMembersDialog } from "@/components/projects/project-members-dialog";
 import { SourceMapUploadTokens } from "@/components/projects/source-map-upload-tokens";
 import { projectDsn } from "@/lib/tokens/token-usage";
+import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -59,7 +62,7 @@ const fmt = (iso: string) => (iso ? formatDateTime(dayjs(iso).valueOf()) : "—"
 
 export function ProjectsPage() {
   const { t } = useTranslation();
-  const { role } = useAuth();
+  const role = useEffectiveRole();
   const canManage = hasCapability(role, "projects:manage");
 
   const projects = useQuery({ queryKey: ["projects"], queryFn: ({ signal }) => listProjects(signal) });
@@ -67,6 +70,7 @@ export function ProjectsPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [editingProject, setEditingProject] = useState<Project | null>(null);
   const [tokensProject, setTokensProject] = useState<Project | null>(null);
+  const [membersProject, setMembersProject] = useState<Project | null>(null);
   const [deletingProject, setDeletingProject] = useState<Project | null>(null);
   const queryClient = useQueryClient();
 
@@ -109,8 +113,8 @@ export function ProjectsPage() {
           ) : viewState === "empty" ? (
             <EmptyState
               icon={<FolderKanban className="size-6" />}
-              title={t("projects.empty")}
-              desc={t("projects.emptyDesc")}
+              title={canManage ? t("projects.empty") : t("projects.noAccessTitle")}
+              desc={canManage ? t("projects.emptyDesc") : t("projects.noAccessUserDesc")}
             />
           ) : (
             <div className="overflow-x-auto">
@@ -119,11 +123,12 @@ export function ProjectsPage() {
                   <tr className="border-b border-border text-left text-xs uppercase tracking-wider text-muted-foreground">
                     <th className="px-4 py-2.5 font-medium">{t("projects.colName")}</th>
                     <th className="px-4 py-2.5 font-medium">{t("projects.colSlug")}</th>
+                    <th className="px-4 py-2.5 font-medium">{t("projects.colRole")}</th>
                     <th className="hidden px-4 py-2.5 font-medium md:table-cell">
                       {t("projects.colCreated")}
                     </th>
                     <th className="px-4 py-2.5 text-right font-medium">
-                      {t("projects.colTokens")}
+                      {t("common.actions")}
                     </th>
                   </tr>
                 </thead>
@@ -135,6 +140,23 @@ export function ProjectsPage() {
                         <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
                           {p.slug}
                         </span>
+                      </td>
+                      <td className="px-4 py-3">
+                        {p.role ? (
+                          <Badge
+                            variant={
+                              p.role === "admin"
+                                ? "default"
+                                : p.role === "member"
+                                  ? "secondary"
+                                  : "outline"
+                            }
+                          >
+                            {t(`roles.${p.role}`)}
+                          </Badge>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
                       </td>
                       <td className="hidden px-4 py-3 text-muted-foreground md:table-cell">
                         {fmt(p.created_at)}
@@ -150,6 +172,17 @@ export function ProjectsPage() {
                             <KeyRound className="size-3.5" />
                             {t("projects.manageTokens")}
                           </Button>
+                          {canManage && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="gap-1.5"
+                              onClick={() => setMembersProject(p)}
+                            >
+                              <Users className="size-3.5" />
+                              {t("projects.manageMembers")}
+                            </Button>
+                          )}
                           {canManage && p.slug !== "lazy-observe" && (
                             <>
                               <Button
@@ -196,7 +229,14 @@ export function ProjectsPage() {
           key={tokensProject.id}
           project={tokensProject}
           onOpenChange={(o) => !o && setTokensProject(null)}
-          canManage={canManage}
+          canManage={canManage && tokensProject.slug !== "lazy-observe"}
+        />
+      )}
+      {membersProject && (
+        <ProjectMembersDialog
+          key={membersProject.id}
+          project={membersProject}
+          onOpenChange={(o) => !o && setMembersProject(null)}
         />
       )}
       {deletingProject && (
@@ -210,6 +250,7 @@ export function ProjectsPage() {
           onConfirm={async () => {
             await deleteProject(deletingProject.id);
             if (tokensProject?.id === deletingProject.id) setTokensProject(null);
+            if (membersProject?.id === deletingProject.id) setMembersProject(null);
             await queryClient.invalidateQueries({ queryKey: ["projects"] });
             setDeletingProject(null);
           }}

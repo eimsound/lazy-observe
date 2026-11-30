@@ -1,6 +1,13 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { AlertCircle, ShieldAlert } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { formatErrorMessage, isForbiddenError } from "@/lib/api/errors";
+import {
+  formatErrorMessage,
+  isForbiddenError,
+  isProjectForbiddenError,
+} from "@/lib/api/errors";
+import { useOptionalProject } from "@/lib/project/project-provider";
 import { EmptyState } from "@/components/common/empty-state";
 import { Button } from "@/components/ui/button";
 
@@ -22,6 +29,39 @@ export function QueryErrorState({
   errorTitle?: string;
 }) {
   const { t } = useTranslation();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const projectCtx = useOptionalProject();
+
+  if (isProjectForbiddenError(error)) {
+    const otherProject = projectCtx?.projects.find((p) => p.slug !== projectCtx.currentSlug);
+    return (
+      <EmptyState
+        icon={<ShieldAlert className="size-6 text-destructive" />}
+        title={t("common.projectForbiddenTitle")}
+        desc={t("common.projectForbiddenDesc")}
+        action={
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              void queryClient.invalidateQueries({ queryKey: ["projects"] });
+              if (otherProject) {
+                projectCtx?.setCurrent(otherProject.slug);
+                void navigate({ to: "/" });
+              } else {
+                void navigate({ to: "/account" });
+              }
+            }}
+          >
+            {otherProject
+              ? t("topbar.openProject", { name: otherProject.name || otherProject.slug })
+              : t("projects.goToAccount")}
+          </Button>
+        }
+      />
+    );
+  }
 
   if (isForbiddenError(error)) {
     return (

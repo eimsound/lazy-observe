@@ -12,7 +12,7 @@ import {
   type ScrapeTargetInput,
   type TargetHealthStatus,
 } from "@/lib/api/scrape-targets";
-import { useAuth } from "@/lib/auth/auth-provider";
+import { useEffectiveRole } from "@/lib/auth/use-effective-role";
 import { hasCapability } from "@/lib/auth/permissions";
 import { useProject } from "@/lib/project/project-provider";
 import { projectQueryKey } from "@/lib/project/project-scope";
@@ -66,7 +66,7 @@ function isValidUrl(url: string): boolean {
 
 export function ScrapeTargetsPage() {
   const { t } = useTranslation();
-  const { role } = useAuth();
+  const role = useEffectiveRole();
   const { currentSlug: project } = useProject();
   const canManage = hasCapability(role, "scrape:write");
   const queryClient = useQueryClient();

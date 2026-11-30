@@ -1,4 +1,4 @@
-import { ROLES, type Role } from "./auth-contract.ts";
+import { GLOBAL_ROLES, type GlobalRole } from "./auth-contract.ts";
 
 /**
  * Strict wire-contract normalizers for User Management endpoints
@@ -10,7 +10,7 @@ import { ROLES, type Role } from "./auth-contract.ts";
 export interface ManagedUser {
   id: string;
   username: string;
-  role: Role;
+  role: GlobalRole;
   display_name?: string;
   email?: string;
   created_at: string;
@@ -21,7 +21,7 @@ export interface ManagedUser {
 export interface CreateUserRequest {
   username: string;
   password: string;
-  role: Role;
+  role: GlobalRole;
   display_name?: string;
   email?: string;
 }
@@ -29,12 +29,12 @@ export interface CreateUserRequest {
 export interface CreateUserPayload {
   username: string;
   password: string;
-  role: Role;
+  role: GlobalRole;
   display_name?: string;
   email?: string;
 }
 
-const VALID_ROLES = new Set<string>(ROLES);
+const VALID_ROLES = new Set<string>(GLOBAL_ROLES);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -68,7 +68,7 @@ export function buildCreateUserPayload(input: CreateUserRequest): CreateUserPayl
     throw new TypeError("password must be a non-empty string");
   }
   if (!VALID_ROLES.has(input.role)) {
-    throw new TypeError(`role must be one of ${ROLES.join(", ")}`);
+    throw new TypeError(`role must be one of ${GLOBAL_ROLES.join(", ")}`);
   }
   const displayName = input.display_name?.trim();
   const email = input.email?.trim();
@@ -92,7 +92,7 @@ export function normalizeManagedUser(value: unknown): ManagedUser {
     throw new TypeError("managed user.username must be a non-empty string");
   }
   if (typeof raw.role !== "string" || !VALID_ROLES.has(raw.role)) {
-    throw new TypeError(`managed user.role must be one of ${ROLES.join(", ")}`);
+    throw new TypeError(`managed user.role must be one of ${GLOBAL_ROLES.join(", ")}`);
   }
   if (raw.display_name !== undefined && raw.display_name !== null && typeof raw.display_name !== "string") {
     throw new TypeError("managed user.display_name must be a string");
@@ -113,7 +113,7 @@ export function normalizeManagedUser(value: unknown): ManagedUser {
   return {
     id,
     username: raw.username,
-    role: raw.role as Role,
+    role: raw.role as GlobalRole,
     ...(typeof raw.display_name === "string" && raw.display_name !== ""
       ? { display_name: raw.display_name }
       : {}),

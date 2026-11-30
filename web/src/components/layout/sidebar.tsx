@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Activity, Check, ChevronsUpDown, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { canAccessNavItem, NAV_GROUPS, resolveNavItem, type NavItem } from "@/config/nav";
 import { useSidebar } from "@/hooks/use-sidebar";
-import { useAuth } from "@/lib/auth/auth-provider";
+import { useEffectiveRole } from "@/lib/auth/use-effective-role";
 import { useProject } from "@/lib/project/project-provider";
 import { cn } from "@/lib/utils";
 import {
@@ -33,7 +33,7 @@ const sidebarItemClassName =
 export function Sidebar() {
   const { t } = useTranslation();
   const { collapsed, toggle } = useSidebar();
-  const { role } = useAuth();
+  const role = useEffectiveRole();
   const { projects, current, setCurrent, isLoading } = useProject();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const activeTo = resolveNavItem(pathname)?.to;

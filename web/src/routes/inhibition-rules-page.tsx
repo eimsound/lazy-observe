@@ -21,7 +21,7 @@ import {
   type Matcher,
 } from "@/lib/api/alerts";
 import { formatErrorMessage } from "@/lib/api/errors";
-import { useAuth } from "@/lib/auth/auth-provider";
+import { useEffectiveRole } from "@/lib/auth/use-effective-role";
 import { useProject } from "@/lib/project/project-provider";
 import { projectQueryKey } from "@/lib/project/project-scope";
 import { useProjectQuery } from "@/lib/project/use-project-query";
@@ -103,7 +103,7 @@ function validationErrorKey(code: InhibitionValidationErrorCode): string {
 
 export function InhibitionRulesPage() {
   const { t } = useTranslation();
-  const { role } = useAuth();
+  const role = useEffectiveRole();
   const { currentSlug: project } = useProject();
   const { canRead, canWrite } = resolveInhibitionAccess(role);
   const queryClient = useQueryClient();

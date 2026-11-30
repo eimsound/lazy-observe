@@ -94,6 +94,7 @@ test("coded business 401s, 403s, and 404 project_not_found do not sign the user 
   handleSessionExpiry(client, { status: 401, code: "invalid_current_password" }, storage);
   handleSessionExpiry(client, { status: 401, code: "project_not_found" }, storage);
   handleSessionExpiry(client, { status: 403 }, storage);
+  handleSessionExpiry(client, { status: 403, code: "project_forbidden" }, storage);
   handleSessionExpiry(client, { status: 404, message: "AI analysis not found" }, storage);
   handleSessionExpiry(client, new Error("network"), storage);
 

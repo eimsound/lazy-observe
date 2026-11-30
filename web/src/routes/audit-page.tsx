@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, History, ShieldAlert, ShieldCheck } from "lucide-react";
 import { listAudit, type AuditEvent } from "@/lib/api/audit";
-import { useAuth } from "@/lib/auth/auth-provider";
+import { useEffectiveRole } from "@/lib/auth/use-effective-role";
 import { hasCapability } from "@/lib/auth/permissions";
 import {
   INITIAL_CURSOR_PAGINATION,
@@ -29,7 +29,7 @@ const fmt = (iso: string) => formatDateTime(dayjs(iso).valueOf());
 
 export function AuditPage() {
   const { t } = useTranslation();
-  const { role } = useAuth();
+  const role = useEffectiveRole();
   const canRead = hasCapability(role, "audit:read");
   const [action, setAction] = useState("");
   const [actor, setActor] = useState("");

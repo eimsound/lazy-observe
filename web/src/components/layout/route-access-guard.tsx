@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { useRouterState } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { ShieldAlert } from "lucide-react";
-import { useAuth } from "@/lib/auth/auth-provider";
+import { useEffectiveRole } from "@/lib/auth/use-effective-role";
 import { canAccessRoute, resolveRouteAccess } from "@/lib/auth/permissions";
 import { PageContainer } from "@/components/layout/page";
 import { EmptyState } from "@/components/common/empty-state";
@@ -15,7 +15,7 @@ import { Card, CardContent } from "@/components/ui/card";
  */
 export function RouteAccessGuard({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
-  const { role } = useAuth();
+  const role = useEffectiveRole();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
 
   if (!canAccessRoute(pathname, role)) {

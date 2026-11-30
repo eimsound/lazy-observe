@@ -97,7 +97,7 @@ test("Source Map 上传 Token：创建后只显示一次并给出 los_ DSN，吊
 test("非管理员看不到 Source Map 上传 Token 管理", async ({ page }) => {
   await page.addInitScript(() => {
     window.localStorage.setItem("lo-language", "zh");
-    window.localStorage.setItem("lo-mock-session", JSON.stringify({ username: "viewer", role: "viewer" }));
+    window.localStorage.setItem("lo-mock-session", JSON.stringify({ username: "viewer", role: "user" }));
     window.localStorage.setItem("lo-project", "production");
   });
   await page.goto("/settings/projects");

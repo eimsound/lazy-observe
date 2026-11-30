@@ -6,7 +6,7 @@ import { expect, test, type Page } from "@playwright/test";
 async function open(page: Page, path: string): Promise<void> {
   await page.addInitScript(() => {
     window.localStorage.setItem("lo-language", "zh");
-    window.localStorage.setItem("lo-mock-session", JSON.stringify({ username: "member", role: "member" }));
+    window.localStorage.setItem("lo-mock-session", JSON.stringify({ username: "member", role: "user" }));
     window.localStorage.setItem("lo-project", "production");
   });
   await page.goto(path);
