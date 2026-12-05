@@ -122,7 +122,7 @@ func (s *Store) UpsertProjectMember(
 	ctx context.Context,
 	projectID, userID int,
 	role string,
-) (result ProjectMemberInfo, err error) {
+) (ProjectMemberInfo, error) {
 	role = strings.TrimSpace(role)
 	if projectID <= 0 || userID <= 0 {
 		return ProjectMemberInfo{}, fmt.Errorf("%w: project_id and user_id must be positive", ErrInvalidArgument)
@@ -131,19 +131,13 @@ func (s *Store) UpsertProjectMember(
 		return ProjectMemberInfo{}, fmt.Errorf("%w: project member role must be member or viewer", ErrInvalidArgument)
 	}
 
-	release, lockErr := s.acquireAdminRoleCoordination(ctx)
-	if lockErr != nil {
-		return ProjectMemberInfo{}, lockErr
-	}
-	defer func() { err = errors.Join(err, release()) }()
-
-	tx, err := s.client.Tx(ctx)
+	sqlTx, txClient, err := s.beginAdminRoleTx(ctx, true)
 	if err != nil {
 		return ProjectMemberInfo{}, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { _ = sqlTx.Rollback() }()
 
-	projectExists, err := tx.Project.Query().Where(project.IDEQ(projectID)).Exist(ctx)
+	projectExists, err := txClient.Project.Query().Where(project.IDEQ(projectID)).Exist(ctx)
 	if err != nil {
 		return ProjectMemberInfo{}, err
 	}
@@ -151,7 +145,7 @@ func (s *Store) UpsertProjectMember(
 		return ProjectMemberInfo{}, &NotFoundError{project.Label}
 	}
 
-	u, err := tx.User.Get(ctx, userID)
+	u, err := txClient.User.Get(ctx, userID)
 	if err != nil {
 		if IsNotFound(err) {
 			return ProjectMemberInfo{}, &NotFoundError{user.Label}
@@ -166,18 +160,18 @@ func (s *Store) UpsertProjectMember(
 	}
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	existing, err := tx.ProjectMember.Query().
+	existing, err := txClient.ProjectMember.Query().
 		Where(projectmember.ProjectIDEQ(projectID), projectmember.UserIDEQ(userID)).
 		Only(ctx)
 	var saved *dbent.ProjectMember
 	switch {
 	case err == nil:
-		saved, err = tx.ProjectMember.UpdateOneID(existing.ID).
+		saved, err = txClient.ProjectMember.UpdateOneID(existing.ID).
 			SetRole(projectmember.Role(role)).
 			SetUpdatedAt(now).
 			Save(ctx)
 	case IsNotFound(err):
-		saved, err = tx.ProjectMember.Create().
+		saved, err = txClient.ProjectMember.Create().
 			SetProjectID(projectID).
 			SetUserID(userID).
 			SetRole(projectmember.Role(role)).
@@ -190,7 +184,7 @@ func (s *Store) UpsertProjectMember(
 	if err != nil {
 		return ProjectMemberInfo{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := sqlTx.Commit(); err != nil {
 		return ProjectMemberInfo{}, err
 	}
 	s.revision.Add(1)

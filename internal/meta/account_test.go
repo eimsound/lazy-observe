@@ -231,6 +231,17 @@ func TestLastAdminProtectionAndSessionRevocationInStore(t *testing.T) {
 		}); !IsLastAdminProtected(err) {
 			t.Fatalf("demoting sole admin err = %v, want ErrLastAdminProtected", err)
 		}
+		if _, err := store.UpdateUser(ctx, firstAdmin.ID, "", "", RoleUser); !IsLastAdminProtected(err) {
+			t.Fatalf("UpdateUser demoting sole admin err = %v, want ErrLastAdminProtected", err)
+		}
+		if got, err := store.GetUser(ctx, firstAdmin.ID); err != nil || got.Role != RoleAdmin {
+			t.Fatalf("rejected UpdateUser demotion changed user = (%#v, %v), want role=%s", got, err, RoleAdmin)
+		}
+		// Updating the sole admin with the same admin role must be allowed idempotently.
+		if updated, err := store.UpdateUser(ctx, firstAdmin.ID, "", "", RoleAdmin); err != nil ||
+			updated.Role != RoleAdmin {
+			t.Fatalf("idempotent UpdateUser admin->admin = (%#v, %v), want role=%s", updated, err, RoleAdmin)
+		}
 		if err := store.DeleteUser(ctx, firstAdmin.ID); !IsLastAdminProtected(err) {
 			t.Fatalf("deleting sole admin err = %v, want ErrLastAdminProtected", err)
 		}
@@ -266,6 +277,25 @@ func TestLastAdminProtectionAndSessionRevocationInStore(t *testing.T) {
 		}
 		if _, err := store.AuthenticateAccountSession(ctx, "lss_member-session", now); !IsNotFound(err) {
 			t.Fatalf("session survived admin password reset: err=%v", err)
+		}
+
+		// Adding another admin allows UpdateUser to demote while preserving UpdateUser's
+		// existing non-session-revoking behavior.
+		thirdAdmin, err := store.CreateUser(ctx, "admin-three", "password-123", RoleAdmin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.CreateAccountSession(ctx, AccountSession{
+			Token: "lss_admin-three-session", UserID: thirdAdmin.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if demoted, err := store.UpdateUser(ctx, thirdAdmin.ID, "", "", RoleUser); err != nil ||
+			demoted.Role != RoleUser {
+			t.Fatalf("UpdateUser demote with second admin present = (%#v, %v), want role=%s", demoted, err, RoleUser)
+		}
+		if _, err := store.AuthenticateAccountSession(ctx, "lss_admin-three-session", now); err != nil {
+			t.Fatalf("UpdateUser unexpectedly revoked session: %v", err)
 		}
 
 		// The remaining sole admin is still protected from deletion.

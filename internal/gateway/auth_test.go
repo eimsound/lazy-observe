@@ -655,6 +655,9 @@ func TestSharedSessionLoginFailureDoesNotLeaveSession(t *testing.T) {
 
 func TestSharedSessionUsesCurrentUserRole(t *testing.T) {
 	store := testStore(t)
+	if _, err := store.CreateUser(t.Context(), "anchor-admin", "secret", meta.RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
 	user, err := store.CreateUser(t.Context(), "changing-role", "secret", meta.RoleAdmin)
 	if err != nil {
 		t.Fatal(err)
