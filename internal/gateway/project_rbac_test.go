@@ -866,8 +866,7 @@ func TestChannelsEndpointProjectScopedRBAC(t *testing.T) {
 	}
 	store.SetSecretBox(box)
 
-	// Intentionally do NOT create "default" project so we verify global admin succeeds
-	// without "default" and non-admin requests still require X-LO-Project access.
+	// Project-scoped /api/channels (requires X-LO-Project / project context for all callers including global admin).
 	alpha, err := store.CreateProject(ctx, "Alpha", "alpha")
 	if err != nil {
 		t.Fatal(err)
@@ -900,18 +899,26 @@ func TestChannelsEndpointProjectScopedRBAC(t *testing.T) {
 	app := gw.App()
 
 	enabled := true
-	if _, err := alerts.CreateChannel(ctx, alertpkg.ChannelInput{
+	alphaCh, err := alerts.CreateChannel(ctx, alpha.Slug, alertpkg.ChannelInput{
 		Type:    "webhook",
 		Name:    "Ops Hook",
 		Enabled: &enabled,
 		Config:  map[string]any{"url": "https://hooks.example.com/hook", "secret": "whsec_secret_value"},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	getChannels := func(slug string, cookie *http.Cookie, bearer string) (int, string, string) {
+	reqChannels := func(method, path, slug string, cookie *http.Cookie, bearer string, bodyPayload string) (int, string, string) {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodGet, "/api/channels", nil)
+		var reader io.Reader
+		if bodyPayload != "" {
+			reader = strings.NewReader(bodyPayload)
+		}
+		req := httptest.NewRequest(method, path, reader)
+		if bodyPayload != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
 		if slug != "" {
 			req.Header.Set("X-LO-Project", slug)
 		}
@@ -934,42 +941,107 @@ func TestChannelsEndpointProjectScopedRBAC(t *testing.T) {
 		return resp.StatusCode, decoded.Code, string(raw)
 	}
 
-	// Global admin session works without "default" project and gets redacted config.
-	status, _, body := getChannels("", adminCookie, "")
-	if status != http.StatusOK || !strings.Contains(body, `"config"`) ||
-		!strings.Contains(body, `[REDACTED]`) || strings.Contains(body, "whsec_secret_value") {
-		t.Fatalf("admin session GET /api/channels status=%d body=%s", status, body)
+	// Global admin session without "default" project gets 404 project_not_found when X-LO-Project is omitted.
+	if status, code, body := reqChannels(
+		http.MethodGet,
+		"/api/channels",
+		"",
+		adminCookie,
+		"",
+		"",
+	); status != http.StatusNotFound ||
+		code != "project_not_found" {
+		t.Fatalf("admin session GET /api/channels without default status=%d code=%q body=%s", status, code, body)
 	}
 
-	// Project member on alpha gets 200 summary without config/secret.
-	status, _, body = getChannels(alpha.Slug, memberCookie, "")
-	if status != http.StatusOK || strings.Contains(body, `"config"`) || strings.Contains(body, "whsec_secret_value") {
+	// Global admin session on alpha gets redacted config; on beta sees empty list.
+	status, _, body := reqChannels(http.MethodGet, "/api/channels", alpha.Slug, adminCookie, "", "")
+	if status != http.StatusOK || !strings.Contains(body, `"config"`) ||
+		!strings.Contains(body, `[REDACTED]`) || strings.Contains(body, "whsec_secret_value") {
+		t.Fatalf("admin session GET /api/channels alpha status=%d body=%s", status, body)
+	}
+	if status, _, betaBody := reqChannels(
+		http.MethodGet,
+		"/api/channels",
+		beta.Slug,
+		adminCookie,
+		"",
+		"",
+	); status != http.StatusOK ||
+		strings.TrimSpace(betaBody) != "[]" {
+		t.Fatalf("admin session GET /api/channels beta status=%d body=%s", status, betaBody)
+	}
+	// Cross-project channel ID returns 404 when accessed under beta.
+	if status, _, _ := reqChannels(
+		http.MethodPatch, "/api/channels/"+strconv.Itoa(alphaCh.ID), beta.Slug, adminCookie, "", `{"name":"hijack"}`,
+	); status != http.StatusNotFound {
+		t.Fatalf("cross-project PATCH status=%d want=404", status)
+	}
+
+	// Project member on alpha gets 200 with redacted config and can mutate alpha channels.
+	status, _, body = reqChannels(http.MethodGet, "/api/channels", alpha.Slug, memberCookie, "", "")
+	if status != http.StatusOK || !strings.Contains(body, `"config"`) ||
+		!strings.Contains(body, `[REDACTED]`) || strings.Contains(body, "whsec_secret_value") {
 		t.Fatalf("member GET /api/channels status=%d body=%s", status, body)
+	}
+	if status, _, body = reqChannels(
+		http.MethodPost, "/api/channels", alpha.Slug, memberCookie, "",
+		`{"type":"webhook","name":"Member Hook","enabled":true,"config":{"url":"https://hooks.example.com/m"}}`,
+	); status != http.StatusCreated {
+		t.Fatalf("member POST /api/channels status=%d body=%s", status, body)
 	}
 
 	// Project viewer on alpha gets 403.
-	if status, _, _ = getChannels(alpha.Slug, viewerCookie, ""); status != http.StatusForbidden {
+	if status, _, _ = reqChannels(
+		http.MethodGet,
+		"/api/channels",
+		alpha.Slug,
+		viewerCookie,
+		"",
+		"",
+	); status != http.StatusForbidden {
 		t.Fatalf("viewer GET /api/channels status=%d want=403", status)
 	}
 
 	// Unassigned user gets 403 project_forbidden.
-	if status, code, _ := getChannels(alpha.Slug, unassignedCookie, ""); status != http.StatusForbidden ||
+	if status, code, _ := reqChannels(
+		http.MethodGet,
+		"/api/channels",
+		alpha.Slug,
+		unassignedCookie,
+		"",
+		"",
+	); status != http.StatusForbidden ||
 		code != "project_forbidden" {
 		t.Fatalf("unassigned GET /api/channels status=%d code=%q want=403 project_forbidden", status, code)
 	}
 
-	// Nonexistent project returns 404 project_not_found for non-admin callers.
-	if status, code, _ := getChannels("missing", memberCookie, ""); status != http.StatusNotFound ||
+	// Nonexistent project returns 404 project_not_found.
+	if status, code, _ := reqChannels(
+		http.MethodGet,
+		"/api/channels",
+		"missing",
+		memberCookie,
+		"",
+		"",
+	); status != http.StatusNotFound ||
 		code != "project_not_found" {
 		t.Fatalf("missing GET /api/channels status=%d code=%q want=404 project_not_found", status, code)
 	}
 
-	// Global admin holding selected_projects lou_ token: alpha allowed (full config), beta denied.
-	status, _, body = getChannels(alpha.Slug, nil, adminAlphaTok)
+	// Global admin holding selected_projects lou_ token: alpha allowed (redacted config), beta denied.
+	status, _, body = reqChannels(http.MethodGet, "/api/channels", alpha.Slug, nil, adminAlphaTok, "")
 	if status != http.StatusOK || !strings.Contains(body, `"config"`) {
 		t.Fatalf("admin scoped alpha GET /api/channels status=%d body=%s", status, body)
 	}
-	if status, code, _ := getChannels(beta.Slug, nil, adminAlphaTok); status != http.StatusForbidden ||
+	if status, code, _ := reqChannels(
+		http.MethodGet,
+		"/api/channels",
+		beta.Slug,
+		nil,
+		adminAlphaTok,
+		"",
+	); status != http.StatusForbidden ||
 		code != "project_forbidden" {
 		t.Fatalf("admin scoped beta GET /api/channels status=%d code=%q want=403 project_forbidden", status, code)
 	}
@@ -1027,7 +1099,7 @@ func TestProjectRBACScopedAdminTokenDeniedOnInstanceWideEndpoints(t *testing.T) 
 	alerts := alertpkg.NewService(alertpkg.Config{Store: store, GroupWait: time.Millisecond, RepeatInterval: time.Hour})
 	t.Cleanup(alerts.Close)
 	enabled := true
-	ch, err := alerts.CreateChannel(ctx, alertpkg.ChannelInput{
+	ch, err := alerts.CreateChannel(ctx, alpha.Slug, alertpkg.ChannelInput{
 		Type:    "webhook",
 		Name:    "Primary Hook",
 		Enabled: &enabled,
@@ -1152,23 +1224,6 @@ func TestProjectRBACScopedAdminTokenDeniedOnInstanceWideEndpoints(t *testing.T) 
 			alpha.Slug,
 			`{"name":"Gamma","slug":"gamma"}`,
 		},
-		{
-			"create channel",
-			http.MethodPost,
-			"/api/channels",
-			alpha.Slug,
-			`{"type":"webhook","name":"Escalated","enabled":true,"config":{"url":"https://hooks.example.com/e"}}`,
-		},
-		{"patch channel", http.MethodPatch, "/api/channels/" + channelIDStr, alpha.Slug, `{"name":"Renamed"}`},
-		{
-			"put channel",
-			http.MethodPut,
-			"/api/channels/" + channelIDStr,
-			alpha.Slug,
-			`{"type":"webhook","name":"Renamed","enabled":true,"config":{"url":"https://hooks.example.com/e"}}`,
-		},
-		{"delete channel", http.MethodDelete, "/api/channels/" + channelIDStr, alpha.Slug, ""},
-		{"test channel", http.MethodPost, "/api/channels/" + channelIDStr + "/test", alpha.Slug, `{}`},
 		{"error inbox diagnostics", http.MethodGet, "/api/system/error-inbox", "", ""},
 		{"prometheus metrics", http.MethodGet, "/metrics", "", ""},
 	}
@@ -1196,7 +1251,7 @@ func TestProjectRBACScopedAdminTokenDeniedOnInstanceWideEndpoints(t *testing.T) 
 	if _, err := store.ProjectBySlug(ctx, "gamma"); !meta.IsNotFound(err) {
 		t.Fatalf("gamma project should not exist, err=%v", err)
 	}
-	channels, err := alerts.ListChannels(ctx)
+	channels, err := alerts.ListChannels(ctx, alpha.Slug)
 	if err != nil || len(channels) != 1 || channels[0].Name != "Primary Hook" {
 		t.Fatalf("channels unexpectedly mutated: channels=%+v err=%v", channels, err)
 	}
@@ -1242,24 +1297,38 @@ func TestProjectRBACScopedAdminTokenDeniedOnInstanceWideEndpoints(t *testing.T) 
 	); status != http.StatusOK {
 		t.Fatalf("scoped admin GET /api/channels (alpha) status=%d body=%s", status, body)
 	}
+	if status, _, body := send(
+		http.MethodPatch,
+		"/api/channels/"+channelIDStr,
+		alpha.Slug,
+		`{"name":"ScopedUpdated"}`,
+		nil,
+		adminAlphaTok,
+	); status != http.StatusOK {
+		t.Fatalf("scoped admin PATCH /api/channels (alpha) status=%d body=%s", status, body)
+	}
 	for _, outOfScope := range []struct {
+		method string
 		target string
 		slug   string
+		body   string
 	}{
-		{"/api/projects/" + strconv.Itoa(beta.ID), ""},
-		{"/api/channels", beta.Slug},
+		{http.MethodGet, "/api/projects/" + strconv.Itoa(beta.ID), "", ""},
+		{http.MethodGet, "/api/channels", beta.Slug, ""},
+		{http.MethodPost, "/api/channels", beta.Slug, `{"type":"webhook","name":"x","config":{"url":"https://hooks.example.com/x"}}`},
+		{http.MethodPatch, "/api/channels/" + channelIDStr, beta.Slug, `{"name":"x"}`},
 	} {
 		if status, code, body := send(
-			http.MethodGet,
+			outOfScope.method,
 			outOfScope.target,
 			outOfScope.slug,
-			"",
+			outOfScope.body,
 			nil,
 			adminAlphaTok,
 		); status != http.StatusForbidden || code != "project_forbidden" {
 			t.Fatalf(
-				"scoped admin out-of-scope %s (%s) status=%d code=%q body=%s",
-				outOfScope.target, outOfScope.slug, status, code, body,
+				"scoped admin out-of-scope %s %s (%s) status=%d code=%q body=%s",
+				outOfScope.method, outOfScope.target, outOfScope.slug, status, code, body,
 			)
 		}
 	}

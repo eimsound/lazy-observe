@@ -762,6 +762,7 @@ func (s *Store) DeleteProject(ctx context.Context, id int) error {
 	statements := []string{
 		`DELETE FROM notification_outbox WHERE project_id = ?`,
 		`DELETE FROM notification_deliveries WHERE rule_id IN (SELECT id FROM alert_rules WHERE project_id = ?)`,
+		`DELETE FROM notification_deliveries WHERE channel_id IN (SELECT id FROM notification_channels WHERE project_id = ?)`,
 		`DELETE FROM alert_rule_leases WHERE rule_id IN (SELECT id FROM alert_rules WHERE project_id = ?)`,
 		`DELETE FROM alert_rule_states WHERE rule_id IN (SELECT id FROM alert_rules WHERE project_id = ?)`,
 		`DELETE FROM alert_rule_channels WHERE alert_rule_id IN (SELECT id FROM alert_rules WHERE project_id = ?)`,
@@ -769,6 +770,7 @@ func (s *Store) DeleteProject(ctx context.Context, id int) error {
 		`DELETE FROM alert_rules WHERE project_id = ?`,
 		`DELETE FROM project_alert_config_channels WHERE project_alert_config_id IN (SELECT id FROM project_alert_configs WHERE project_id = ?)`,
 		`DELETE FROM project_alert_configs WHERE project_id = ?`,
+		`DELETE FROM notification_channels WHERE project_id = ?`,
 		`DELETE FROM platform_error_rate_buckets WHERE project_id = ?`,
 		`DELETE FROM platform_alert_states WHERE project_id = ?`,
 		`DELETE FROM platform_alert_transitions WHERE project_id = ?`,

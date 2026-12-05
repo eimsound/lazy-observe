@@ -179,25 +179,38 @@ func TestAlertEvaluationSnapshotIsProjectScoped(t *testing.T) {
 func TestNotificationChannelPatchPreservesUnspecifiedConfig(t *testing.T) {
 	forEachDialect(t, func(t *testing.T, store *Store) {
 		ctx := context.Background()
+		proj, err := store.CreateProject(ctx, "PatchProj", "patch-proj")
+		if err != nil {
+			t.Fatal(err)
+		}
 		channel, err := store.CreateNotificationChannel(ctx, NotificationChannelCreate{
-			Type: "webhook", Name: "primary", Config: map[string]any{"url": "https://example.test/hook"},
+			ProjectSlug: proj.Slug,
+			Type:        "webhook",
+			Name:        "primary",
+			Config:      map[string]any{"url": "https://example.test/hook"},
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		name := "renamed"
-		updated, err := store.UpdateNotificationChannel(ctx, channel.ID, NotificationChannelUpdate{Name: &name})
+		updated, err := store.UpdateNotificationChannel(
+			ctx,
+			proj.Slug,
+			channel.ID,
+			NotificationChannelUpdate{Name: &name},
+		)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if updated.Name != "renamed" || updated.Config["url"] != "https://example.test/hook" {
+		if updated.Name != "renamed" || updated.Config["url"] != "https://example.test/hook" ||
+			updated.ProjectID != proj.ID || updated.ProjectSlug != proj.Slug {
 			t.Fatalf("updated channel = %+v", updated)
 		}
-		loaded, err := store.NotificationChannel(ctx, channel.ID)
+		loaded, err := store.NotificationChannelForProject(ctx, proj.Slug, channel.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if loaded.Config["url"] != "https://example.test/hook" {
+		if loaded.Config["url"] != "https://example.test/hook" || loaded.ProjectID != proj.ID {
 			t.Fatalf("loaded channel = %+v", loaded)
 		}
 	})
@@ -211,9 +224,14 @@ func TestNotificationChannelConfigEncryptedAtRest(t *testing.T) {
 	forEachDialect(t, func(t *testing.T, store *Store) {
 		store.SetSecretBox(box)
 		ctx := context.Background()
+		proj, err := store.CreateProject(ctx, "EncProj", "enc-proj")
+		if err != nil {
+			t.Fatal(err)
+		}
 		channel, err := store.CreateNotificationChannel(ctx, NotificationChannelCreate{
-			Type: "dingtalk",
-			Name: "encrypted-dingtalk",
+			ProjectSlug: proj.Slug,
+			Type:        "dingtalk",
+			Name:        "encrypted-dingtalk",
 			Config: map[string]any{
 				"url":      "https://oapi.dingtalk.com/robot/send?access_token=ding-plain-secret",
 				"secret":   "SEC-signing-secret",
@@ -274,7 +292,10 @@ func TestProjectAlertConfigIsProjectScoped(t *testing.T) {
 			t.Fatal(err)
 		}
 		channel, err := store.CreateNotificationChannel(ctx, NotificationChannelCreate{
-			Type: "webhook", Name: "primary", Config: map[string]any{"url": "https://example.test/hook"},
+			ProjectSlug: alpha.Slug,
+			Type:        "webhook",
+			Name:        "primary",
+			Config:      map[string]any{"url": "https://example.test/hook"},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -287,6 +308,12 @@ func TestProjectAlertConfigIsProjectScoped(t *testing.T) {
 		}
 		if len(alphaConfig.ChannelIDs) != 1 || alphaConfig.ChannelIDs[0] != channel.ID {
 			t.Fatalf("alpha config = %+v", alphaConfig)
+		}
+		// Binding alpha's channel into beta's project alert config must fail with ErrInvalidProjectChannel.
+		if _, err := store.PutProjectAlertConfig(ctx, beta.ID, ProjectAlertConfigUpdate{
+			NewIssue: true, Regression: true, ErrorRateThresholdPerMinute: 5, ChannelIDs: []int{channel.ID},
+		}); !errors.Is(err, ErrInvalidProjectChannel) {
+			t.Fatalf("cross-project PutProjectAlertConfig err=%v want ErrInvalidProjectChannel", err)
 		}
 		betaConfig, err := store.ProjectAlertConfig(ctx, beta.ID)
 		if err != nil {
@@ -392,7 +419,10 @@ func TestUpdateAlertRuleResetsStateAndFencesInFlightEvaluation(t *testing.T) {
 			t.Fatal(err)
 		}
 		channel, err := store.CreateNotificationChannel(ctx, NotificationChannelCreate{
-			Type: "webhook", Name: "fence-hook", Config: map[string]any{"url": "https://example.invalid/hook"},
+			ProjectSlug: project.Slug,
+			Type:        "webhook",
+			Name:        "fence-hook",
+			Config:      map[string]any{"url": "https://example.invalid/hook"},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -482,7 +512,10 @@ func TestDeleteAlertRuleWithFiringEventsSucceeds(t *testing.T) {
 			t.Fatal(err)
 		}
 		channel, err := store.CreateNotificationChannel(ctx, NotificationChannelCreate{
-			Type: "webhook", Name: "del-rule-hook", Config: map[string]any{"url": "https://example.invalid/hook"},
+			ProjectSlug: project.Slug,
+			Type:        "webhook",
+			Name:        "del-rule-hook",
+			Config:      map[string]any{"url": "https://example.invalid/hook"},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -541,7 +574,10 @@ func TestPutProjectAlertConfigConcurrentFirstWrite(t *testing.T) {
 			t.Fatal(err)
 		}
 		channel, err := store.CreateNotificationChannel(ctx, NotificationChannelCreate{
-			Type: "webhook", Name: "concurrent-cfg-hook", Config: map[string]any{"url": "https://example.invalid/hook"},
+			ProjectSlug: project.Slug,
+			Type:        "webhook",
+			Name:        "concurrent-cfg-hook",
+			Config:      map[string]any{"url": "https://example.invalid/hook"},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -899,6 +935,147 @@ func TestAlertRuleRepeatIntervalPersistenceAndNoReset(t *testing.T) {
 		states, err = store.AlertRuleStates(ctx, customRule.ID)
 		if err != nil || len(states) != 1 || states[0].Status != "firing" {
 			t.Fatalf("states after repeat reset=%#v err=%v", states, err)
+		}
+	})
+}
+
+func TestNotificationChannelProjectIsolationAndBindingValidation(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, store *Store) {
+		ctx := context.Background()
+		alpha, err := store.CreateProject(ctx, "Alpha", "alpha")
+		if err != nil {
+			t.Fatal(err)
+		}
+		beta, err := store.CreateProject(ctx, "Beta", "beta")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Two distinct projects can create channels with the same name.
+		alphaCh, err := store.CreateNotificationChannel(ctx, NotificationChannelCreate{
+			ProjectSlug: alpha.Slug,
+			Type:        "webhook",
+			Name:        "shared-ops",
+			Config:      map[string]any{"url": "https://alpha.example.invalid/hook"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		betaCh, err := store.CreateNotificationChannel(ctx, NotificationChannelCreate{
+			ProjectSlug: beta.Slug,
+			Type:        "webhook",
+			Name:        "shared-ops",
+			Config:      map[string]any{"url": "https://beta.example.invalid/hook"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if alphaCh.ProjectID != alpha.ID || alphaCh.ProjectSlug != alpha.Slug ||
+			betaCh.ProjectID != beta.ID || betaCh.ProjectSlug != beta.Slug {
+			t.Fatalf("unexpected project fields: alpha=%+v beta=%+v", alphaCh, betaCh)
+		}
+
+		// Duplicate name within the same project fails with constraint violation.
+		if _, err := store.CreateNotificationChannel(ctx, NotificationChannelCreate{
+			ProjectSlug: alpha.Slug,
+			Type:        "webhook",
+			Name:        "shared-ops",
+			Config:      map[string]any{"url": "https://alpha.example.invalid/dup"},
+		}); !IsConstraintError(err) {
+			t.Fatalf("same-project duplicate channel name err=%v want IsConstraintError", err)
+		}
+
+		// ListNotificationChannels is strictly scoped per project.
+		alphaList, err := store.ListNotificationChannels(ctx, alpha.Slug)
+		if err != nil || len(alphaList) != 1 || alphaList[0].ID != alphaCh.ID {
+			t.Fatalf("alpha list=%+v err=%v", alphaList, err)
+		}
+		betaList, err := store.ListNotificationChannels(ctx, beta.Slug)
+		if err != nil || len(betaList) != 1 || betaList[0].ID != betaCh.ID {
+			t.Fatalf("beta list=%+v err=%v", betaList, err)
+		}
+
+		// Cross-project lookup, update, and delete fail with not found.
+		if _, err := store.NotificationChannelForProject(ctx, beta.Slug, alphaCh.ID); !IsNotFound(err) {
+			t.Fatalf("cross-project get err=%v want not found", err)
+		}
+		newName := "hijacked"
+		if _, err := store.UpdateNotificationChannel(ctx, beta.Slug, alphaCh.ID, NotificationChannelUpdate{
+			Name: &newName,
+		}); !IsNotFound(err) {
+			t.Fatalf("cross-project update err=%v want not found", err)
+		}
+		if err := store.DeleteNotificationChannel(ctx, beta.Slug, alphaCh.ID); !IsNotFound(err) {
+			t.Fatalf("cross-project delete err=%v want not found", err)
+		}
+
+		// Binding cross-project or missing channel IDs to CreateAlertRule, UpdateAlertRule,
+		// and PutProjectAlertConfig fails with ErrInvalidProjectChannel without mutating state.
+		if _, err := store.CreateAlertRule(ctx, AlertRuleCreate{
+			ProjectSlug: beta.Slug,
+			Name:        "CrossChannelRule",
+			Signal:      "metrics",
+			Expression:  "up == 0",
+			ChannelIDs:  []int{alphaCh.ID},
+		}); !errors.Is(err, ErrInvalidProjectChannel) {
+			t.Fatalf("CreateAlertRule cross-project channel err=%v want ErrInvalidProjectChannel", err)
+		}
+		betaRules, err := store.ListAlertRules(ctx, beta.Slug)
+		if err != nil || len(betaRules) != 0 {
+			t.Fatalf("failed CreateAlertRule left partial rules=%+v err=%v", betaRules, err)
+		}
+
+		betaRule, err := store.CreateAlertRule(ctx, AlertRuleCreate{
+			ProjectSlug: beta.Slug,
+			Name:        "BetaRule",
+			Signal:      "metrics",
+			Expression:  "up == 0",
+			ChannelIDs:  []int{betaCh.ID, betaCh.ID},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(betaRule.ChannelIDs) != 1 || betaRule.ChannelIDs[0] != betaCh.ID {
+			t.Fatalf("betaRule channels=%+v want [%d]", betaRule.ChannelIDs, betaCh.ID)
+		}
+		crossIDs := []int{alphaCh.ID}
+		if _, err := store.UpdateAlertRule(ctx, beta.Slug, betaRule.ID, AlertRuleUpdate{
+			ChannelIDs: &crossIDs,
+		}); !errors.Is(err, ErrInvalidProjectChannel) {
+			t.Fatalf("UpdateAlertRule cross-project channel err=%v want ErrInvalidProjectChannel", err)
+		}
+		missingIDs := []int{alphaCh.ID + 999999}
+		if _, err := store.UpdateAlertRule(ctx, beta.Slug, betaRule.ID, AlertRuleUpdate{
+			ChannelIDs: &missingIDs,
+		}); !errors.Is(err, ErrInvalidProjectChannel) {
+			t.Fatalf("UpdateAlertRule missing channel err=%v want ErrInvalidProjectChannel", err)
+		}
+		reloadedRule, err := store.AlertRule(ctx, beta.Slug, betaRule.ID)
+		if err != nil || len(reloadedRule.ChannelIDs) != 1 || reloadedRule.ChannelIDs[0] != betaCh.ID {
+			t.Fatalf("reloaded betaRule after invalid update=%+v err=%v", reloadedRule, err)
+		}
+
+		if _, err := store.PutProjectAlertConfig(ctx, beta.ID, ProjectAlertConfigUpdate{
+			NewIssue: true, Regression: true, ChannelIDs: []int{alphaCh.ID},
+		}); !errors.Is(err, ErrInvalidProjectChannel) {
+			t.Fatalf("PutProjectAlertConfig cross-project channel err=%v want ErrInvalidProjectChannel", err)
+		}
+		if _, err := store.PutProjectAlertConfig(ctx, beta.ID, ProjectAlertConfigUpdate{
+			NewIssue: true, Regression: true, ChannelIDs: []int{alphaCh.ID + 999999},
+		}); !errors.Is(err, ErrInvalidProjectChannel) {
+			t.Fatalf("PutProjectAlertConfig missing channel err=%v want ErrInvalidProjectChannel", err)
+		}
+
+		stormBeta, stormProj, err := store.StormNotificationChannels(ctx, beta.Slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stormProj.ID != beta.ID || len(stormBeta) != 1 || stormBeta[0].ID != betaCh.ID {
+			t.Fatalf("StormNotificationChannels(beta)=%+v proj=%+v want only [%d]", stormBeta, stormProj, betaCh.ID)
+		}
+		stormAlpha, _, err := store.StormNotificationChannels(ctx, alpha.Slug)
+		if err != nil || len(stormAlpha) != 0 {
+			t.Fatalf("StormNotificationChannels(alpha)=%+v err=%v want empty", stormAlpha, err)
 		}
 	})
 }

@@ -24,6 +24,8 @@ const (
 	EdgeAPITokens = "api_tokens"
 	// EdgeSourceMapUploadTokens holds the string denoting the source_map_upload_tokens edge name in mutations.
 	EdgeSourceMapUploadTokens = "source_map_upload_tokens"
+	// EdgeNotificationChannels holds the string denoting the notification_channels edge name in mutations.
+	EdgeNotificationChannels = "notification_channels"
 	// EdgeAlertRules holds the string denoting the alert_rules edge name in mutations.
 	EdgeAlertRules = "alert_rules"
 	// EdgeSilences holds the string denoting the silences edge name in mutations.
@@ -68,6 +70,13 @@ const (
 	SourceMapUploadTokensInverseTable = "source_map_upload_tokens"
 	// SourceMapUploadTokensColumn is the table column denoting the source_map_upload_tokens relation/edge.
 	SourceMapUploadTokensColumn = "project_id"
+	// NotificationChannelsTable is the table that holds the notification_channels relation/edge.
+	NotificationChannelsTable = "notification_channels"
+	// NotificationChannelsInverseTable is the table name for the NotificationChannel entity.
+	// It exists in this package in order to avoid circular dependency with the "notificationchannel" package.
+	NotificationChannelsInverseTable = "notification_channels"
+	// NotificationChannelsColumn is the table column denoting the notification_channels relation/edge.
+	NotificationChannelsColumn = "project_id"
 	// AlertRulesTable is the table that holds the alert_rules relation/edge.
 	AlertRulesTable = "alert_rules"
 	// AlertRulesInverseTable is the table name for the AlertRule entity.
@@ -243,6 +252,20 @@ func BySourceMapUploadTokensCount(opts ...sql.OrderTermOption) OrderOption {
 func BySourceMapUploadTokens(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
 	return func(s *sql.Selector) {
 		sqlgraph.OrderByNeighborTerms(s, newSourceMapUploadTokensStep(), append([]sql.OrderTerm{term}, terms...)...)
+	}
+}
+
+// ByNotificationChannelsCount orders the results by notification_channels count.
+func ByNotificationChannelsCount(opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborsCount(s, newNotificationChannelsStep(), opts...)
+	}
+}
+
+// ByNotificationChannels orders the results by notification_channels terms.
+func ByNotificationChannels(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newNotificationChannelsStep(), append([]sql.OrderTerm{term}, terms...)...)
 	}
 }
 
@@ -446,6 +469,13 @@ func newSourceMapUploadTokensStep() *sqlgraph.Step {
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(SourceMapUploadTokensInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.O2M, false, SourceMapUploadTokensTable, SourceMapUploadTokensColumn),
+	)
+}
+func newNotificationChannelsStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(NotificationChannelsInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.O2M, false, NotificationChannelsTable, NotificationChannelsColumn),
 	)
 }
 func newAlertRulesStep() *sqlgraph.Step {

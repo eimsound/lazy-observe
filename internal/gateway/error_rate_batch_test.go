@@ -61,6 +61,7 @@ func TestErrorRateSpikeFromSingleInboxBatch(t *testing.T) {
 	})
 	channel, err := alerts.CreateChannel(
 		ctx,
+		project.Slug,
 		alert.ChannelInput{Type: "webhook", Name: "batch-spike", Config: map[string]any{"url": webhook.URL}},
 	)
 	if err != nil {

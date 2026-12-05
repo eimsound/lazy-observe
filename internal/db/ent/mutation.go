@@ -7868,6 +7868,8 @@ type NotificationChannelMutation struct {
 	created_at                   *time.Time
 	updated_at                   *time.Time
 	clearedFields                map[string]struct{}
+	project                      *int
+	clearedproject               bool
 	rules                        map[int]struct{}
 	removedrules                 map[int]struct{}
 	clearedrules                 bool
@@ -8193,6 +8195,69 @@ func (m *NotificationChannelMutation) ResetUpdatedAt() {
 	m.updated_at = nil
 }
 
+// SetProjectID sets the "project_id" field.
+func (m *NotificationChannelMutation) SetProjectID(i int) {
+	m.project = &i
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *NotificationChannelMutation) ProjectID() (r int, exists bool) {
+	v := m.project
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the NotificationChannel entity.
+// If the NotificationChannel object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *NotificationChannelMutation) OldProjectID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *NotificationChannelMutation) ResetProjectID() {
+	m.project = nil
+}
+
+// ClearProject clears the "project" edge to the Project entity.
+func (m *NotificationChannelMutation) ClearProject() {
+	m.clearedproject = true
+	m.clearedFields[notificationchannel.FieldProjectID] = struct{}{}
+}
+
+// ProjectCleared reports if the "project" edge to the Project entity was cleared.
+func (m *NotificationChannelMutation) ProjectCleared() bool {
+	return m.clearedproject
+}
+
+// ProjectIDs returns the "project" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// ProjectID instead. It exists only for internal usage by the builders.
+func (m *NotificationChannelMutation) ProjectIDs() (ids []int) {
+	if id := m.project; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetProject resets all changes to the "project" edge.
+func (m *NotificationChannelMutation) ResetProject() {
+	m.project = nil
+	m.clearedproject = false
+}
+
 // AddRuleIDs adds the "rules" edge to the AlertRule entity by ids.
 func (m *NotificationChannelMutation) AddRuleIDs(ids ...int) {
 	if m.rules == nil {
@@ -8335,7 +8400,7 @@ func (m *NotificationChannelMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *NotificationChannelMutation) Fields() []string {
-	fields := make([]string, 0, 6)
+	fields := make([]string, 0, 7)
 	if m._type != nil {
 		fields = append(fields, notificationchannel.FieldType)
 	}
@@ -8353,6 +8418,9 @@ func (m *NotificationChannelMutation) Fields() []string {
 	}
 	if m.updated_at != nil {
 		fields = append(fields, notificationchannel.FieldUpdatedAt)
+	}
+	if m.project != nil {
+		fields = append(fields, notificationchannel.FieldProjectID)
 	}
 	return fields
 }
@@ -8374,6 +8442,8 @@ func (m *NotificationChannelMutation) Field(name string) (ent.Value, bool) {
 		return m.CreatedAt()
 	case notificationchannel.FieldUpdatedAt:
 		return m.UpdatedAt()
+	case notificationchannel.FieldProjectID:
+		return m.ProjectID()
 	}
 	return nil, false
 }
@@ -8395,6 +8465,8 @@ func (m *NotificationChannelMutation) OldField(ctx context.Context, name string)
 		return m.OldCreatedAt(ctx)
 	case notificationchannel.FieldUpdatedAt:
 		return m.OldUpdatedAt(ctx)
+	case notificationchannel.FieldProjectID:
+		return m.OldProjectID(ctx)
 	}
 	return nil, fmt.Errorf("unknown NotificationChannel field %s", name)
 }
@@ -8446,6 +8518,13 @@ func (m *NotificationChannelMutation) SetField(name string, value ent.Value) err
 		}
 		m.SetUpdatedAt(v)
 		return nil
+	case notificationchannel.FieldProjectID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
 	}
 	return fmt.Errorf("unknown NotificationChannel field %s", name)
 }
@@ -8453,13 +8532,16 @@ func (m *NotificationChannelMutation) SetField(name string, value ent.Value) err
 // AddedFields returns all numeric fields that were incremented/decremented during
 // this mutation.
 func (m *NotificationChannelMutation) AddedFields() []string {
-	return nil
+	var fields []string
+	return fields
 }
 
 // AddedField returns the numeric value that was incremented/decremented on a field
 // with the given name. The second boolean return value indicates that this field
 // was not set, or was not defined in the schema.
 func (m *NotificationChannelMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	}
 	return nil, false
 }
 
@@ -8513,13 +8595,19 @@ func (m *NotificationChannelMutation) ResetField(name string) error {
 	case notificationchannel.FieldUpdatedAt:
 		m.ResetUpdatedAt()
 		return nil
+	case notificationchannel.FieldProjectID:
+		m.ResetProjectID()
+		return nil
 	}
 	return fmt.Errorf("unknown NotificationChannel field %s", name)
 }
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *NotificationChannelMutation) AddedEdges() []string {
-	edges := make([]string, 0, 2)
+	edges := make([]string, 0, 3)
+	if m.project != nil {
+		edges = append(edges, notificationchannel.EdgeProject)
+	}
 	if m.rules != nil {
 		edges = append(edges, notificationchannel.EdgeRules)
 	}
@@ -8533,6 +8621,10 @@ func (m *NotificationChannelMutation) AddedEdges() []string {
 // name in this mutation.
 func (m *NotificationChannelMutation) AddedIDs(name string) []ent.Value {
 	switch name {
+	case notificationchannel.EdgeProject:
+		if id := m.project; id != nil {
+			return []ent.Value{*id}
+		}
 	case notificationchannel.EdgeRules:
 		ids := make([]ent.Value, 0, len(m.rules))
 		for id := range m.rules {
@@ -8551,7 +8643,7 @@ func (m *NotificationChannelMutation) AddedIDs(name string) []ent.Value {
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *NotificationChannelMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 2)
+	edges := make([]string, 0, 3)
 	if m.removedrules != nil {
 		edges = append(edges, notificationchannel.EdgeRules)
 	}
@@ -8583,7 +8675,10 @@ func (m *NotificationChannelMutation) RemovedIDs(name string) []ent.Value {
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *NotificationChannelMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 2)
+	edges := make([]string, 0, 3)
+	if m.clearedproject {
+		edges = append(edges, notificationchannel.EdgeProject)
+	}
 	if m.clearedrules {
 		edges = append(edges, notificationchannel.EdgeRules)
 	}
@@ -8597,6 +8692,8 @@ func (m *NotificationChannelMutation) ClearedEdges() []string {
 // was cleared in this mutation.
 func (m *NotificationChannelMutation) EdgeCleared(name string) bool {
 	switch name {
+	case notificationchannel.EdgeProject:
+		return m.clearedproject
 	case notificationchannel.EdgeRules:
 		return m.clearedrules
 	case notificationchannel.EdgeProjectAlertConfigs:
@@ -8609,6 +8706,9 @@ func (m *NotificationChannelMutation) EdgeCleared(name string) bool {
 // if that edge is not defined in the schema.
 func (m *NotificationChannelMutation) ClearEdge(name string) error {
 	switch name {
+	case notificationchannel.EdgeProject:
+		m.ClearProject()
+		return nil
 	}
 	return fmt.Errorf("unknown NotificationChannel unique edge %s", name)
 }
@@ -8617,6 +8717,9 @@ func (m *NotificationChannelMutation) ClearEdge(name string) error {
 // It returns an error if the edge is not defined in the schema.
 func (m *NotificationChannelMutation) ResetEdge(name string) error {
 	switch name {
+	case notificationchannel.EdgeProject:
+		m.ResetProject()
+		return nil
 	case notificationchannel.EdgeRules:
 		m.ResetRules()
 		return nil
@@ -9985,6 +10088,9 @@ type ProjectMutation struct {
 	source_map_upload_tokens        map[int]struct{}
 	removedsource_map_upload_tokens map[int]struct{}
 	clearedsource_map_upload_tokens bool
+	notification_channels           map[int]struct{}
+	removednotification_channels    map[int]struct{}
+	clearednotification_channels    bool
 	alert_rules                     map[int]struct{}
 	removedalert_rules              map[int]struct{}
 	clearedalert_rules              bool
@@ -10343,6 +10449,60 @@ func (m *ProjectMutation) ResetSourceMapUploadTokens() {
 	m.source_map_upload_tokens = nil
 	m.clearedsource_map_upload_tokens = false
 	m.removedsource_map_upload_tokens = nil
+}
+
+// AddNotificationChannelIDs adds the "notification_channels" edge to the NotificationChannel entity by ids.
+func (m *ProjectMutation) AddNotificationChannelIDs(ids ...int) {
+	if m.notification_channels == nil {
+		m.notification_channels = make(map[int]struct{})
+	}
+	for i := range ids {
+		m.notification_channels[ids[i]] = struct{}{}
+	}
+}
+
+// ClearNotificationChannels clears the "notification_channels" edge to the NotificationChannel entity.
+func (m *ProjectMutation) ClearNotificationChannels() {
+	m.clearednotification_channels = true
+}
+
+// NotificationChannelsCleared reports if the "notification_channels" edge to the NotificationChannel entity was cleared.
+func (m *ProjectMutation) NotificationChannelsCleared() bool {
+	return m.clearednotification_channels
+}
+
+// RemoveNotificationChannelIDs removes the "notification_channels" edge to the NotificationChannel entity by IDs.
+func (m *ProjectMutation) RemoveNotificationChannelIDs(ids ...int) {
+	if m.removednotification_channels == nil {
+		m.removednotification_channels = make(map[int]struct{})
+	}
+	for i := range ids {
+		delete(m.notification_channels, ids[i])
+		m.removednotification_channels[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedNotificationChannels returns the removed IDs of the "notification_channels" edge to the NotificationChannel entity.
+func (m *ProjectMutation) RemovedNotificationChannelsIDs() (ids []int) {
+	for id := range m.removednotification_channels {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// NotificationChannelsIDs returns the "notification_channels" edge IDs in the mutation.
+func (m *ProjectMutation) NotificationChannelsIDs() (ids []int) {
+	for id := range m.notification_channels {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetNotificationChannels resets all changes to the "notification_channels" edge.
+func (m *ProjectMutation) ResetNotificationChannels() {
+	m.notification_channels = nil
+	m.clearednotification_channels = false
+	m.removednotification_channels = nil
 }
 
 // AddAlertRuleIDs adds the "alert_rules" edge to the AlertRule entity by ids.
@@ -11253,12 +11413,15 @@ func (m *ProjectMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *ProjectMutation) AddedEdges() []string {
-	edges := make([]string, 0, 16)
+	edges := make([]string, 0, 17)
 	if m.api_tokens != nil {
 		edges = append(edges, project.EdgeAPITokens)
 	}
 	if m.source_map_upload_tokens != nil {
 		edges = append(edges, project.EdgeSourceMapUploadTokens)
+	}
+	if m.notification_channels != nil {
+		edges = append(edges, project.EdgeNotificationChannels)
 	}
 	if m.alert_rules != nil {
 		edges = append(edges, project.EdgeAlertRules)
@@ -11318,6 +11481,12 @@ func (m *ProjectMutation) AddedIDs(name string) []ent.Value {
 	case project.EdgeSourceMapUploadTokens:
 		ids := make([]ent.Value, 0, len(m.source_map_upload_tokens))
 		for id := range m.source_map_upload_tokens {
+			ids = append(ids, id)
+		}
+		return ids
+	case project.EdgeNotificationChannels:
+		ids := make([]ent.Value, 0, len(m.notification_channels))
+		for id := range m.notification_channels {
 			ids = append(ids, id)
 		}
 		return ids
@@ -11409,12 +11578,15 @@ func (m *ProjectMutation) AddedIDs(name string) []ent.Value {
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *ProjectMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 16)
+	edges := make([]string, 0, 17)
 	if m.removedapi_tokens != nil {
 		edges = append(edges, project.EdgeAPITokens)
 	}
 	if m.removedsource_map_upload_tokens != nil {
 		edges = append(edges, project.EdgeSourceMapUploadTokens)
+	}
+	if m.removednotification_channels != nil {
+		edges = append(edges, project.EdgeNotificationChannels)
 	}
 	if m.removedalert_rules != nil {
 		edges = append(edges, project.EdgeAlertRules)
@@ -11471,6 +11643,12 @@ func (m *ProjectMutation) RemovedIDs(name string) []ent.Value {
 	case project.EdgeSourceMapUploadTokens:
 		ids := make([]ent.Value, 0, len(m.removedsource_map_upload_tokens))
 		for id := range m.removedsource_map_upload_tokens {
+			ids = append(ids, id)
+		}
+		return ids
+	case project.EdgeNotificationChannels:
+		ids := make([]ent.Value, 0, len(m.removednotification_channels))
+		for id := range m.removednotification_channels {
 			ids = append(ids, id)
 		}
 		return ids
@@ -11558,12 +11736,15 @@ func (m *ProjectMutation) RemovedIDs(name string) []ent.Value {
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *ProjectMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 16)
+	edges := make([]string, 0, 17)
 	if m.clearedapi_tokens {
 		edges = append(edges, project.EdgeAPITokens)
 	}
 	if m.clearedsource_map_upload_tokens {
 		edges = append(edges, project.EdgeSourceMapUploadTokens)
+	}
+	if m.clearednotification_channels {
+		edges = append(edges, project.EdgeNotificationChannels)
 	}
 	if m.clearedalert_rules {
 		edges = append(edges, project.EdgeAlertRules)
@@ -11618,6 +11799,8 @@ func (m *ProjectMutation) EdgeCleared(name string) bool {
 		return m.clearedapi_tokens
 	case project.EdgeSourceMapUploadTokens:
 		return m.clearedsource_map_upload_tokens
+	case project.EdgeNotificationChannels:
+		return m.clearednotification_channels
 	case project.EdgeAlertRules:
 		return m.clearedalert_rules
 	case project.EdgeSilences:
@@ -11670,6 +11853,9 @@ func (m *ProjectMutation) ResetEdge(name string) error {
 		return nil
 	case project.EdgeSourceMapUploadTokens:
 		m.ResetSourceMapUploadTokens()
+		return nil
+	case project.EdgeNotificationChannels:
+		m.ResetNotificationChannels()
 		return nil
 	case project.EdgeAlertRules:
 		m.ResetAlertRules()

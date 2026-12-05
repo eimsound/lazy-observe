@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
   Loader2,
@@ -31,6 +31,9 @@ import {
 } from "@/lib/alerts/channel-summary";
 import { useEffectiveRole } from "@/lib/auth/use-effective-role";
 import { hasCapability } from "@/lib/auth/permissions";
+import { useProject } from "@/lib/project/project-provider";
+import { projectQueryKey } from "@/lib/project/project-scope";
+import { useProjectQuery } from "@/lib/project/use-project-query";
 import { PageActions, PageContainer } from "@/components/layout/page";
 import { EmptyState } from "@/components/common/empty-state";
 import { formatErrorMessage } from "@/lib/api/errors";
@@ -67,15 +70,29 @@ function typeLabelKey(type: ChannelType): string {
   return `alerts.type${type.charAt(0).toUpperCase()}${type.slice(1)}`;
 }
 
+function invalidateChannelQueries(
+  queryClient: ReturnType<typeof useQueryClient>,
+  project: string,
+): void {
+  void queryClient.invalidateQueries({ queryKey: projectQueryKey(project, ["channels"]) });
+  void queryClient.invalidateQueries({ queryKey: projectQueryKey(project, ["alert-rules"]) });
+  void queryClient.invalidateQueries({ queryKey: ["alert-config"] });
+}
+
 export function ChannelsPage() {
+  const { currentSlug } = useProject();
+  return <ChannelsPageContent key={currentSlug} project={currentSlug} />;
+}
+
+function ChannelsPageContent({ project }: { project: string }) {
   const { t } = useTranslation();
   const role = useEffectiveRole();
   const canManage = hasCapability(role, "channels:write");
   const queryClient = useQueryClient();
 
-  const channels = useQuery({
+  const channels = useProjectQuery({
     queryKey: ["channels"],
-    queryFn: ({ signal }) => listChannels(signal),
+    queryFn: ({ signal, project: slug }) => listChannels(signal, slug),
     enabled: canManage,
     retry: false,
   });
@@ -114,7 +131,7 @@ export function ChannelsPage() {
   }
 
   const test = useMutation({
-    mutationFn: (id: string) => testChannel(id),
+    mutationFn: (id: string) => testChannel(id, project),
     onSuccess: (res, id) => {
       recordTestResult(id, res);
     },
@@ -280,10 +297,11 @@ export function ChannelsPage() {
 
       {formOpen && (
         <ChannelFormDialog
-          key={editing?.id ?? "new"}
+          key={`${project}:${editing?.id ?? "new"}`}
           open={formOpen}
           onOpenChange={setFormOpen}
           editing={editing}
+          project={project}
         />
       )}
       {deleting && (
@@ -295,9 +313,8 @@ export function ChannelsPage() {
           description={t("alerts.deleteChannelConfirmDesc")}
           confirmLabel={t("alerts.deleteChannel")}
           onConfirm={async () => {
-            await deleteChannel(deleting.id);
-            void queryClient.invalidateQueries({ queryKey: ["channels"] });
-            void queryClient.invalidateQueries({ queryKey: ["alert-rules"] });
+            await deleteChannel(deleting.id, project);
+            invalidateChannelQueries(queryClient, project);
             setDeleting(null);
           }}
         />
@@ -310,10 +327,12 @@ function ChannelFormDialog({
   open,
   onOpenChange,
   editing,
+  project,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   editing: NotificationChannel | null;
+  project: string;
 }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -330,9 +349,9 @@ function ChannelFormDialog({
 
   const mutation = useMutation({
     mutationFn: (input: ChannelInput) =>
-      editing ? updateChannel(editing.id, input) : createChannel(input),
+      editing ? updateChannel(editing.id, input, project) : createChannel(input, project),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["channels"] });
+      invalidateChannelQueries(queryClient, project);
       onOpenChange(false);
     },
     onError: (e) => setError((e as Error).message || t("alerts.channelSaveError")),

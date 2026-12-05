@@ -1171,37 +1171,37 @@ func (g *Gateway) registerSessionAPI() {
 	g.route(
 		fiber.MethodGet,
 		"/api/channels",
-		routePolicy{auth: authUser, role: roleMember, projectScopeIfNonAdmin: true},
+		routePolicy{auth: authUser, role: roleMember, projectScope: true},
 		g.listChannels,
 	)
 	g.route(
 		fiber.MethodPost,
 		"/api/channels",
-		routePolicy{auth: authUser, role: roleAdmin, csrf: true},
+		routePolicy{auth: authUser, role: roleMember, csrf: true, projectScope: true},
 		g.createChannel,
 	)
 	g.route(
 		fiber.MethodPatch,
 		"/api/channels/:id",
-		routePolicy{auth: authUser, role: roleAdmin, csrf: true},
+		routePolicy{auth: authUser, role: roleMember, csrf: true, projectScope: true},
 		g.updateChannel,
 	)
 	g.route(
 		fiber.MethodPut,
 		"/api/channels/:id",
-		routePolicy{auth: authUser, role: roleAdmin, csrf: true},
+		routePolicy{auth: authUser, role: roleMember, csrf: true, projectScope: true},
 		g.updateChannel,
 	)
 	g.route(
 		fiber.MethodDelete,
 		"/api/channels/:id",
-		routePolicy{auth: authUser, role: roleAdmin, csrf: true},
+		routePolicy{auth: authUser, role: roleMember, csrf: true, projectScope: true},
 		g.deleteChannel,
 	)
 	g.route(
 		fiber.MethodPost,
 		"/api/channels/:id/test",
-		routePolicy{auth: authUser, role: roleAdmin, csrf: true},
+		routePolicy{auth: authUser, role: roleMember, csrf: true, projectScope: true},
 		g.testChannel,
 	)
 	g.route(

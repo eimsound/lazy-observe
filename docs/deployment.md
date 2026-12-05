@@ -157,6 +157,7 @@ The example configuration lists canonical path-shaped environment variable names
 | `security.trusted_proxies` | `[]` | Reverse proxy IPs or CIDRs trusted for `X-Forwarded-For` client IP rate limiting |
 | `security.secret_key_file` | empty | Platform AES-256-GCM key file path; empty uses `<data_dir>/secret.key` |
 | `security.admin_password_file` | empty | Operator-managed initial `admin` password file path |
+| `security.outbound_allowlist` | `[]` | Explicit CIDRs, hosts, or `host:port` entries exempted from outbound SSRF private/loopback blocking for scrape targets, alert channels (managed and tested by project `member` and `admin` users), and AI endpoints; link-local and cloud metadata addresses remain blocked |
 | `ai.pricing_file` | empty | Optional static LLM token pricing override file path |
 
 ### First admin password
@@ -273,7 +274,7 @@ Link targets by notification type:
 - **Rule alerts**: `<external_url>/alerts?fingerprint=<fp>&project=<slug>`, or `<external_url>/alerts?project=<slug>&rule=<rule>` for grouped multi-alert notifications
 - **Alert storm**: `<external_url>/alerts?project=<slug>&status=firing`
 - **Error rate spike**: `<external_url>/issues?project=<slug>`
-- **Channel test**: `<external_url>/alerts/channels`
+- **Channel test**: `<external_url>/alerts/channels?project=<slug>` (or `<external_url>/alerts/channels` when the project slug is unavailable)
 
 Per-channel rendering:
 
@@ -344,7 +345,7 @@ Reads accept one of two user credentials:
 - The browser session cookie (`lss_...`).
 - A user API token (`lou_...`) sent in `Authorization: Bearer ...`, with the project chosen by `X-LO-Project: <slug>`. Without that header, project-scoped routes target the `default` project.
 
-Global account roles are `admin` and `user`. Every project (including `default` and `lazy-observe`) is visible to `user` accounts only through explicit per-project `member` or `viewer` memberships (`403 project_forbidden` if unassigned, `404 project_not_found` if nonexistent), while `GET /api/system/info` stays readable for any authenticated user. Create a user API token in **Account settings > Personal API tokens** (top-right user menu, `/account`); the secret displays once. The HTTP equivalent is `POST /api/auth/tokens` with a session cookie and `X-CSRF-Token`, optionally passing `project_scope: "selected_projects"` and `project_ids` to restrict the token to a subset of projects the caller can access (effective access is always the intersection, failing closed to zero projects if all bound projects are deleted). A user API token inherits the issuing user's global role and target project's effective role, except that `selected_projects` `lou_` tokens are denied (`403 project_forbidden`) on instance-wide admin endpoints (`/api/users*`, `/api/audit`, `/api/ai/settings`, `POST /api/ai/test`, `POST /api/projects`, global notification channel mutations/tests, `/api/system/error-inbox`, and `/metrics`), even when issued by a global `admin`.
+Global account roles are `admin` and `user`. Every project (including `default` and `lazy-observe`) is visible to `user` accounts only through explicit per-project `member` or `viewer` memberships (`403 project_forbidden` if unassigned, `404 project_not_found` if nonexistent), while `GET /api/system/info` stays readable for any authenticated user. Create a user API token in **Account settings > Personal API tokens** (top-right user menu, `/account`); the secret displays once. The HTTP equivalent is `POST /api/auth/tokens` with a session cookie and `X-CSRF-Token`, optionally passing `project_scope: "selected_projects"` and `project_ids` to restrict the token to a subset of projects the caller can access (effective access is always the intersection, failing closed to zero projects if all bound projects are deleted). A user API token inherits the issuing user's global role and target project's effective role, except that `selected_projects` `lou_` tokens are denied (`403 project_forbidden`) on instance-wide admin endpoints (`/api/users*`, `/api/audit`, `/api/ai/settings`, `POST /api/ai/test`, `POST /api/projects`, `/api/system/error-inbox`, and `/metrics`), even when issued by a global `admin`. Project notification channels (`/api/channels*`) are project-scoped and manageable by project `member` and `admin` roles; any private network endpoints allowed for channel delivery or test sends are still governed globally by `security.outbound_allowlist` (loopback, private, link-local, and cloud metadata destinations remain blocked by default).
 
 ### Prometheus-compatible queries
 

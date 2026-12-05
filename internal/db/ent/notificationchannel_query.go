@@ -15,6 +15,7 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/alertrule"
 	"github.com/eimsound/lazy-observe/internal/db/ent/notificationchannel"
 	"github.com/eimsound/lazy-observe/internal/db/ent/predicate"
+	"github.com/eimsound/lazy-observe/internal/db/ent/project"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectalertconfig"
 )
 
@@ -25,6 +26,7 @@ type NotificationChannelQuery struct {
 	order                   []notificationchannel.OrderOption
 	inters                  []Interceptor
 	predicates              []predicate.NotificationChannel
+	withProject             *ProjectQuery
 	withRules               *AlertRuleQuery
 	withProjectAlertConfigs *ProjectAlertConfigQuery
 	// intermediate query (i.e. traversal path).
@@ -61,6 +63,28 @@ func (_q *NotificationChannelQuery) Unique(unique bool) *NotificationChannelQuer
 func (_q *NotificationChannelQuery) Order(o ...notificationchannel.OrderOption) *NotificationChannelQuery {
 	_q.order = append(_q.order, o...)
 	return _q
+}
+
+// QueryProject chains the current query on the "project" edge.
+func (_q *NotificationChannelQuery) QueryProject() *ProjectQuery {
+	query := (&ProjectClient{config: _q.config}).Query()
+	query.path = func(ctx context.Context) (fromU *sql.Selector, err error) {
+		if err := _q.prepareQuery(ctx); err != nil {
+			return nil, err
+		}
+		selector := _q.sqlQuery(ctx)
+		if err := selector.Err(); err != nil {
+			return nil, err
+		}
+		step := sqlgraph.NewStep(
+			sqlgraph.From(notificationchannel.Table, notificationchannel.FieldID, selector),
+			sqlgraph.To(project.Table, project.FieldID),
+			sqlgraph.Edge(sqlgraph.M2O, true, notificationchannel.ProjectTable, notificationchannel.ProjectColumn),
+		)
+		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
+		return fromU, nil
+	}
+	return query
 }
 
 // QueryRules chains the current query on the "rules" edge.
@@ -299,12 +323,24 @@ func (_q *NotificationChannelQuery) Clone() *NotificationChannelQuery {
 		order:                   append([]notificationchannel.OrderOption{}, _q.order...),
 		inters:                  append([]Interceptor{}, _q.inters...),
 		predicates:              append([]predicate.NotificationChannel{}, _q.predicates...),
+		withProject:             _q.withProject.Clone(),
 		withRules:               _q.withRules.Clone(),
 		withProjectAlertConfigs: _q.withProjectAlertConfigs.Clone(),
 		// clone intermediate query.
 		sql:  _q.sql.Clone(),
 		path: _q.path,
 	}
+}
+
+// WithProject tells the query-builder to eager-load the nodes that are connected to
+// the "project" edge. The optional arguments are used to configure the query builder of the edge.
+func (_q *NotificationChannelQuery) WithProject(opts ...func(*ProjectQuery)) *NotificationChannelQuery {
+	query := (&ProjectClient{config: _q.config}).Query()
+	for _, opt := range opts {
+		opt(query)
+	}
+	_q.withProject = query
+	return _q
 }
 
 // WithRules tells the query-builder to eager-load the nodes that are connected to
@@ -407,7 +443,8 @@ func (_q *NotificationChannelQuery) sqlAll(ctx context.Context, hooks ...queryHo
 	var (
 		nodes       = []*NotificationChannel{}
 		_spec       = _q.querySpec()
-		loadedTypes = [2]bool{
+		loadedTypes = [3]bool{
+			_q.withProject != nil,
 			_q.withRules != nil,
 			_q.withProjectAlertConfigs != nil,
 		}
@@ -430,6 +467,12 @@ func (_q *NotificationChannelQuery) sqlAll(ctx context.Context, hooks ...queryHo
 	if len(nodes) == 0 {
 		return nodes, nil
 	}
+	if query := _q.withProject; query != nil {
+		if err := _q.loadProject(ctx, query, nodes, nil,
+			func(n *NotificationChannel, e *Project) { n.Edges.Project = e }); err != nil {
+			return nil, err
+		}
+	}
 	if query := _q.withRules; query != nil {
 		if err := _q.loadRules(ctx, query, nodes,
 			func(n *NotificationChannel) { n.Edges.Rules = []*AlertRule{} },
@@ -449,6 +492,35 @@ func (_q *NotificationChannelQuery) sqlAll(ctx context.Context, hooks ...queryHo
 	return nodes, nil
 }
 
+func (_q *NotificationChannelQuery) loadProject(ctx context.Context, query *ProjectQuery, nodes []*NotificationChannel, init func(*NotificationChannel), assign func(*NotificationChannel, *Project)) error {
+	ids := make([]int, 0, len(nodes))
+	nodeids := make(map[int][]*NotificationChannel)
+	for i := range nodes {
+		fk := nodes[i].ProjectID
+		if _, ok := nodeids[fk]; !ok {
+			ids = append(ids, fk)
+		}
+		nodeids[fk] = append(nodeids[fk], nodes[i])
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	query.Where(project.IDIn(ids...))
+	neighbors, err := query.All(ctx)
+	if err != nil {
+		return err
+	}
+	for _, n := range neighbors {
+		nodes, ok := nodeids[n.ID]
+		if !ok {
+			return fmt.Errorf(`unexpected foreign-key "project_id" returned %v`, n.ID)
+		}
+		for i := range nodes {
+			assign(nodes[i], n)
+		}
+	}
+	return nil
+}
 func (_q *NotificationChannelQuery) loadRules(ctx context.Context, query *AlertRuleQuery, nodes []*NotificationChannel, init func(*NotificationChannel), assign func(*NotificationChannel, *AlertRule)) error {
 	edgeIDs := make([]driver.Value, len(nodes))
 	byID := make(map[int]*NotificationChannel)
@@ -596,6 +668,9 @@ func (_q *NotificationChannelQuery) querySpec() *sqlgraph.QuerySpec {
 			if fields[i] != notificationchannel.FieldID {
 				_spec.Node.Columns = append(_spec.Node.Columns, fields[i])
 			}
+		}
+		if _q.withProject != nil {
+			_spec.Node.AddColumnOnce(notificationchannel.FieldProjectID)
 		}
 	}
 	if ps := _q.predicates; len(ps) > 0 {

@@ -9,7 +9,6 @@
 const GLOBAL_ROUTE_PREFIXES = [
   "/account",
   "/settings",
-  "/alerts/channels",
 ] as const;
 
 const GLOBAL_OR_SELF_MANAGED_PREFIXES = [
@@ -34,8 +33,8 @@ function normalizePath(pathname: string): string {
 }
 
 /**
- * True when the route does not require an active project (account settings,
- * instance-wide `/settings/*`, and instance-wide `/alerts/channels`), so it
+ * True when the route does not require an active project (account settings and
+ * instance-wide `/settings/*`), so it
  * can render normally even when `projects.length === 0`.
  */
 export function isGlobalProjectRoute(pathname: string): boolean {

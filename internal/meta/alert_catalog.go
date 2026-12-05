@@ -21,21 +21,28 @@ import (
 	"github.com/eimsound/lazy-observe/internal/secret"
 )
 
+// ErrInvalidProjectChannel reports a missing or cross-project notification
+// channel ID referenced by an alert rule or project alert config.
+var ErrInvalidProjectChannel = errors.New("notification channel does not belong to project")
+
 type NotificationChannelView struct {
-	ID        int
-	Type      string
-	Name      string
-	Config    map[string]any
-	Enabled   bool
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID          int
+	ProjectID   int
+	ProjectSlug string
+	Type        string
+	Name        string
+	Config      map[string]any
+	Enabled     bool
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 type NotificationChannelCreate struct {
-	Type    string
-	Name    string
-	Config  map[string]any
-	Enabled *bool
+	ProjectSlug string
+	Type        string
+	Name        string
+	Config      map[string]any
+	Enabled     *bool
 }
 
 type NotificationChannelUpdate struct {
@@ -153,8 +160,15 @@ type AlertEventInhibition struct {
 
 const channelConfigCipherPrefix = "enc:v1:"
 
-func (s *Store) ListNotificationChannels(ctx context.Context) ([]NotificationChannelView, error) {
-	rows, err := s.client.NotificationChannel.Query().Order(orderAsc(notificationchannel.FieldID)).All(ctx)
+func (s *Store) ListNotificationChannels(
+	ctx context.Context,
+	projectSlug string,
+) ([]NotificationChannelView, error) {
+	rows, err := s.client.NotificationChannel.Query().
+		Where(notificationchannel.HasProjectWith(project.SlugEQ(projectSlug))).
+		WithProject().
+		Order(orderAsc(notificationchannel.FieldID)).
+		All(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -169,8 +183,28 @@ func (s *Store) ListNotificationChannels(ctx context.Context) ([]NotificationCha
 	return views, nil
 }
 
+// NotificationChannel loads a notification channel by ID without project slug
+// filtering for internal outbox delivery.
 func (s *Store) NotificationChannel(ctx context.Context, id int) (NotificationChannelView, error) {
-	row, err := s.client.NotificationChannel.Get(ctx, id)
+	row, err := s.client.NotificationChannel.Query().
+		Where(notificationchannel.IDEQ(id)).
+		WithProject().
+		Only(ctx)
+	if err != nil {
+		return NotificationChannelView{}, err
+	}
+	return s.notificationChannelView(row, true)
+}
+
+func (s *Store) NotificationChannelForProject(
+	ctx context.Context,
+	projectSlug string,
+	id int,
+) (NotificationChannelView, error) {
+	row, err := s.client.NotificationChannel.Query().
+		Where(notificationchannel.IDEQ(id), notificationchannel.HasProjectWith(project.SlugEQ(projectSlug))).
+		WithProject().
+		Only(ctx)
 	if err != nil {
 		return NotificationChannelView{}, err
 	}
@@ -181,11 +215,16 @@ func (s *Store) CreateNotificationChannel(
 	ctx context.Context,
 	input NotificationChannelCreate,
 ) (NotificationChannelView, error) {
+	projectRow, err := s.client.Project.Query().Where(project.SlugEQ(input.ProjectSlug)).Only(ctx)
+	if err != nil {
+		return NotificationChannelView{}, err
+	}
 	sealed, err := sealChannelConfig(s.secretBox.Load(), input.Config)
 	if err != nil {
 		return NotificationChannelView{}, err
 	}
 	create := s.client.NotificationChannel.Create().
+		SetProjectID(projectRow.ID).
 		SetType(notificationchannel.Type(input.Type)).
 		SetName(input.Name).
 		SetConfig(sealed)
@@ -196,15 +235,22 @@ func (s *Store) CreateNotificationChannel(
 	if err != nil {
 		return NotificationChannelView{}, err
 	}
+	row.Edges.Project = projectRow
 	return s.notificationChannelView(row, false)
 }
 
 func (s *Store) UpdateNotificationChannel(
 	ctx context.Context,
+	projectSlug string,
 	id int,
 	input NotificationChannelUpdate,
 ) (NotificationChannelView, error) {
-	update := s.client.NotificationChannel.UpdateOneID(id)
+	projectRow, err := s.client.Project.Query().Where(project.SlugEQ(projectSlug)).Only(ctx)
+	if err != nil {
+		return NotificationChannelView{}, err
+	}
+	update := s.client.NotificationChannel.Update().
+		Where(notificationchannel.IDEQ(id), notificationchannel.ProjectIDEQ(projectRow.ID))
 	if input.Type != nil {
 		update.SetType(notificationchannel.Type(*input.Type))
 	}
@@ -221,15 +267,38 @@ func (s *Store) UpdateNotificationChannel(
 	if input.Enabled != nil {
 		update.SetEnabled(*input.Enabled)
 	}
-	row, err := update.Save(ctx)
+	affected, err := update.Save(ctx)
+	if err != nil {
+		return NotificationChannelView{}, err
+	}
+	if affected == 0 {
+		return NotificationChannelView{}, &NotFoundError{Label: notificationchannel.Label}
+	}
+	row, err := s.client.NotificationChannel.Query().
+		Where(notificationchannel.IDEQ(id), notificationchannel.ProjectIDEQ(projectRow.ID)).
+		WithProject().
+		Only(ctx)
 	if err != nil {
 		return NotificationChannelView{}, err
 	}
 	return s.notificationChannelView(row, false)
 }
 
-func (s *Store) DeleteNotificationChannel(ctx context.Context, id int) error {
-	return s.client.NotificationChannel.DeleteOneID(id).Exec(ctx)
+func (s *Store) DeleteNotificationChannel(ctx context.Context, projectSlug string, id int) error {
+	projectRow, err := s.client.Project.Query().Where(project.SlugEQ(projectSlug)).Only(ctx)
+	if err != nil {
+		return err
+	}
+	affected, err := s.client.NotificationChannel.Delete().
+		Where(notificationchannel.IDEQ(id), notificationchannel.ProjectIDEQ(projectRow.ID)).
+		Exec(ctx)
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return &NotFoundError{Label: notificationchannel.Label}
+	}
+	return nil
 }
 
 func (s *Store) notificationChannelView(row *dbent.NotificationChannel, strict bool) (NotificationChannelView, error) {
@@ -237,14 +306,20 @@ func (s *Store) notificationChannelView(row *dbent.NotificationChannel, strict b
 	if err != nil {
 		return NotificationChannelView{}, err
 	}
+	var projectSlug string
+	if row.Edges.Project != nil {
+		projectSlug = row.Edges.Project.Slug
+	}
 	return NotificationChannelView{
-		ID:        row.ID,
-		Type:      string(row.Type),
-		Name:      row.Name,
-		Config:    cfg,
-		Enabled:   row.Enabled,
-		CreatedAt: row.CreatedAt,
-		UpdatedAt: row.UpdatedAt,
+		ID:          row.ID,
+		ProjectID:   row.ProjectID,
+		ProjectSlug: projectSlug,
+		Type:        string(row.Type),
+		Name:        row.Name,
+		Config:      cfg,
+		Enabled:     row.Enabled,
+		CreatedAt:   row.CreatedAt,
+		UpdatedAt:   row.UpdatedAt,
 	}, nil
 }
 
@@ -366,7 +441,9 @@ func (s *Store) ProjectAlertConfig(ctx context.Context, projectID int) (ProjectA
 	}
 	row, err := s.client.ProjectAlertConfig.Query().
 		Where(projectalertconfig.ProjectIDEQ(projectID)).
-		WithChannels().
+		WithChannels(func(q *dbent.NotificationChannelQuery) {
+			q.Where(notificationchannel.ProjectIDEQ(projectID)).WithProject()
+		}).
 		Only(ctx)
 	if IsNotFound(err) {
 		return ProjectAlertConfigView{
@@ -405,6 +482,11 @@ func (s *Store) PutProjectAlertConfig(
 		return ProjectAlertConfigView{}, fmt.Errorf("verify project for alert config: %w", err)
 	}
 
+	channelIDs, err := validateProjectNotificationChannelIDsTx(ctx, tx, s.dialect, projectID, input.ChannelIDs)
+	if err != nil {
+		return ProjectAlertConfigView{}, err
+	}
+
 	var configID int
 	upsertQuery := `INSERT INTO project_alert_configs(
 			new_issue, regression, error_rate_threshold_per_min, created_at, updated_at, project_id
@@ -433,12 +515,7 @@ func (s *Store) PutProjectAlertConfig(
 	); err != nil {
 		return ProjectAlertConfigView{}, fmt.Errorf("clear project alert config channels: %w", err)
 	}
-	seen := make(map[int]struct{}, len(input.ChannelIDs))
-	for _, channelID := range input.ChannelIDs {
-		if _, dup := seen[channelID]; dup {
-			continue
-		}
-		seen[channelID] = struct{}{}
+	for _, channelID := range channelIDs {
 		if _, err := tx.ExecContext(
 			ctx,
 			bind(
@@ -520,7 +597,9 @@ func (s *Store) StormNotificationChannels(
 	}
 	rules, err := s.client.AlertRule.Query().
 		Where(alertrule.EnabledEQ(true), alertrule.ProjectIDEQ(projectRow.ID)).
-		WithChannels().
+		WithChannels(func(q *dbent.NotificationChannelQuery) {
+			q.Where(notificationchannel.ProjectIDEQ(projectRow.ID)).WithProject()
+		}).
 		All(ctx)
 	if err != nil {
 		return nil, ProjectInfo{}, err
@@ -528,6 +607,9 @@ func (s *Store) StormNotificationChannels(
 	channels := make(map[int]NotificationChannelView)
 	for _, rule := range rules {
 		for _, channel := range rule.Edges.Channels {
+			if channel.ProjectID != projectRow.ID {
+				continue
+			}
 			if channel.Enabled {
 				channelView, viewErr := s.notificationChannelView(channel, false)
 				if viewErr != nil {
@@ -542,6 +624,9 @@ func (s *Store) StormNotificationChannels(
 		return nil, ProjectInfo{}, err
 	}
 	for _, channel := range config.Channels {
+		if channel.ProjectID != projectRow.ID {
+			continue
+		}
 		if channel.Enabled {
 			channels[channel.ID] = channel
 		}

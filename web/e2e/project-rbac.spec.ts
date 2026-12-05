@@ -79,19 +79,37 @@ test("按项目角色隔离：同一用户在 member 与 viewer 项目间切换�
   await expect(page.getByText("普通用户", { exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
 
-  // In production, alice is a member: can see alert rules nav and write checkboxes on /issues.
+  // In production, alice is a member: can see alert rules & channels nav and write checkboxes on /issues.
   await expect(page.locator("aside").getByRole("link", { name: "告警规则" })).toBeVisible();
+  await expect(page.locator("aside").getByRole("link", { name: "通知渠道" })).toBeVisible();
   await expect(page.locator('main input[type="checkbox"]').first()).toBeVisible();
 
-  // Switch to staging where alice is a viewer: alert rules disappear and /issues becomes read-only.
+  // Switch to staging where alice is a viewer: alert rules & channels disappear and /issues becomes read-only.
   await page.getByRole("button", { name: "切换项目" }).click();
   await page.getByRole("menuitem", { name: /预发布/ }).click();
 
   await expect(page.locator("aside").getByRole("link", { name: "告警规则" })).toHaveCount(0);
+  await expect(page.locator("aside").getByRole("link", { name: "通知渠道" })).toHaveCount(0);
   await expect(page.locator('main input[type="checkbox"]')).toHaveCount(0);
 
   await page.goto("/alerts/rules");
   await expect(page.getByText("无访问权限")).toBeVisible();
+  await page.goto("/alerts/channels");
+  await expect(page.getByText("无访问权限")).toBeVisible();
+});
+
+test("通知渠道按项目隔离：切换项目仅展示目标项目的通知渠道", async ({ page }) => {
+  await openMockSession(page, { username: "admin", role: "admin" }, "/alerts/channels", {
+    project: "production",
+  });
+  await expect(page.getByText("Ops Webhook")).toBeVisible();
+  await expect(page.getByText("Staging Webhook")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "切换项目" }).click();
+  await page.getByRole("menuitem", { name: /预发布/ }).click();
+
+  await expect(page.getByText("Staging Webhook")).toBeVisible();
+  await expect(page.getByText("Ops Webhook")).toHaveCount(0);
 });
 
 test("项目成员管理：管理员可为 lazy-observe 增删改成员且保留自观测保护", async ({ page }) => {

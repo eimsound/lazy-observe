@@ -55,6 +55,7 @@ func TestPlatformAlertPipelineRealStore(t *testing.T) {
 	})
 	channel, err := alerts.CreateChannel(
 		ctx,
+		project.Slug,
 		alert.ChannelInput{Type: "webhook", Name: "platform-test", Config: map[string]any{"url": webhook.URL}},
 	)
 	if err != nil {
@@ -275,6 +276,7 @@ func TestDurableIssueLifecycleSurvivesCrashAndDeduplicatesRedelivery(t *testing.
 	defer alerts.Close()
 	channel, err := alerts.CreateChannel(
 		ctx,
+		project.Slug,
 		alert.ChannelInput{Type: "webhook", Name: "durable-hook", Config: map[string]any{"url": webhook.URL}},
 	)
 	if err != nil {

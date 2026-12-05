@@ -49,9 +49,10 @@ func claimedIDs(t *testing.T, store *Store, owner string, limit int) []int64 {
 	return ids
 }
 
-func secondOutboxChannel(t *testing.T, store *Store, name string) int {
+func secondOutboxChannel(t *testing.T, store *Store, projectID int, name string) int {
 	t.Helper()
 	channel, err := store.client.NotificationChannel.Create().
+		SetProjectID(projectID).
 		SetType(notificationchannel.TypeWebhook).
 		SetName(name).
 		SetConfig(map[string]any{"url": "https://example.invalid"}).
@@ -70,7 +71,7 @@ func TestNotificationOutboxOrderingStreamClaimsInOrder(t *testing.T) {
 	forEachDialect(t, func(t *testing.T, store *Store) {
 		ctx := context.Background()
 		project, _, channel := createOutboxFixture(t, store, "ordering")
-		other := secondOutboxChannel(t, store, "outbox-ordering-other")
+		other := secondOutboxChannel(t, store, project.ID, "outbox-ordering-other")
 		stream := "platform-state:1:error_rate_spike"
 		firing1 := enqueueOrdered(t, store, project, channel.ID, "firing-1", stream, 0)
 		resolved1 := enqueueOrdered(t, store, project, channel.ID, "resolved-1", stream, 100)

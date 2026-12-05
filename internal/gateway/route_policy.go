@@ -93,16 +93,15 @@ const (
 // routePolicy declaratively expresses the orthogonal security attributes of
 // one gateway route right at its registration point.
 type routePolicy struct {
-	auth                   authMode
-	role                   routeRole
-	csrf                   bool
-	projectScope           bool
-	projectIDParam         bool
-	projectScopeIfNonAdmin bool
-	allowWhenMustChange    bool
-	browserIngestCORS      bool
-	ingestSignal           selfmetrics.Signal
-	hasIngestSignal        bool
+	auth                authMode
+	role                routeRole
+	csrf                bool
+	projectScope        bool
+	projectIDParam      bool
+	allowWhenMustChange bool
+	browserIngestCORS   bool
+	ingestSignal        selfmetrics.Signal
+	hasIngestSignal     bool
 }
 
 func projectIngestPolicy(signal selfmetrics.Signal) routePolicy {
@@ -166,17 +165,7 @@ func validateRoutePolicy(method, routePath string, p routePolicy) {
 	if (routePath == "/api/projects/:id" || strings.HasPrefix(routePath, "/api/projects/:id/")) && !p.projectIDParam {
 		panic(fmt.Sprintf("gateway: project-id route %s %s must set projectIDParam", method, routePath))
 	}
-	if p.projectScopeIfNonAdmin &&
-		(p.projectScope || p.projectIDParam || p.role != roleMember || !p.auth.isUserBearing()) {
-		panic(
-			fmt.Sprintf(
-				"gateway: route %s %s sets projectScopeIfNonAdmin outside member-scoped user route",
-				method,
-				routePath,
-			),
-		)
-	}
-	if p.role == roleMember && !p.projectScope && !p.projectIDParam && !p.projectScopeIfNonAdmin {
+	if p.role == roleMember && !p.projectScope && !p.projectIDParam {
 		panic(fmt.Sprintf("gateway: route %s %s requires roleMember without project scope", method, routePath))
 	}
 	if p.browserIngestCORS && p.auth != authProjectToken {
@@ -334,24 +323,10 @@ func (g *Gateway) policyMiddleware(policy routePolicy) fiber.Handler {
 				}
 				return err
 			}
-		case policy.projectScopeIfNonAdmin:
-			if subject.GlobalRole != meta.RoleAdmin || isProjectScopedToken(subject) {
-				if err := g.resolveRequestProjectAccessBySlug(c, subject); err != nil {
-					if errors.Is(err, errResponseWritten) {
-						return nil
-					}
-					return err
-				}
-			}
 		}
 
 		if policy.role == roleMember {
 			effectiveRole := currentProjectAccess(c).EffectiveRole
-			if policy.projectScopeIfNonAdmin &&
-				subject.GlobalRole == meta.RoleAdmin &&
-				!isProjectScopedToken(subject) {
-				effectiveRole = meta.RoleAdmin
-			}
 			if !roleSatisfies(effectiveRole, roleMember) {
 				return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "forbidden"})
 			}
