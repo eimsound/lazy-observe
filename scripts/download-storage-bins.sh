@@ -18,13 +18,13 @@ case "$platform" in
   linux-amd64)
     metrics_sha=7b31192da6cf805b8b9244a904b022948e8022a067a822c30cb9f94600d0c387 # v1.157.0
     vmutils_sha=f797ecaa5045a8f8095a813a3b3e2ef697e4086affcc174547cf559768044862 # v1.157.0
-    logs_sha=739e78c82294520b6079bc8a6ae32a1f9fb95a543092929a53a2fe9ab7383016 # v1.54.0
+    logs_sha=de97e0adeca3514fb6f71e8cbdd60a81736a2352734d237c7393e160eda68111 # v1.55.0
     traces_sha=789e006d076f3c8b99de7bb1d0277024a7db776db0294d1c27fcc5422d98c4bc # v0.13.0
     ;;
   linux-arm64)
     metrics_sha=e5368dec72d212dcb2b994345ab872245299000d37197f723123e63a50e573b5 # v1.157.0
     vmutils_sha=7043d79387fef738c687d811553c4eb3bd3251e52b912141855265de2dcd27d8 # v1.157.0
-    logs_sha=f6c4eb5bc4e2ec5a70c75f670f038122eed907b7e635b66497e80d38956561fa # v1.54.0
+    logs_sha=6a59e85ad50f6147282d84587586ce988debf333a263d957efd6045a968b12a7 # v1.55.0
     traces_sha=210bc863666865ba9a4ff0a19901318042da0c474d248fec69ca71c07b1e5f7a # v0.13.0
     ;;
   *)
@@ -34,7 +34,7 @@ case "$platform" in
 esac
 
 metrics_version=v1.157.0
-logs_version=v1.54.0
+logs_version=v1.55.0
 traces_version=v0.13.0
 metrics_asset="victoria-metrics-$platform-$metrics_version.tar.gz"
 vmutils_asset="vmutils-$platform-$metrics_version.tar.gz"
