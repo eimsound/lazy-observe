@@ -14,6 +14,7 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/inhibitionrule"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issue"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issuelifecycleevent"
+	"github.com/eimsound/lazy-observe/internal/db/ent/notificationchannel"
 	"github.com/eimsound/lazy-observe/internal/db/ent/predicate"
 	"github.com/eimsound/lazy-observe/internal/db/ent/profilemeta"
 	"github.com/eimsound/lazy-observe/internal/db/ent/project"
@@ -99,6 +100,21 @@ func (_u *ProjectUpdate) AddSourceMapUploadTokens(v ...*SourceMapUploadToken) *P
 		ids[i] = v[i].ID
 	}
 	return _u.AddSourceMapUploadTokenIDs(ids...)
+}
+
+// AddNotificationChannelIDs adds the "notification_channels" edge to the NotificationChannel entity by IDs.
+func (_u *ProjectUpdate) AddNotificationChannelIDs(ids ...int) *ProjectUpdate {
+	_u.mutation.AddNotificationChannelIDs(ids...)
+	return _u
+}
+
+// AddNotificationChannels adds the "notification_channels" edges to the NotificationChannel entity.
+func (_u *ProjectUpdate) AddNotificationChannels(v ...*NotificationChannel) *ProjectUpdate {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddNotificationChannelIDs(ids...)
 }
 
 // AddAlertRuleIDs adds the "alert_rules" edge to the AlertRule entity by IDs.
@@ -360,6 +376,27 @@ func (_u *ProjectUpdate) RemoveSourceMapUploadTokens(v ...*SourceMapUploadToken)
 		ids[i] = v[i].ID
 	}
 	return _u.RemoveSourceMapUploadTokenIDs(ids...)
+}
+
+// ClearNotificationChannels clears all "notification_channels" edges to the NotificationChannel entity.
+func (_u *ProjectUpdate) ClearNotificationChannels() *ProjectUpdate {
+	_u.mutation.ClearNotificationChannels()
+	return _u
+}
+
+// RemoveNotificationChannelIDs removes the "notification_channels" edge to NotificationChannel entities by IDs.
+func (_u *ProjectUpdate) RemoveNotificationChannelIDs(ids ...int) *ProjectUpdate {
+	_u.mutation.RemoveNotificationChannelIDs(ids...)
+	return _u
+}
+
+// RemoveNotificationChannels removes "notification_channels" edges to NotificationChannel entities.
+func (_u *ProjectUpdate) RemoveNotificationChannels(v ...*NotificationChannel) *ProjectUpdate {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveNotificationChannelIDs(ids...)
 }
 
 // ClearAlertRules clears all "alert_rules" edges to the AlertRule entity.
@@ -784,6 +821,51 @@ func (_u *ProjectUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(sourcemapuploadtoken.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.NotificationChannelsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.NotificationChannelsTable,
+			Columns: []string{project.NotificationChannelsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(notificationchannel.FieldID, field.TypeInt),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedNotificationChannelsIDs(); len(nodes) > 0 && !_u.mutation.NotificationChannelsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.NotificationChannelsTable,
+			Columns: []string{project.NotificationChannelsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(notificationchannel.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.NotificationChannelsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.NotificationChannelsTable,
+			Columns: []string{project.NotificationChannelsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(notificationchannel.FieldID, field.TypeInt),
 			},
 		}
 		for _, k := range nodes {
@@ -1483,6 +1565,21 @@ func (_u *ProjectUpdateOne) AddSourceMapUploadTokens(v ...*SourceMapUploadToken)
 	return _u.AddSourceMapUploadTokenIDs(ids...)
 }
 
+// AddNotificationChannelIDs adds the "notification_channels" edge to the NotificationChannel entity by IDs.
+func (_u *ProjectUpdateOne) AddNotificationChannelIDs(ids ...int) *ProjectUpdateOne {
+	_u.mutation.AddNotificationChannelIDs(ids...)
+	return _u
+}
+
+// AddNotificationChannels adds the "notification_channels" edges to the NotificationChannel entity.
+func (_u *ProjectUpdateOne) AddNotificationChannels(v ...*NotificationChannel) *ProjectUpdateOne {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddNotificationChannelIDs(ids...)
+}
+
 // AddAlertRuleIDs adds the "alert_rules" edge to the AlertRule entity by IDs.
 func (_u *ProjectUpdateOne) AddAlertRuleIDs(ids ...int) *ProjectUpdateOne {
 	_u.mutation.AddAlertRuleIDs(ids...)
@@ -1742,6 +1839,27 @@ func (_u *ProjectUpdateOne) RemoveSourceMapUploadTokens(v ...*SourceMapUploadTok
 		ids[i] = v[i].ID
 	}
 	return _u.RemoveSourceMapUploadTokenIDs(ids...)
+}
+
+// ClearNotificationChannels clears all "notification_channels" edges to the NotificationChannel entity.
+func (_u *ProjectUpdateOne) ClearNotificationChannels() *ProjectUpdateOne {
+	_u.mutation.ClearNotificationChannels()
+	return _u
+}
+
+// RemoveNotificationChannelIDs removes the "notification_channels" edge to NotificationChannel entities by IDs.
+func (_u *ProjectUpdateOne) RemoveNotificationChannelIDs(ids ...int) *ProjectUpdateOne {
+	_u.mutation.RemoveNotificationChannelIDs(ids...)
+	return _u
+}
+
+// RemoveNotificationChannels removes "notification_channels" edges to NotificationChannel entities.
+func (_u *ProjectUpdateOne) RemoveNotificationChannels(v ...*NotificationChannel) *ProjectUpdateOne {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveNotificationChannelIDs(ids...)
 }
 
 // ClearAlertRules clears all "alert_rules" edges to the AlertRule entity.
@@ -2196,6 +2314,51 @@ func (_u *ProjectUpdateOne) sqlSave(ctx context.Context) (_node *Project, err er
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(sourcemapuploadtoken.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.NotificationChannelsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.NotificationChannelsTable,
+			Columns: []string{project.NotificationChannelsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(notificationchannel.FieldID, field.TypeInt),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedNotificationChannelsIDs(); len(nodes) > 0 && !_u.mutation.NotificationChannelsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.NotificationChannelsTable,
+			Columns: []string{project.NotificationChannelsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(notificationchannel.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.NotificationChannelsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.NotificationChannelsTable,
+			Columns: []string{project.NotificationChannelsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(notificationchannel.FieldID, field.TypeInt),
 			},
 		}
 		for _, k := range nodes {

@@ -16,10 +16,14 @@ import {
   normalizeSilenceList,
 } from "./alerts-contract.ts";
 import {
+  createChannel,
   createInhibitionRule,
+  deleteChannel,
   deleteInhibitionRule,
+  listChannels,
   listInhibitionRules,
   testChannel,
+  updateChannel,
   updateInhibitionRule,
 } from "./alerts.ts";
 import { ApiError } from "./client.ts";
@@ -498,4 +502,88 @@ test("repeatIntervalProblem mirrors the server's 1m–7d whole-second bounds", (
   for (const out of ["0s", "59s", "7d1s", "8d", "1m500ms"]) {
     assert.equal(repeatIntervalProblem(out), "range", out);
   }
+});
+
+test("channels API forwards X-LO-Project and normalizes redacted config", async () => {
+  installBrowserOrigin();
+  const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      calls.push({ url, init });
+      if (url.endsWith("/test")) {
+        return new Response(JSON.stringify({ ok: true, message: "sent" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (init?.method === "POST" || init?.method === "PATCH") {
+        return new Response(
+          JSON.stringify({
+            id: 7,
+            type: "webhook",
+            name: init.method === "PATCH" ? "Updated" : "Hook",
+            config: { url: "https://hooks.example.com/hook", secret: "[REDACTED]" },
+            enabled: true,
+            created_at: "2026-11-21T00:00:00Z",
+            updated_at: "2026-11-21T00:01:00Z",
+          }),
+          { status: init.method === "POST" ? 201 : 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (init?.method === "DELETE") {
+        return new Response(null, { status: 204 });
+      }
+      return new Response(
+        JSON.stringify([
+          {
+            id: 7,
+            type: "webhook",
+            name: "Hook",
+            config: { url: "https://hooks.example.com/hook", secret: "[REDACTED]" },
+            enabled: true,
+            created_at: "2026-11-21T00:00:00Z",
+            updated_at: "2026-11-21T00:01:00Z",
+          },
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }),
+  );
+
+  const headerOf = (init: RequestInit | undefined, name: string): string | undefined => {
+    const headers = init?.headers as Record<string, string> | undefined;
+    return headers?.[name];
+  };
+
+  const listed = await listChannels(undefined, "proj-alpha");
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].config.secret, "[REDACTED]");
+  assert.equal(headerOf(calls[0].init, "X-LO-Project"), "proj-alpha");
+
+  const created = await createChannel(
+    { name: "Hook", type: "webhook", config: { url: "https://hooks.example.com/hook", secret: "s" }, enabled: true },
+    "proj-alpha",
+  );
+  assert.equal(created.id, "7");
+  assert.equal(created.config.secret, "[REDACTED]");
+  assert.equal(headerOf(calls[1].init, "X-LO-Project"), "proj-alpha");
+  assert.equal(headerOf(calls[1].init, "X-CSRF-Token"), "test-token");
+
+  const updated = await updateChannel(
+    "7",
+    { name: "Updated", type: "webhook", config: { url: "https://hooks.example.com/hook" }, enabled: true },
+    "proj-alpha",
+  );
+  assert.equal(updated.name, "Updated");
+  assert.equal(headerOf(calls[2].init, "X-LO-Project"), "proj-alpha");
+
+  const tested = await testChannel("7", "proj-alpha");
+  assert.deepEqual(tested, { ok: true, message: "sent" });
+  assert.equal(headerOf(calls[3].init, "X-LO-Project"), "proj-alpha");
+
+  await deleteChannel("7", "proj-alpha");
+  assert.equal(calls[4].init?.method, "DELETE");
+  assert.equal(headerOf(calls[4].init, "X-LO-Project"), "proj-alpha");
 });

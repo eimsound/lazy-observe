@@ -196,7 +196,6 @@ func ingestOutcomeFromHTTPStatus(statusCode int) selfmetrics.Outcome {
 func isAdminAPIPath(requestPath string) bool {
 	return strings.HasPrefix(requestPath, "/api/users") ||
 		strings.HasPrefix(requestPath, "/api/projects") ||
-		strings.HasPrefix(requestPath, "/api/channels") ||
 		strings.HasPrefix(requestPath, "/api/audit") ||
 		strings.HasPrefix(requestPath, "/api/ai/settings") ||
 		strings.HasPrefix(requestPath, "/api/ai/test") ||

@@ -150,7 +150,7 @@ func TestProjectAlertConfigHTTPContractUsesStringChannelIDs(t *testing.T) {
 	member := projectSessionCookie(t, store, project.ID, "alert-config-contract", "password", meta.ProjectRoleMember)
 	service := alert.NewService(alert.Config{Store: store, GroupWait: time.Millisecond})
 	t.Cleanup(service.Close)
-	channel, err := service.CreateChannel(context.Background(), alert.ChannelInput{
+	channel, err := service.CreateChannel(context.Background(), project.Slug, alert.ChannelInput{
 		Type: "webhook", Name: "contract", Config: map[string]any{"url": "https://example.com/hook"},
 	})
 	if err != nil {

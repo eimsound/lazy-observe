@@ -734,6 +734,7 @@ func assertSchemaCRUD(t *testing.T, store *Store) {
 		t.Fatal(err)
 	}
 	channel, err := store.client.NotificationChannel.Create().
+		SetProjectID(p.ID).
 		SetType("webhook").
 		SetName("schema-webhook").
 		SetConfig(map[string]any{"url": "https://example.invalid/hook"}).

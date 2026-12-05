@@ -286,6 +286,29 @@ func HasSourceMapUploadTokensWith(preds ...predicate.SourceMapUploadToken) predi
 	})
 }
 
+// HasNotificationChannels applies the HasEdge predicate on the "notification_channels" edge.
+func HasNotificationChannels() predicate.Project {
+	return predicate.Project(func(s *sql.Selector) {
+		step := sqlgraph.NewStep(
+			sqlgraph.From(Table, FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, NotificationChannelsTable, NotificationChannelsColumn),
+		)
+		sqlgraph.HasNeighbors(s, step)
+	})
+}
+
+// HasNotificationChannelsWith applies the HasEdge predicate on the "notification_channels" edge with a given conditions (other predicates).
+func HasNotificationChannelsWith(preds ...predicate.NotificationChannel) predicate.Project {
+	return predicate.Project(func(s *sql.Selector) {
+		step := newNotificationChannelsStep()
+		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
+			for _, p := range preds {
+				p(s)
+			}
+		})
+	})
+}
+
 // HasAlertRules applies the HasEdge predicate on the "alert_rules" edge.
 func HasAlertRules() predicate.Project {
 	return predicate.Project(func(s *sql.Selector) {

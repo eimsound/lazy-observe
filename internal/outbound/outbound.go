@@ -49,6 +49,7 @@ var metadataPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("169.254.0.0/16"),
 	netip.MustParsePrefix("100.100.100.200/32"),
 	netip.MustParsePrefix("fe80::/10"),
+	netip.MustParsePrefix("fd00:ec2::254/128"),
 }
 
 // AllowedHost authorizes one explicit IP or hostname (and optional port).
@@ -297,11 +298,23 @@ func extractURLPort(parsed *url.URL, scheme string) (int, error) {
 	return 80, nil
 }
 
+func isCloudMetadataHostname(host string) bool {
+	switch strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), ".")) {
+	case "metadata", "metadata.google.internal", "metadata.goog", "instance-data", "instance-data.ec2.internal":
+		return true
+	default:
+		return false
+	}
+}
+
 func checkLiteralHost(host string, port int, policy Policy) error {
 	if addr, err := netip.ParseAddr(host); err == nil {
 		return policy.CheckIP(addr, host, port)
 	}
 	lower := strings.ToLower(strings.TrimSuffix(host, "."))
+	if isCloudMetadataHostname(lower) {
+		return ErrBlockedAddress
+	}
 	if lower == "localhost" || strings.HasSuffix(lower, ".localhost") {
 		if err := policy.CheckIP(netip.AddrFrom4([4]byte{127, 0, 0, 1}), host, port); err != nil {
 			return err
@@ -369,6 +382,9 @@ func (d *SafeDialer) DialContext(ctx context.Context, network, address string) (
 			return nil, err
 		}
 		return d.dialer().DialContext(ctx, network, net.JoinHostPort(addr.Unmap().String(), canonicalPort))
+	}
+	if isCloudMetadataHostname(host) {
+		return nil, ErrBlockedAddress
 	}
 	addrs, err := d.resolver().LookupNetIP(ctx, ipNetwork, host)
 	if err != nil {

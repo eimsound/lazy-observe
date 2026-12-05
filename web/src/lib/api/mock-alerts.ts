@@ -25,6 +25,8 @@ const nextId = (prefix: string) => `${prefix}_${hexId(`${prefix}${counter++}`, 1
 const ago = (mins: number) => dayjs().subtract(mins, "minute").toISOString();
 const ahead = (mins: number) => dayjs().add(mins, "minute").toISOString();
 
+const DEFAULT_MOCK_PROJECT = "production";
+
 export const mockChannels: NotificationChannel[] = [
   {
     id: "chn_ops_webhook",
@@ -59,6 +61,31 @@ export const mockChannels: NotificationChannel[] = [
     updated_at: ago(60 * 12),
   },
 ];
+
+const mockChannelsByProject: Record<string, NotificationChannel[]> = {
+  production: mockChannels,
+  staging: [
+    {
+      id: "chn_staging_webhook",
+      type: "webhook",
+      name: "Staging Webhook",
+      config: { url: "https://hooks.example.com/lo/staging", secret: "[REDACTED]" },
+      enabled: true,
+      created_at: ago(60 * 24 * 15),
+      updated_at: ago(60 * 12),
+    },
+  ],
+};
+
+function projectChannels(project?: string): NotificationChannel[] {
+  const key = project || DEFAULT_MOCK_PROJECT;
+  let list = mockChannelsByProject[key];
+  if (!list) {
+    list = [];
+    mockChannelsByProject[key] = list;
+  }
+  return list;
+}
 
 export const mockRules: AlertRule[] = [
   {
@@ -233,28 +260,41 @@ export function deleteMockRule(id: string): void {
 
 // ── channel ops ──────────────────────────────────────────────────────────────
 
-export function createMockChannel(input: ChannelInput): NotificationChannel {
+export function listMockChannels(project?: string): NotificationChannel[] {
+  return [...projectChannels(project)];
+}
+
+export function createMockChannel(
+  input: ChannelInput,
+  project?: string,
+): NotificationChannel {
   const now = dayjs().toISOString();
   const ch: NotificationChannel = { id: nextId("chn"), ...input, created_at: now, updated_at: now };
-  mockChannels.push(ch);
+  projectChannels(project).push(ch);
   return ch;
 }
 
-export function updateMockChannel(id: string, input: ChannelInput): NotificationChannel {
-  const idx = mockChannels.findIndex((c) => c.id === id);
+export function updateMockChannel(
+  id: string,
+  input: ChannelInput,
+  project?: string,
+): NotificationChannel {
+  const list = projectChannels(project);
+  const idx = list.findIndex((c) => c.id === id);
   if (idx < 0) throw new Error("channel not found");
-  mockChannels[idx] = {
+  list[idx] = {
     id,
     ...input,
-    created_at: mockChannels[idx].created_at,
+    created_at: list[idx].created_at,
     updated_at: dayjs().toISOString(),
   };
-  return mockChannels[idx];
+  return list[idx];
 }
 
-export function deleteMockChannel(id: string): void {
-  const idx = mockChannels.findIndex((c) => c.id === id);
-  if (idx >= 0) mockChannels.splice(idx, 1);
+export function deleteMockChannel(id: string, project?: string): void {
+  const list = projectChannels(project);
+  const idx = list.findIndex((c) => c.id === id);
+  if (idx >= 0) list.splice(idx, 1);
   // Detach the deleted channel from any rule referencing it.
   for (const r of mockRules) {
     r.channel_ids = r.channel_ids.filter((cid) => cid !== id);

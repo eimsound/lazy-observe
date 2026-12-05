@@ -215,6 +215,7 @@ func createOutboxFixture(
 		t.Fatal(err)
 	}
 	channel, err := store.client.NotificationChannel.Create().
+		SetProjectID(project.ID).
 		SetType(notificationchannel.TypeWebhook).
 		SetName("outbox-" + suffix).
 		SetConfig(map[string]any{"url": "https://example.invalid"}).

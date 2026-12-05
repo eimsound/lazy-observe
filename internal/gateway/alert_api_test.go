@@ -354,12 +354,50 @@ func TestChannelCredentialsRedactedAndSSRFBlocked(t *testing.T) {
 	gw := newMetadataTestGateway(store, Config{Tokens: store, Store: store, Alerts: alerts, Notifications: store})
 	t.Cleanup(func() { _ = gw.Shutdown() })
 
+	secReq := func(targetGW *Gateway, method, path string, payload any) (*http.Response, []byte) {
+		t.Helper()
+		var reader io.Reader
+		if payload != nil {
+			raw, marshalErr := json.Marshal(payload)
+			if marshalErr != nil {
+				t.Fatal(marshalErr)
+			}
+			reader = bytes.NewReader(raw)
+		}
+		req := httptest.NewRequest(method, path, reader)
+		req.AddCookie(admin)
+		req.Header.Set("X-LO-Project", "sec")
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, reqErr := targetGW.App().Test(req)
+		if reqErr != nil {
+			t.Fatal(reqErr)
+		}
+		out, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		return resp, out
+	}
+
 	// SSRF / bad port / SMTP header injection are rejected on create with 400.
 	badPayloads := []map[string]any{
 		{
 			"type":   "webhook",
 			"name":   "meta-ssrf",
 			"config": map[string]any{"url": "http://169.254.169.254/latest/meta-data/"},
+		},
+		{
+			"type":   "webhook",
+			"name":   "meta-v6-ssrf",
+			"config": map[string]any{"url": "http://[fd00:ec2::254]/latest/meta-data/"},
+		},
+		{
+			"type":   "webhook",
+			"name":   "meta-host-ssrf",
+			"config": map[string]any{"url": "http://metadata.google.internal/computeMetadata/v1/"},
 		},
 		{"type": "webhook", "name": "loopback-ssrf", "config": map[string]any{"url": "http://127.0.0.1:18428/metrics"}},
 		{
@@ -384,14 +422,14 @@ func TestChannelCredentialsRedactedAndSSRFBlocked(t *testing.T) {
 		},
 	}
 	for _, payload := range badPayloads {
-		resp, body := requestJSON(t, gw, http.MethodPost, "/api/channels", admin, payload)
+		resp, body := secReq(gw, http.MethodPost, "/api/channels", payload)
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("bad channel %v status=%d want 400 body=%s", payload["name"], resp.StatusCode, body)
 		}
 	}
 
 	// Create DingTalk and SMTP channels containing secrets.
-	resp, dingBody := requestJSON(t, gw, http.MethodPost, "/api/channels", admin, map[string]any{
+	resp, dingBody := secReq(gw, http.MethodPost, "/api/channels", map[string]any{
 		"type": "dingtalk",
 		"name": "ding-sec",
 		"config": map[string]any{
@@ -413,7 +451,7 @@ func TestChannelCredentialsRedactedAndSSRFBlocked(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	resp, smtpBody := requestJSON(t, gw, http.MethodPost, "/api/channels", admin, map[string]any{
+	resp, smtpBody := secReq(gw, http.MethodPost, "/api/channels", map[string]any{
 		"type": "smtp",
 		"name": "smtp-sec",
 		"config": map[string]any{
@@ -433,7 +471,7 @@ func TestChannelCredentialsRedactedAndSSRFBlocked(t *testing.T) {
 	}
 
 	// GET /api/channels must return redacted values only.
-	resp, listBody := requestJSON(t, gw, http.MethodGet, "/api/channels", admin, nil)
+	resp, listBody := secReq(gw, http.MethodGet, "/api/channels", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("list channels status=%d body=%s", resp.StatusCode, listBody)
 	}
@@ -444,7 +482,7 @@ func TestChannelCredentialsRedactedAndSSRFBlocked(t *testing.T) {
 	}
 
 	// Updating channel name while echoing back the redacted config preserves real secrets.
-	resp, patchBody := requestJSON(t, gw, http.MethodPatch, "/api/channels/"+createdDing.ID, admin, map[string]any{
+	resp, patchBody := secReq(gw, http.MethodPatch, "/api/channels/"+createdDing.ID, map[string]any{
 		"name":   "ding-sec-renamed",
 		"type":   "dingtalk",
 		"config": createdDing.Config,
@@ -457,7 +495,7 @@ func TestChannelCredentialsRedactedAndSSRFBlocked(t *testing.T) {
 		t.Fatalf("PATCH /api/channels leaked secret: %s", patchBody)
 	}
 	dingID, _ := strconv.Atoi(createdDing.ID)
-	stored, err := store.NotificationChannel(ctx, dingID)
+	stored, err := store.NotificationChannelForProject(ctx, "sec", dingID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,7 +524,7 @@ func TestChannelCredentialsRedactedAndSSRFBlocked(t *testing.T) {
 	t.Cleanup(allowAlerts.Close)
 	allowGW := newMetadataTestGateway(store, Config{Tokens: store, Store: store, Alerts: allowAlerts})
 	t.Cleanup(func() { _ = allowGW.Shutdown() })
-	failCh, err := allowAlerts.CreateChannel(ctx, alertpkg.ChannelInput{
+	failCh, err := allowAlerts.CreateChannel(ctx, "sec", alertpkg.ChannelInput{
 		Type: "wecom",
 		Name: "wecom-fail",
 		Config: map[string]any{
@@ -496,12 +534,10 @@ func TestChannelCredentialsRedactedAndSSRFBlocked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, testBody := requestJSON(
-		t,
+	resp, testBody := secReq(
 		allowGW,
 		http.MethodPost,
 		"/api/channels/"+strconv.Itoa(failCh.ID)+"/test",
-		admin,
 		nil,
 	)
 	if resp.StatusCode != http.StatusBadGateway {
@@ -701,7 +737,7 @@ func TestAlertAPIValidationDeleteAndChannelPatchNormalization(t *testing.T) {
 	}
 }
 
-func TestChannelsRBACMemberReadOnlyRedactedList(t *testing.T) {
+func TestChannelsRBACProjectScopedMemberManageAndRedacted(t *testing.T) {
 	ctx := context.Background()
 	store := testStore(t)
 	box, err := secret.LoadOrCreate(t.TempDir() + "/secret.key")
@@ -709,13 +745,17 @@ func TestChannelsRBACMemberReadOnlyRedactedList(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.SetSecretBox(box)
-	proj, err := store.CreateProject(ctx, "Default", "default")
+	alpha, err := store.CreateProject(ctx, "Alpha", "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta, err := store.CreateProject(ctx, "Beta", "beta")
 	if err != nil {
 		t.Fatal(err)
 	}
 	admin := sessionCookie(t, store, "ch-rbac-admin", "password", meta.RoleAdmin)
-	member := projectSessionCookie(t, store, proj.ID, "ch-rbac-member", "password", meta.ProjectRoleMember)
-	viewer := projectSessionCookie(t, store, proj.ID, "ch-rbac-viewer", "password", meta.ProjectRoleViewer)
+	member := projectSessionCookie(t, store, alpha.ID, "ch-rbac-member", "password", meta.ProjectRoleMember)
+	viewer := projectSessionCookie(t, store, alpha.ID, "ch-rbac-viewer", "password", meta.ProjectRoleViewer)
 
 	alerts := alertpkg.NewService(alertpkg.Config{
 		Store:          store,
@@ -726,8 +766,36 @@ func TestChannelsRBACMemberReadOnlyRedactedList(t *testing.T) {
 	gw := newMetadataTestGateway(store, Config{Tokens: store, Store: store, Alerts: alerts, Notifications: store})
 	t.Cleanup(func() { _ = gw.Shutdown() })
 
-	// Admin creates a webhook channel with a secret URL & signing secret.
-	resp, createdBody := requestJSON(t, gw, http.MethodPost, "/api/channels", admin, map[string]any{
+	reqProject := func(targetGW *Gateway, method, path, slug string, cookie *http.Cookie, payload any) (*http.Response, []byte) {
+		t.Helper()
+		var reader io.Reader
+		if payload != nil {
+			raw, marshalErr := json.Marshal(payload)
+			if marshalErr != nil {
+				t.Fatal(marshalErr)
+			}
+			reader = bytes.NewReader(raw)
+		}
+		req := httptest.NewRequest(method, path, reader)
+		req.AddCookie(cookie)
+		req.Header.Set("X-LO-Project", slug)
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, reqErr := targetGW.App().Test(req)
+		if reqErr != nil {
+			t.Fatal(reqErr)
+		}
+		out, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		return resp, out
+	}
+
+	// Admin creates a webhook channel in alpha with a secret URL & signing secret.
+	resp, createdBody := reqProject(gw, http.MethodPost, "/api/channels", alpha.Slug, admin, map[string]any{
 		"type":    "webhook",
 		"name":    "OnCall Webhook",
 		"enabled": true,
@@ -741,56 +809,175 @@ func TestChannelsRBACMemberReadOnlyRedactedList(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Viewer is forbidden from listing channels.
-	resp, body := requestJSON(t, gw, http.MethodGet, "/api/channels", viewer, nil)
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("viewer GET /api/channels status=%d want=403 body=%s", resp.StatusCode, body)
-	}
-
-	// Member can read minimal redacted list (id/name/type/enabled only, zero config leakage).
-	resp, body = requestJSON(t, gw, http.MethodGet, "/api/channels", member, nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("member GET /api/channels status=%d want=200 body=%s", resp.StatusCode, body)
-	}
-	for _, forbidden := range []string{"config", "hooks.example.com", "secret-path", "whsec_topsecret", "has_secret"} {
-		if bytes.Contains(body, []byte(forbidden)) {
-			t.Fatalf("member GET /api/channels leaked %q: %s", forbidden, body)
-		}
-	}
-	var memberList []map[string]any
-	if err := json.Unmarshal(body, &memberList); err != nil || len(memberList) != 1 {
-		t.Fatalf("member list decode err=%v body=%s", err, body)
-	}
-	item := memberList[0]
-	if len(item) != 4 || item["id"] != created.ID || item["name"] != "OnCall Webhook" ||
-		item["type"] != "webhook" || item["enabled"] != true {
-		t.Fatalf("member channel item=%#v want only id/name/type/enabled", item)
-	}
-
-	// Member cannot create, update, delete, or test channels.
+	// Viewer is forbidden from listing, writing, or testing channels.
 	for _, reqSpec := range []struct {
 		method string
 		path   string
 		body   any
 	}{
-		{http.MethodPost, "/api/channels", map[string]any{"type": "webhook", "name": "m", "config": map[string]any{"url": "https://example.com"}}},
+		{http.MethodGet, "/api/channels", nil},
+		{http.MethodPost, "/api/channels", map[string]any{"type": "webhook", "name": "v", "config": map[string]any{"url": "https://example.com"}}},
+		{http.MethodPatch, "/api/channels/" + created.ID, map[string]any{"name": "v"}},
+		{http.MethodPut, "/api/channels/" + created.ID, map[string]any{"name": "v"}},
+		{http.MethodDelete, "/api/channels/" + created.ID, nil},
+		{http.MethodPost, "/api/channels/" + created.ID + "/test", nil},
+	} {
+		r, b := reqProject(gw, reqSpec.method, reqSpec.path, alpha.Slug, viewer, reqSpec.body)
+		if r.StatusCode != http.StatusForbidden {
+			t.Fatalf("viewer %s %s status=%d want=403 body=%s", reqSpec.method, reqSpec.path, r.StatusCode, b)
+		}
+	}
+
+	// Member in alpha receives redacted config view (secrets redacted, raw secret absent).
+	resp, body := reqProject(gw, http.MethodGet, "/api/channels", alpha.Slug, member, nil)
+	if resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte(`"config"`)) ||
+		!bytes.Contains(body, []byte(`"secret":"[REDACTED]"`)) ||
+		bytes.Contains(body, []byte("whsec_topsecret")) {
+		t.Fatalf("member GET /api/channels status=%d body=%s", resp.StatusCode, body)
+	}
+
+	// Member in alpha is still blocked by SSRF checks on create.
+	resp, body = reqProject(gw, http.MethodPost, "/api/channels", alpha.Slug, member, map[string]any{
+		"type":   "webhook",
+		"name":   "member-ssrf",
+		"config": map[string]any{"url": "http://metadata.google.internal/latest/meta-data/"},
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("member SSRF channel status=%d want=400 body=%s", resp.StatusCode, body)
+	}
+
+	// Member can create, patch, put, and delete channels in alpha, and secrets remain preserved & redacted.
+	resp, memberCreatedBody := reqProject(gw, http.MethodPost, "/api/channels", alpha.Slug, member, map[string]any{
+		"type":    "webhook",
+		"name":    "Member Hook",
+		"enabled": true,
+		"config":  map[string]any{"url": "https://hooks.example.com/member", "secret": "member_secret_value"},
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("member POST /api/channels status=%d body=%s", resp.StatusCode, memberCreatedBody)
+	}
+	if bytes.Contains(memberCreatedBody, []byte("member_secret_value")) {
+		t.Fatalf("member POST /api/channels leaked secret: %s", memberCreatedBody)
+	}
+	var memberCh notificationChannelResponse
+	if err := json.Unmarshal(memberCreatedBody, &memberCh); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, patchBody := reqProject(
+		gw,
+		http.MethodPatch,
+		"/api/channels/"+memberCh.ID,
+		alpha.Slug,
+		member,
+		map[string]any{
+			"name":   "Member Hook Renamed",
+			"config": memberCh.Config,
+		},
+	)
+	if resp.StatusCode != http.StatusOK || bytes.Contains(patchBody, []byte("member_secret_value")) {
+		t.Fatalf("member PATCH /api/channels status=%d body=%s", resp.StatusCode, patchBody)
+	}
+	memberChID, _ := strconv.Atoi(memberCh.ID)
+	storedMemberCh, err := store.NotificationChannelForProject(ctx, alpha.Slug, memberChID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if storedMemberCh.Config["secret"] != "member_secret_value" {
+		t.Fatalf("member PATCH corrupted secret: %#v", storedMemberCh.Config)
+	}
+
+	resp, putBody := reqProject(gw, http.MethodPut, "/api/channels/"+memberCh.ID, alpha.Slug, member, map[string]any{
+		"type":    "webhook",
+		"name":    "Member Hook PUT",
+		"enabled": false,
+		"config":  memberCh.Config,
+	})
+	if resp.StatusCode != http.StatusOK || bytes.Contains(putBody, []byte("member_secret_value")) {
+		t.Fatalf("member PUT /api/channels status=%d body=%s", resp.StatusCode, putBody)
+	}
+
+	// Cross-project isolation: beta sees empty list; targeting alpha's channel ID under beta returns 404.
+	resp, betaList := reqProject(gw, http.MethodGet, "/api/channels", beta.Slug, admin, nil)
+	if resp.StatusCode != http.StatusOK || strings.TrimSpace(string(betaList)) != "[]" {
+		t.Fatalf("admin GET /api/channels (beta) status=%d want=[] body=%s", resp.StatusCode, betaList)
+	}
+	for _, reqSpec := range []struct {
+		method string
+		path   string
+		body   any
+	}{
 		{http.MethodPatch, "/api/channels/" + created.ID, map[string]any{"name": "hijack"}},
 		{http.MethodPut, "/api/channels/" + created.ID, map[string]any{"name": "hijack"}},
 		{http.MethodDelete, "/api/channels/" + created.ID, nil},
 		{http.MethodPost, "/api/channels/" + created.ID + "/test", nil},
 	} {
-		r, b := requestJSON(t, gw, reqSpec.method, reqSpec.path, member, reqSpec.body)
-		if r.StatusCode != http.StatusForbidden {
-			t.Fatalf("member %s %s status=%d want=403 body=%s", reqSpec.method, reqSpec.path, r.StatusCode, b)
+		r, b := reqProject(gw, reqSpec.method, reqSpec.path, beta.Slug, admin, reqSpec.body)
+		if r.StatusCode != http.StatusNotFound {
+			t.Fatalf("cross-project %s %s status=%d want=404 body=%s", reqSpec.method, reqSpec.path, r.StatusCode, b)
+		}
+		rMember, bMember := reqProject(gw, reqSpec.method, reqSpec.path, beta.Slug, member, reqSpec.body)
+		if rMember.StatusCode != http.StatusForbidden {
+			t.Fatalf(
+				"alpha member on beta %s %s status=%d want=403 body=%s",
+				reqSpec.method,
+				reqSpec.path,
+				rMember.StatusCode,
+				bMember,
+			)
 		}
 	}
 
-	// Admin still receives full redacted config view.
-	resp, body = requestJSON(t, gw, http.MethodGet, "/api/channels", admin, nil)
-	if resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte(`"config"`)) ||
-		!bytes.Contains(body, []byte(`"secret":"[REDACTED]"`)) ||
-		bytes.Contains(body, []byte("whsec_topsecret")) {
-		t.Fatalf("admin GET /api/channels status=%d body=%s", resp.StatusCode, body)
+	// Member in alpha can test a channel (delivery carries project slug in link) and delete it.
+	received := make(chan alertpkg.Notification, 1)
+	testSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var n alertpkg.Notification
+		if decodeErr := json.NewDecoder(r.Body).Decode(&n); decodeErr == nil {
+			received <- n
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer testSrv.Close()
+	allowAlerts := alertpkg.NewService(alertpkg.Config{
+		Store:          store,
+		ExternalURL:    "https://console.example.com",
+		OutboundPolicy: outbound.Policy{AllowPrivate: true},
+		Sender:         &alertpkg.Sender{Outbound: outbound.Policy{AllowPrivate: true}, Client: testSrv.Client()},
+		GroupWait:      time.Millisecond,
+		RepeatInterval: time.Hour,
+	})
+	t.Cleanup(allowAlerts.Close)
+	allowGW := newMetadataTestGateway(store, Config{Tokens: store, Store: store, Alerts: allowAlerts})
+	t.Cleanup(func() { _ = allowGW.Shutdown() })
+	resp, localBody := reqProject(allowGW, http.MethodPost, "/api/channels", alpha.Slug, member, map[string]any{
+		"type":    "webhook",
+		"name":    "Member Testable Hook",
+		"enabled": true,
+		"config":  map[string]any{"url": testSrv.URL},
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("member create testable hook status=%d body=%s", resp.StatusCode, localBody)
+	}
+	var localCh notificationChannelResponse
+	if err := json.Unmarshal(localBody, &localCh); err != nil {
+		t.Fatal(err)
+	}
+	resp, testResp := reqProject(allowGW, http.MethodPost, "/api/channels/"+localCh.ID+"/test", alpha.Slug, member, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("member POST /api/channels/%s/test status=%d body=%s", localCh.ID, resp.StatusCode, testResp)
+	}
+	select {
+	case n := <-received:
+		if n.Project != alpha.Slug || n.URL != "https://console.example.com/alerts/channels?project="+alpha.Slug {
+			t.Fatalf("test notification payload=%#v want project=%q", n, alpha.Slug)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for member test webhook delivery")
+	}
+
+	resp, delBody := reqProject(allowGW, http.MethodDelete, "/api/channels/"+localCh.ID, alpha.Slug, member, nil)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("member DELETE /api/channels/%s status=%d body=%s", localCh.ID, resp.StatusCode, delBody)
 	}
 }
 
@@ -1117,6 +1304,14 @@ func TestAlertAPISessionProjectAuditAndValidation(t *testing.T) {
 	for _, rec := range records {
 		if rec.Success {
 			seenSuccess[rec.Action] = true
+			if strings.HasPrefix(rec.Action, "notification_channel.") {
+				if rec.ProjectID != proj.ID || rec.ProjectSlug != proj.Slug {
+					t.Fatalf("channel audit %q missing project scope: %+v", rec.Action, rec)
+				}
+				if rec.Action == "notification_channel.update" && rec.ChangedFields != "name" {
+					t.Fatalf("channel update audit changed_fields=%q want=%q", rec.ChangedFields, "name")
+				}
+			}
 		}
 	}
 	wantActions := []string{

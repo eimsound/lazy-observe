@@ -108,12 +108,17 @@ CREATE INDEX sessions_expires_at ON sessions (expires_at);
 CREATE TABLE notification_channels (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     type TEXT NOT NULL CHECK (type IN ('webhook', 'feishu', 'dingtalk', 'wecom', 'smtp', 'slack')),
-    name TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
     config JSON NOT NULL,
     enabled BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMP NOT NULL,
-    updated_at TIMESTAMP NOT NULL
+    updated_at TIMESTAMP NOT NULL,
+    project_id INTEGER NOT NULL,
+    CONSTRAINT notification_channels_projects_notification_channels
+        FOREIGN KEY (project_id) REFERENCES projects (id) ON DELETE NO ACTION
 );
+CREATE INDEX notification_channels_project_id ON notification_channels (project_id);
+CREATE UNIQUE INDEX notification_channels_project_name ON notification_channels (project_id, name);
 
 CREATE TABLE alert_rules (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

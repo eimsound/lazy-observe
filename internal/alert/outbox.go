@@ -259,6 +259,17 @@ func (w *OutboxWorker) deliver(ctx context.Context, item meta.NotificationOutbox
 		w.retry(ctx, item, fmt.Errorf("load notification channel: %w", err))
 		return
 	}
+	if channelRow.ProjectID != item.ProjectID {
+		slog.Error(
+			"notification channel project mismatch",
+			"outbox_id", item.ID,
+			"outbox_project_id", item.ProjectID,
+			"channel_id", item.ChannelID,
+			"channel_project_id", channelRow.ProjectID,
+		)
+		w.retry(ctx, item, errors.New("notification channel does not belong to notification project"))
+		return
+	}
 	if !channelRow.Enabled {
 		if err := w.store.CompleteNotification(ctx, item.ID, w.workerID); err != nil {
 			if errors.Is(err, meta.ErrNotificationOutboxClaimLost) {

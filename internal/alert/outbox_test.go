@@ -32,7 +32,7 @@ func TestOutboxWorkerRetriesThenDead(t *testing.T) {
 	}))
 	defer endpoint.Close()
 	channel, err := store.CreateNotificationChannel(ctx, meta.NotificationChannelCreate{
-		Type: "webhook", Name: "dead-letter", Config: map[string]any{"url": endpoint.URL},
+		ProjectSlug: project.Slug, Type: "webhook", Name: "dead-letter", Config: map[string]any{"url": endpoint.URL},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -77,8 +77,10 @@ func TestOutboxWorkerRateLimiterErrorConsumesAttemptsAndSanitizesError(t *testin
 		t.Fatal(err)
 	}
 	channel, err := store.CreateNotificationChannel(ctx, meta.NotificationChannelCreate{
-		Type: "dingtalk", Name: "limiter-fail",
-		Config: map[string]any{"url": "https://oapi.dingtalk.com/robot/send?access_token=ding-secret-token"},
+		ProjectSlug: project.Slug,
+		Type:        "dingtalk",
+		Name:        "limiter-fail",
+		Config:      map[string]any{"url": "https://oapi.dingtalk.com/robot/send?access_token=ding-secret-token"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -128,8 +130,10 @@ func TestOutboxWorkerSanitizesWebhookSecretsInLastError(t *testing.T) {
 	_ = ln.Close()
 
 	channel, err := store.CreateNotificationChannel(ctx, meta.NotificationChannelCreate{
-		Type: "dingtalk", Name: "secret-err",
-		Config: map[string]any{"url": "http://" + deadAddr + "/robot/send?access_token=ding-top-secret-xyz"},
+		ProjectSlug: project.Slug,
+		Type:        "dingtalk",
+		Name:        "secret-err",
+		Config:      map[string]any{"url": "http://" + deadAddr + "/robot/send?access_token=ding-top-secret-xyz"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -179,7 +183,7 @@ func TestOutboxWorkerRecoversExpiredClaim(t *testing.T) {
 	}))
 	defer endpoint.Close()
 	channel, err := store.CreateNotificationChannel(ctx, meta.NotificationChannelCreate{
-		Type: "webhook", Name: "recovery", Config: map[string]any{"url": endpoint.URL},
+		ProjectSlug: project.Slug, Type: "webhook", Name: "recovery", Config: map[string]any{"url": endpoint.URL},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -251,6 +255,7 @@ func TestPlatformNotificationsUseOneOutboxItemAcrossReplicas(t *testing.T) {
 	defer services[1].Close()
 	channel, err := services[0].CreateChannel(
 		ctx,
+		project.Slug,
 		ChannelInput{
 			Type: "webhook",
 			Name: "platform-ha",
@@ -336,7 +341,7 @@ func TestPlatformErrorRateSpikeRecoversAndSecondSpikeNotSwallowed(t *testing.T) 
 	})
 	defer svc.Close()
 
-	ch, err := svc.CreateChannel(ctx, ChannelInput{
+	ch, err := svc.CreateChannel(ctx, project.Slug, ChannelInput{
 		Type: "webhook", Name: "spike-hook", Config: map[string]any{"url": endpoint.URL},
 	})
 	if err != nil {
@@ -461,21 +466,22 @@ func TestServiceExternalURLDerivesLinksAtSendTimeAndTestChannel(t *testing.T) {
 		)
 	}
 
-	ch, err := svc.CreateChannel(ctx, ChannelInput{
+	ch, err := svc.CreateChannel(ctx, project.Slug, ChannelInput{
 		Type: "webhook", Name: "links-hook", Config: map[string]any{"url": endpoint.URL},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// 1. TestChannel delivers /alerts/channels with no alert URLs.
-	if err := svc.TestChannel(ctx, ch.ID); err != nil {
+	// 1. TestChannel delivers /alerts/channels?project=<slug> with no alert URLs.
+	if err := svc.TestChannel(ctx, project.Slug, ch.ID); err != nil {
 		t.Fatalf("TestChannel failed: %v", err)
 	}
 	select {
 	case got := <-received:
-		if got.URL != "https://observe.example.com/alerts/channels" {
-			t.Fatalf("TestChannel URL = %q, want %q", got.URL, "https://observe.example.com/alerts/channels")
+		wantTestURL := "https://observe.example.com/alerts/channels?project=" + project.Slug
+		if got.URL != wantTestURL {
+			t.Fatalf("TestChannel URL = %q, want %q", got.URL, wantTestURL)
 		}
 		if len(got.Alerts) != 1 || got.Alerts[0].URL != "" {
 			t.Fatalf("TestChannel alert URLs should be empty: %+v", got.Alerts)
@@ -517,5 +523,152 @@ func TestServiceExternalURLDerivesLinksAtSendTimeAndTestChannel(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("outbox notification was not delivered")
+	}
+}
+
+func TestOutboxWorkerRejectsCrossProjectChannel(t *testing.T) {
+	ctx := context.Background()
+	store := openOutboxTestStore(t)
+	alpha, err := store.CreateProject(ctx, "Alpha", "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta, err := store.CreateProject(ctx, "Beta", "beta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer endpoint.Close()
+
+	betaCh, err := store.CreateNotificationChannel(ctx, meta.NotificationChannelCreate{
+		ProjectSlug: beta.Slug,
+		Type:        "webhook",
+		Name:        "beta-only",
+		Config:      map[string]any{"url": endpoint.URL},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(Notification{Project: alpha.Slug, Rule: "new_issue", Status: "firing"})
+	id, inserted, err := store.EnqueueNotification(ctx, meta.NotificationOutboxEnqueue{
+		IdempotencyKey: "cross-project-guard",
+		ProjectID:      alpha.ID,
+		ChannelID:      betaCh.ID,
+		Payload:        payload,
+	})
+	if err != nil || !inserted {
+		t.Fatalf("enqueue: inserted=%v err=%v", inserted, err)
+	}
+	worker := NewOutboxWorker(OutboxWorkerConfig{
+		Store:        store,
+		Sender:       &Sender{Client: endpoint.Client(), Sleep: func(time.Duration) {}},
+		WorkerID:     "cross-guard-worker",
+		PollInterval: 5 * time.Millisecond,
+		RetryBase:    time.Millisecond,
+		MaxAttempts:  1,
+		ClaimBatch:   1,
+	})
+	worker.Start()
+	defer worker.Close()
+	worker.Wake()
+
+	item := waitOutboxStatus(t, store, id, "dead", 2*time.Second)
+	if requests.Load() != 0 {
+		t.Fatalf("cross-project channel was contacted %d times", requests.Load())
+	}
+	if !strings.Contains(item.LastError, "does not belong to notification project") {
+		t.Fatalf("last_error=%q want project mismatch error", item.LastError)
+	}
+}
+
+func TestServiceChannelIsolationTypeSwitchAndCrossProjectRuleMapping(t *testing.T) {
+	ctx := context.Background()
+	store := openOutboxTestStore(t)
+	alpha, err := store.CreateProject(ctx, "Alpha", "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta, err := store.CreateProject(ctx, "Beta", "beta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(Config{Store: store})
+	defer svc.Close()
+
+	// Metadata hostnames are rejected at channel creation without external DNS.
+	if _, err := svc.CreateChannel(ctx, alpha.Slug, ChannelInput{
+		Type:   "webhook",
+		Name:   "metadata-host",
+		Config: map[string]any{"url": "http://metadata.google.internal/computeMetadata/v1/"},
+	}); !errors.Is(err, ErrInvalidChannelConfig) {
+		t.Fatalf("metadata hostname create err=%v want ErrInvalidChannelConfig", err)
+	}
+
+	alphaCh, err := svc.CreateChannel(ctx, alpha.Slug, ChannelInput{
+		Type: "webhook",
+		Name: "alpha-hook",
+		Config: map[string]any{
+			"url":  "https://hooks.example.com/ok",
+			"host": "127.0.0.1",
+			"port": "25",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Switching type without supplying config must re-validate existing config against the new type.
+	if _, err := svc.UpdateChannel(ctx, alpha.Slug, alphaCh.ID, ChannelInput{
+		Type: "smtp",
+	}); !errors.Is(err, ErrInvalidChannelConfig) {
+		t.Fatalf("type switch without config err=%v want ErrInvalidChannelConfig", err)
+	}
+
+	// Cross-project channel operations fail with not found.
+	if _, err := svc.UpdateChannel(ctx, beta.Slug, alphaCh.ID, ChannelInput{Name: "hijack"}); !meta.IsNotFound(err) {
+		t.Fatalf("cross-project UpdateChannel err=%v want not found", err)
+	}
+	if err := svc.DeleteChannel(ctx, beta.Slug, alphaCh.ID); !meta.IsNotFound(err) {
+		t.Fatalf("cross-project DeleteChannel err=%v want not found", err)
+	}
+	if err := svc.TestChannel(ctx, beta.Slug, alphaCh.ID); !meta.IsNotFound(err) {
+		t.Fatalf("cross-project TestChannel err=%v want not found", err)
+	}
+	if list, err := svc.ListChannels(ctx, beta.Slug); err != nil || len(list) != 0 {
+		t.Fatalf("beta ListChannels=%+v err=%v", list, err)
+	}
+
+	// Binding another project's channel to a rule or project alert config maps to ErrInvalidInput (HTTP 400).
+	if _, err := svc.CreateRule(ctx, RuleInput{
+		Project:    beta.Slug,
+		Name:       "CrossRule",
+		Expr:       "up == 0",
+		ChannelIDs: []int{alphaCh.ID},
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("CreateRule cross-project channel err=%v want ErrInvalidInput", err)
+	}
+	betaRule, err := svc.CreateRule(ctx, RuleInput{
+		Project: beta.Slug,
+		Name:    "BetaRule",
+		Expr:    "up == 0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.UpdateRule(ctx, betaRule.ID, RuleInput{
+		Project:    beta.Slug,
+		ChannelIDs: []int{alphaCh.ID},
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("UpdateRule cross-project channel err=%v want ErrInvalidInput", err)
+	}
+	if _, err := svc.PutProjectAlertConfig(ctx, beta.ID, ProjectAlertConfigInput{
+		NewIssue:   true,
+		ChannelIDs: []int{alphaCh.ID},
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("PutProjectAlertConfig cross-project channel err=%v want ErrInvalidInput", err)
 	}
 }

@@ -44,7 +44,7 @@
 | 控制台管理 | `GET /api/projects`、`GET /api/projects/:id` | 返回当前凭据有权进入的项目（会话凭据或 `lou_` Token 与 `project_ids` 的交集），每个项目携带当前有效角色 `role`（`admin` / `member` / `viewer`）；项目不存在返回 `404 project_not_found`，无权访问返回 `403 project_forbidden` |
 | 控制台管理 | `GET /api/projects/:id/members`、`PUT`/`DELETE /api/projects/:id/members/:userID` | 仅限全局 `admin`（变更需 `X-CSRF-Token`）。管理项目级显式 `member`/`viewer` 成员关系（支持为 `lazy-observe` 授予协作排障权限，禁止把全局 `admin` 加入成员表）；`GET` 返回 `{"members":[...]}`、`PUT` 返回成员对象、`DELETE` 返回 `204`，并写入 `project_member.upsert` / `project_member.delete` 审计记录 |
 | 控制台管理 | `GET`/`POST /api/auth/tokens` | 仅限浏览器会话（`POST` 需 `X-CSRF-Token`）。`POST` 可选传入 `project_scope`（默认 `all_accessible`，可选 `selected_projects`）与 `project_ids`；`selected_projects` 须至少指定 1 个调用者可访问的项目且不可扩容，绑定项目全部删除后降为 0 个项目（fail-closed）；`GET` 返回每个 Token 的 `project_scope` 与 `project_ids` |
-| 控制台管理 | `GET /api/channels` | 通知渠道列表：全局 `admin` 读取实例全部脱敏渠道；非管理员 `user`（及持 `selected_projects` `lou_` Token 的 `admin`）按 `X-LO-Project` 校验并要求项目内 `member` 角色（`viewer` 返回 `403`，未授权返回 `403 project_forbidden`，项目不存在返回 `404 project_not_found`） |
+| 控制台管理 | `GET`/`POST /api/channels`、`PATCH`/`PUT`/`DELETE /api/channels/:id`、`POST /api/channels/:id/test` | 项目隔离的通知渠道管理：按 `X-LO-Project` 校验并要求项目内 `member` 或全局 `admin` 角色（`viewer` 返回 `403`，未授权返回 `403 project_forbidden`，项目不存在返回 `404 project_not_found`；需会话 Cookie 或用户 API Token，拒绝项目 API Token）。响应中的 `config` 密钥字段始终脱敏（`[REDACTED]`），渠道名称按项目唯一，跨项目 ID 返回 `404`，`alert-rules` / `alert-config` 绑定非本项目渠道返回 `400` |
 
 `POST /api/events/diagnostics` 的枚举值当前为：
 
@@ -91,7 +91,7 @@
 - **渲染后的注解**：原生规则告警携带评估期渲染后的注解（渲染失败时为模板原文），Webhook `alerts[].annotations`、SMTP JSON 正文、IM 渠道与控制台告警事件看到的是同一份结果。`resolved` 告警复用最后一次 firing 评估时渲染的注解。
 - **Issue AI 分析**：自动 Issue AI 分析已完成时，`new_issue` 告警可携带 `annotations.ai_summary`（单行，最多 500 字符）。不再输出 `ai_probable_causes` 与 `ai_suggested_actions`，`regression` 告警不带任何 AI 注解；完整分析仍在控制台的 Issue 详情中展示。
 - **邮件主题**：`Subject` 与 IM 渠道使用同一标题（如 `[FIRING][CRITICAL] <project> / <summary> (+2 more)`），含非 ASCII 字符时按 RFC 2047 编码。
-- **控制台深链查询参数**：控制台链接基于 `<external_url>` 构造，任意控制台路由均支持 `project=<slug>`，`/alerts` 页面还支持 `fingerprint`、`rule` 与 `status` 查询参数（例如 `/alerts?fingerprint=<fp>&project=<slug>`、`/alerts?project=<slug>&rule=<rule>`、`/alerts?project=<slug>&status=firing`、`/issues/<id>?project=<slug>`、`/issues?project=<slug>` 与 `/alerts/channels`）。当前登录用户无法打开链接中的 `project`（已删除、已改名或无权限）时，控制台显示错误页，不会回落到其他项目。
+- **控制台深链查询参数**：控制台链接基于 `<external_url>` 构造，任意控制台路由均支持 `project=<slug>`，`/alerts` 页面还支持 `fingerprint`、`rule` 与 `status` 查询参数（例如 `/alerts?fingerprint=<fp>&project=<slug>`、`/alerts?project=<slug>&rule=<rule>`、`/alerts?project=<slug>&status=firing`、`/issues/<id>?project=<slug>`、`/issues?project=<slug>` 与 `/alerts/channels?project=<slug>`）。当前登录用户无法打开链接中的 `project`（已删除、已改名或无权限）时，控制台显示错误页，不会回落到其他项目。
 
 ### 2.2 DSN 格式
 
@@ -105,7 +105,7 @@ http(s)://<host>/p/<project-slug>@<token>
 
 项目 API Token 只能摄取：SDK DSN 里的 Token 只用于 §2.1 列出的摄取端点。所有读路由（含 `/mcp`、`/api/system/info`）收到项目 Token 时返回 `403`，响应体 `code` 为 `ingest_only_token`；读操作只接受会话 Cookie（新签发会话令牌使用 `lss_...` 前缀，与 `los_...` 上传令牌隔离，存量会话按摘要平滑兼容），或用户 API Token（`lou_...`）加 `X-LO-Project` 请求头（以及 `/api/projects/:id*` 路径参数）。
 
-全局账号角色收口为 `admin` 与 `user` 两档。所有项目（包括 `default` 与受保护的自观测项目 `lazy-observe`）对 `user` 均采用显式授权：须由管理员通过 `/api/projects/:id/members/:userID` 分配项目级 `member` 或 `viewer`。请求目标项目不存在返回 `404 project_not_found`，无权限访问返回 `403 project_forbidden`（绝不返回 `401`）；`GET /api/system/info` 在已登录且无项目权限时仍可读。用户 API Token（`lou_...`）默认 `project_scope: "all_accessible"`，创建时（`POST /api/auth/tokens`）可选设置为 `project_scope: "selected_projects"` 与 `project_ids`；实际生效始终取用户当前可访问项目与 `project_ids` 的交集（含全局 `admin` 持有的范围限定 Token），当绑定项目全部被删除时严格降为 0 个可访问项目（fail-closed）。此外，`selected_projects` 作用域的 `lou_` Token 即使归属全局 `admin`，在全局管理员端点（包括 `/api/users*`、`/api/audit`、`/api/ai/settings`、`POST /api/ai/test`、`POST /api/projects`、全局通知渠道变更与测试、`/api/system/error-inbox` 以及 `/metrics`）上也会被拒绝（返回 `403` 与 `code: project_forbidden`）。
+全局账号角色收口为 `admin` 与 `user` 两档。所有项目（包括 `default` 与受保护的自观测项目 `lazy-observe`）对 `user` 均采用显式授权：须由管理员通过 `/api/projects/:id/members/:userID` 分配项目级 `member` 或 `viewer`。请求目标项目不存在返回 `404 project_not_found`，无权限访问返回 `403 project_forbidden`（绝不返回 `401`）；`GET /api/system/info` 在已登录且无项目权限时仍可读。用户 API Token（`lou_...`）默认 `project_scope: "all_accessible"`，创建时（`POST /api/auth/tokens`）可选设置为 `project_scope: "selected_projects"` 与 `project_ids`；实际生效始终取用户当前可访问项目与 `project_ids` 的交集（含全局 `admin` 持有的范围限定 Token），当绑定项目全部被删除时严格降为 0 个可访问项目（fail-closed）。此外，`selected_projects` 作用域的 `lou_` Token 即使归属全局 `admin`，在全局管理员端点（包括 `/api/users*`、`/api/audit`、`/api/ai/settings`、`POST /api/ai/test`、`POST /api/projects`、`/api/system/error-inbox` 以及 `/metrics`）上也会被拒绝（返回 `403` 与 `code: project_forbidden`）。
 
 Source Map 上传使用独立的项目级保密凭据 Source Map 上传 Token（`los_...`）。DSN 形状不变（`http(s)://<host>/p/<project-slug>@<los_...>`），bundler-plugin 与 `lazy-observe-sourcemaps` CLI 照常解析 DSN，只是其中放的是上传 Token；它只放进 CI secret，不下发给浏览器。admin（全局角色，与项目 API Token 的管理权限相同）在 Web UI“系统 → 项目 → 管理令牌”创建与吊销（`GET|POST /api/projects/:id/source-map-upload-tokens`、`DELETE /api/projects/:id/source-map-upload-tokens/:tokenID`，均需 admin；值只在创建响应里返回一次，创建与吊销写审计 `source_map_upload_token.create` / `source_map_upload_token.revoke`）。鉴权规则如下：
 
