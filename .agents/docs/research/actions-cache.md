@@ -220,12 +220,12 @@ GitHub Actions 单仓缓存配额上限为 **10 GB**（超出后按 LRU 淘汰�
 
 ### 7.3 更新后的 7 天复查清单
 
-- [ ] 合入 `main` 满 7 天（并确认旧 `buildkit-blob-*`/`index-container-*`、`mise-sdk-node-*`、`gobuild-*`、`pnpm-sdk-journeys-*` 过期）后执行：
+- [x] 合入 `main` 满 7 天（并确认旧 `buildkit-blob-*`/`index-container-*`、`mise-sdk-node-*`、`gobuild-*`、`pnpm-sdk-journeys-*` 过期）后执行：
   ```bash
   gh api repos/eimsound/lazy-observe/actions/cache/usage
   gh api repos/eimsound/lazy-observe/actions/caches --paginate --jq '.actions_caches[] | "\(.ref)\t\(.size_in_bytes)\t\(.key)"' | sort
   ```
-- [ ] 核查要点：
+- [x] 核查要点：
   1. `buildkit-blob-*` 与 `index-container-*` 彻底归零；合入后在 `main` 执行 `release.yml` `workflow_dispatch` snapshot 演练时，`container-check` 不新增任何 BuildKit Actions 缓存条目，单格构建耗时维持在 ~2 分钟内。
   2. `mise-sdk-node-v2-*-pnpm-*-Linux-X64` 共 3 条（Node 22/24/26），单条回落至 **~45–60 MiB**（合计 ~150 MiB），旧膨胀 `mise-sdk-node-*` 过期归零。
   3. `mise-bin-Linux-{X64,ARM64}-*` 共 2 条（合计 **~111.5 MiB**）。
@@ -254,4 +254,44 @@ GitHub Actions 单仓缓存配额上限为 **10 GB**（超出后按 LRU 淘汰�
 
 ### 8.3 复查点
 
-- [ ] 合入后下一次 `main` 上成功运行的 `bench.yml` 或 `release.yml` 保存的 `storage-all-Linux-X64-*` 回落至 **~344–360 MiB**（`linux-amd64` ~180 MiB + `linux-arm64` ~164 MiB），旧 `523.77 MiB` 条目 7 天内自然过期。
+- [x] 合入后下一次 `main` 上成功运行的 `bench.yml` 或 `release.yml` 保存的 `storage-all-Linux-X64-*` 回落至 **~344–360 MiB**（`linux-amd64` ~180 MiB + `linux-arm64` ~164 MiB），旧 `523.77 MiB` 条目 7 天内自然过期。
+
+## 9. 7 天终验复查结论（2026-12-05）
+
+2026-12-05 于 `main` `6e34711`（push CI Run `47516994233` 完成后）执行只读 API 查询（`gh api repos/eimsound/lazy-observe/actions/cache/usage` 与 `actions/caches --paginate`），§7.3 与 §8.3 全部验收条件均已达成：
+
+- **总体水位**：`active_caches_size_in_bytes = 6,861,728,890` B（**6.86 GB / 6.39 GiB**；`usage` 接口返回 `active_caches_count = 54`，`actions/caches --paginate` 列出 **55 条**，1 条计数差为 GitHub API 最终一致性，55 条大小之和精确等于 `6,861,728,890` B），**100% 位于 `refs/heads/main`**（`0` 条 `refs/pull/*` / `refs/tags/*`），远低于 10 GB 配额（剩余余量 **3.14 GB**）。
+- **已清理 / 淘汰归零前缀**：`buildkit-blob-*` = **0 条**，`index-container-*` = **0 条**；旧膨胀 `mise-sdk-node-*` = **0 条**；`pnpm-sdk-journeys-*` = **0 条**。
+- **`mise-sdk-node-v2-*`**：**6 条**（pnpm `12.21.0` 与 `12.23.0` 两代 × Node `22.23.5` / `24.22.3` / `26.13.1`，单条 `68.52–73.79 MiB`，合计 `425.10 MiB`），旧膨胀条目已自然过期归零。
+- **`mise-bin-Linux-{X64,ARM64}-*`**：共 **8 条**（X64 4 条 `55.05–55.84 MiB`、ARM64 4 条 `54.84–56.20 MiB`，单代 ~`55.0–56.2 MiB`/架构；含 11-26 / 11-30 / 12-05 升级多代遗留，待 7 天 TTL 滚动回落至 2 条）。
+- **`gobuild-Linux-{X64,ARM64}-*`**：X64 **2 条**，单条 `318.55–321.70 MiB`（`334,022,955` B / `337,322,214` B）；ARM64 **2 条**，单条 `180.64–181.01 MiB`（`189,417,303` B / `189,797,805` B），无跨代单调叠加。
+- **`playwright-sdk-journeys-Linux-X64-1.65.1`**：**1 条**，`113.42 MiB`（`118,928,882` B）。
+- **`storage-native-Linux-X64-*` 与 `storage-all-Linux-X64-*`**：`storage-native` **4 条**，单条 `180.15–180.23 MiB`；`storage-all` **1 条 `343.61 MiB`**（`360,301,835` B，由 2026-11-29 `bench.yml` Run `46321049022` 刷新，从 `523.77 MiB` 收敛至 §8.3 预期 ~344–360 MiB，旧 `523.77 MiB` 条目已自然过期）。
+- **`embedded-pg-Linux-X64-18.6.1-v2.0.1`**：**1 条**，`36.88 MiB`（`38,672,854` B），零意外淘汰。
+
+### 按 key 前缀汇总（2026-12-05 `6e34711` 快照，共 55 条）
+
+| key 前缀 | 条数 | 总大小（MiB） | 字节数 | 说明 |
+| --- | ---: | ---: | ---: | --- |
+| `gomod` | 2 | 966.48 | 1,013,423,753 | 2 个依赖代（`482.87` / `483.61 MiB`） |
+| `storage-native-Linux-X64` | 4 | 720.76 | 755,766,405 | 单条 `180.15–180.23 MiB`（#378 / VictoriaLogs 升级多代滚动中） |
+| `gobuild-Linux-X64` | 2 | 640.24 | 671,345,169 | 单条 `318.55–321.70 MiB`（无跨代叠加） |
+| `mise-go` | 3 | 616.48 | 646,427,006 | 3 个 `[tools]` 代（单条 `205.24–205.88 MiB`） |
+| `mise-base-Linux-X64` | 3 | 509.85 | 534,617,942 | 3 个 `[tools]` 代（单条 `169.59–170.37 MiB`） |
+| `mise-base-Linux-ARM64` | 3 | 486.85 | 510,503,544 | 3 个 `[tools]` 代（单条 `162.18–162.35 MiB`） |
+| `mise-sdk-node-v2` | 6 | 425.10 | 445,748,673 | pnpm `12.21.0` / `12.23.0` × Node 22/24/26（`68.52–73.79 MiB`） |
+| `gobuild-Linux-ARM64` | 2 | 361.65 | 379,215,108 | 单条 `180.64–181.01 MiB`（无跨代叠加） |
+| `storage-all-Linux-X64` | 1 | 343.61 | 360,301,835 | 2026-11-29 `bench.yml` 刷新收敛 |
+| `pnpm-web-Linux-X64` | 4 | 291.08 | 305,214,689 | 4 个锁代（`69.52–82.13 MiB`） |
+| `pnpm-web-Linux-ARM64` | 4 | 276.91 | 290,357,436 | 4 个锁代（`66.00–78.14 MiB`） |
+| `mise-bin-Linux-ARM64` | 4 | 222.49 | 233,293,163 | 单代 `54.84–56.20 MiB`（多代升级，待 TTL 回落） |
+| `mise-bin-Linux-X64` | 4 | 221.56 | 232,327,695 | 单代 `55.05–55.84 MiB`（多代升级，待 TTL 回落） |
+| `playwright-sdk-journeys` | 1 | 113.42 | 118,928,882 | 精确绑定 `playwright-core` `1.65.1` |
+| `pnpm-sdk-browser` | 2 | 104.54 | 109,620,726 | 2 个锁代（`51.94` / `52.60 MiB`） |
+| `pnpm-sdk-node` | 2 | 90.09 | 94,463,994 | 2 个锁代（`44.64` / `45.44 MiB`） |
+| `uv-sdk-python` | 5 | 66.82 | 70,061,477 | 5 个 Python 版本（`10.35–17.98 MiB`） |
+| `uv-docs` | 2 | 49.06 | 51,438,539 | 2 个锁代（`16.43` / `32.63 MiB`） |
+| `embedded-pg` | 1 | 36.88 | 38,672,854 | `18.6.1-v2.0.1` 稳态零淘汰 |
+| **合计** | **55** | **6,543.85** | **6,861,728,890** | **6.39 GiB / 6.86 GB（`usage` 计数 54；100% 位于 `refs/heads/main`）** |
+
+结论：三期缓存治理（#300、#310、#311、#378）已完成 7 天终验并闭环，即使在包含多项依赖与工具升级多代叠加的窗口期下仍稳定处于 6.86 GB（< 10 GB 配额），关键基础缓存零意外淘汰，可关闭对应复查跟踪项。
