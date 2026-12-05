@@ -598,13 +598,13 @@ func TestChannelPayloadWithConsoleLinks(t *testing.T) {
 			t.Fatalf("storm URL = %q", stormN.URL)
 		}
 		testN := NotificationLinks(base, Notification{
-			Project: "test",
+			Project: "alpha",
 			Rule:    "test",
 			Status:  "firing",
 			Test:    true,
 			Alerts:  []Alert{{Status: "firing", Labels: map[string]string{"test": "true"}}},
 		})
-		if testN.URL != base+"/alerts/channels" || testN.Alerts[0].URL != "" {
+		if testN.URL != base+"/alerts/channels?project=alpha" || testN.Alerts[0].URL != "" {
 			t.Fatalf("test notification links = %+v", testN)
 		}
 	})

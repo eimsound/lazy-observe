@@ -91,13 +91,26 @@ test("角色隔离：viewer 不可见受限告警管理页且直达显式提示�
   await expect(page.getByRole("menuitem", { name: "账户设置" })).toBeVisible();
 });
 
-test("角色隔离：member 可见并可编辑项目告警设置页", async ({ page }) => {
+test("角色隔离：member 可见并可编辑项目告警设置与通知渠道，viewer 均无权限", async ({ page }) => {
   await openAs(page, "member", "/alerts/settings");
   await expect(page.locator("aside").getByRole("link", { name: "告警设置" })).toBeVisible();
+  await expect(page.locator("aside").getByRole("link", { name: "通知渠道" })).toBeVisible();
   await expect(page.locator("#ac-new-issue")).toBeEnabled();
   await expect(page.locator("#ac-regression")).toBeEnabled();
   await expect(page.locator("#ac-threshold")).toBeEnabled();
   await expect(page.getByRole("button", { name: "保存", exact: true })).toBeEnabled();
+
+  await page.goto("/alerts/channels");
+  await expect(page.getByText("Ops Webhook")).toBeVisible();
+  await page.getByRole("button", { name: "新建渠道" }).click();
+  await page.locator("#c-name").fill("Member Webhook");
+  await page.locator("#c-url").fill("https://hooks.example.com/lo/member");
+  await page.getByRole("dialog").getByRole("button", { name: "创建", exact: true }).click();
+  await expect(page.getByText("Member Webhook")).toBeVisible();
+
+  const memberCard = page.locator("main div.grid > div").filter({ hasText: "Member Webhook" });
+  await memberCard.getByRole("button", { name: "测试发送" }).click();
+  await expect(memberCard.getByText("测试成功")).toBeVisible();
 });
 
 test("性能：点击刷新推进后端接口查询时间窗", async ({ page }) => {

@@ -11,6 +11,7 @@ import (
 	"entgo.io/ent"
 	"entgo.io/ent/dialect/sql"
 	"github.com/eimsound/lazy-observe/internal/db/ent/notificationchannel"
+	"github.com/eimsound/lazy-observe/internal/db/ent/project"
 )
 
 // NotificationChannel is the model entity for the NotificationChannel schema.
@@ -30,6 +31,8 @@ type NotificationChannel struct {
 	CreatedAt time.Time `json:"created_at,omitempty"`
 	// UpdatedAt holds the value of the "updated_at" field.
 	UpdatedAt time.Time `json:"updated_at,omitempty"`
+	// ProjectID holds the value of the "project_id" field.
+	ProjectID int `json:"project_id,omitempty"`
 	// Edges holds the relations/edges for other nodes in the graph.
 	// The values are being populated by the NotificationChannelQuery when eager-loading is set.
 	Edges        NotificationChannelEdges `json:"edges"`
@@ -38,19 +41,32 @@ type NotificationChannel struct {
 
 // NotificationChannelEdges holds the relations/edges for other nodes in the graph.
 type NotificationChannelEdges struct {
+	// Project holds the value of the project edge.
+	Project *Project `json:"project,omitempty"`
 	// Rules holds the value of the rules edge.
 	Rules []*AlertRule `json:"rules,omitempty"`
 	// ProjectAlertConfigs holds the value of the project_alert_configs edge.
 	ProjectAlertConfigs []*ProjectAlertConfig `json:"project_alert_configs,omitempty"`
 	// loadedTypes holds the information for reporting if a
 	// type was loaded (or requested) in eager-loading or not.
-	loadedTypes [2]bool
+	loadedTypes [3]bool
+}
+
+// ProjectOrErr returns the Project value or an error if the edge
+// was not loaded in eager-loading, or loaded but was not found.
+func (e NotificationChannelEdges) ProjectOrErr() (*Project, error) {
+	if e.Project != nil {
+		return e.Project, nil
+	} else if e.loadedTypes[0] {
+		return nil, &NotFoundError{label: project.Label}
+	}
+	return nil, &NotLoadedError{edge: "project"}
 }
 
 // RulesOrErr returns the Rules value or an error if the edge
 // was not loaded in eager-loading.
 func (e NotificationChannelEdges) RulesOrErr() ([]*AlertRule, error) {
-	if e.loadedTypes[0] {
+	if e.loadedTypes[1] {
 		return e.Rules, nil
 	}
 	return nil, &NotLoadedError{edge: "rules"}
@@ -59,7 +75,7 @@ func (e NotificationChannelEdges) RulesOrErr() ([]*AlertRule, error) {
 // ProjectAlertConfigsOrErr returns the ProjectAlertConfigs value or an error if the edge
 // was not loaded in eager-loading.
 func (e NotificationChannelEdges) ProjectAlertConfigsOrErr() ([]*ProjectAlertConfig, error) {
-	if e.loadedTypes[1] {
+	if e.loadedTypes[2] {
 		return e.ProjectAlertConfigs, nil
 	}
 	return nil, &NotLoadedError{edge: "project_alert_configs"}
@@ -74,7 +90,7 @@ func (*NotificationChannel) scanValues(columns []string) ([]any, error) {
 			values[i] = new([]byte)
 		case notificationchannel.FieldEnabled:
 			values[i] = new(sql.NullBool)
-		case notificationchannel.FieldID:
+		case notificationchannel.FieldID, notificationchannel.FieldProjectID:
 			values[i] = new(sql.NullInt64)
 		case notificationchannel.FieldType, notificationchannel.FieldName:
 			values[i] = new(sql.NullString)
@@ -139,6 +155,12 @@ func (_m *NotificationChannel) assignValues(columns []string, values []any) erro
 			} else if value.Valid {
 				_m.UpdatedAt = value.Time
 			}
+		case notificationchannel.FieldProjectID:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field project_id", values[i])
+			} else if value.Valid {
+				_m.ProjectID = int(value.Int64)
+			}
 		default:
 			_m.selectValues.Set(columns[i], values[i])
 		}
@@ -150,6 +172,11 @@ func (_m *NotificationChannel) assignValues(columns []string, values []any) erro
 // This includes values selected through modifiers, order, etc.
 func (_m *NotificationChannel) Value(name string) (ent.Value, error) {
 	return _m.selectValues.Get(name)
+}
+
+// QueryProject queries the "project" edge of the NotificationChannel entity.
+func (_m *NotificationChannel) QueryProject() *ProjectQuery {
+	return NewNotificationChannelClient(_m.config).QueryProject(_m)
 }
 
 // QueryRules queries the "rules" edge of the NotificationChannel entity.
@@ -202,6 +229,9 @@ func (_m *NotificationChannel) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("updated_at=")
 	builder.WriteString(_m.UpdatedAt.Format(time.ANSIC))
+	builder.WriteString(", ")
+	builder.WriteString("project_id=")
+	builder.WriteString(fmt.Sprintf("%v", _m.ProjectID))
 	builder.WriteByte(')')
 	return builder.String()
 }

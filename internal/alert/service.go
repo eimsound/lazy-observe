@@ -568,7 +568,7 @@ func (s *Service) CreateRule(ctx context.Context, in RuleInput) (meta.AlertRuleV
 	if err := ValidateRuleAnnotations(in.Annotations); err != nil {
 		return meta.AlertRuleView{}, err
 	}
-	return s.store.CreateAlertRule(ctx, meta.AlertRuleCreate{
+	rule, err := s.store.CreateAlertRule(ctx, meta.AlertRuleCreate{
 		ProjectSlug:        in.Project,
 		Name:               name,
 		Signal:             signal,
@@ -582,6 +582,14 @@ func (s *Service) CreateRule(ctx context.Context, in RuleInput) (meta.AlertRuleV
 		Enabled:            in.Enabled,
 		ChannelIDs:         in.ChannelIDs,
 	})
+	return rule, mapRuleChannelError(err)
+}
+
+func mapRuleChannelError(err error) error {
+	if errors.Is(err, meta.ErrInvalidProjectChannel) {
+		return fmt.Errorf("%w: %w", ErrInvalidInput, err)
+	}
+	return err
 }
 
 func (s *Service) UpdateRule(ctx context.Context, id int, in RuleInput) (meta.AlertRuleView, error) {
@@ -741,7 +749,7 @@ func (s *Service) UpdateRule(ctx context.Context, id int, in RuleInput) (meta.Al
 	}
 	updated, err := s.store.UpdateAlertRule(ctx, in.Project, id, update)
 	if err != nil {
-		return meta.AlertRuleView{}, err
+		return meta.AlertRuleView{}, mapRuleChannelError(err)
 	}
 	if s.evaluator != nil {
 		s.evaluator.ClearRuleStatus(id)
@@ -769,11 +777,15 @@ type ChannelInput struct {
 	Enabled *bool          `json:"enabled"`
 }
 
-func (s *Service) ListChannels(ctx context.Context) ([]meta.NotificationChannelView, error) {
-	return s.store.ListNotificationChannels(ctx)
+func (s *Service) ListChannels(ctx context.Context, projectSlug string) ([]meta.NotificationChannelView, error) {
+	return s.store.ListNotificationChannels(ctx, projectSlug)
 }
 
-func (s *Service) CreateChannel(ctx context.Context, in ChannelInput) (meta.NotificationChannelView, error) {
+func (s *Service) CreateChannel(
+	ctx context.Context,
+	projectSlug string,
+	in ChannelInput,
+) (meta.NotificationChannelView, error) {
 	if err := ValidateChannelType(in.Type); err != nil {
 		return meta.NotificationChannelView{}, err
 	}
@@ -791,11 +803,20 @@ func (s *Service) CreateChannel(ctx context.Context, in ChannelInput) (meta.Noti
 		return meta.NotificationChannelView{}, err
 	}
 	return s.store.CreateNotificationChannel(ctx, meta.NotificationChannelCreate{
-		Type: in.Type, Name: in.Name, Config: in.Config, Enabled: in.Enabled,
+		ProjectSlug: projectSlug,
+		Type:        in.Type,
+		Name:        in.Name,
+		Config:      in.Config,
+		Enabled:     in.Enabled,
 	})
 }
 
-func (s *Service) UpdateChannel(ctx context.Context, id int, in ChannelInput) (meta.NotificationChannelView, error) {
+func (s *Service) UpdateChannel(
+	ctx context.Context,
+	projectSlug string,
+	id int,
+	in ChannelInput,
+) (meta.NotificationChannelView, error) {
 	if in.Type != "" {
 		if err := ValidateChannelType(in.Type); err != nil {
 			return meta.NotificationChannelView{}, err
@@ -816,8 +837,8 @@ func (s *Service) UpdateChannel(ctx context.Context, id int, in ChannelInput) (m
 		trimmedName := strings.TrimSpace(in.Name)
 		update.Name = &trimmedName
 	}
-	if in.Config != nil {
-		existing, loadErr := s.store.NotificationChannel(ctx, id)
+	if in.Config != nil || in.Type != "" {
+		existing, loadErr := s.store.NotificationChannelForProject(ctx, projectSlug, id)
 		if loadErr != nil && meta.IsNotFound(loadErr) {
 			return meta.NotificationChannelView{}, loadErr
 		}
@@ -825,18 +846,33 @@ func (s *Service) UpdateChannel(ctx context.Context, id int, in ChannelInput) (m
 		if effectiveType == "" {
 			effectiveType = existing.Type
 		}
-		normalizedIncoming := NormalizeChannelConfig(effectiveType, in.Config)
-		normalizedExisting := NormalizeChannelConfig(effectiveType, existing.Config)
-		merged, err := preserveRedactedChannelSecrets(normalizedIncoming, normalizedExisting, loadErr)
-		if err != nil {
-			return meta.NotificationChannelView{}, err
+		if in.Config != nil {
+			normalizedIncoming := NormalizeChannelConfig(effectiveType, in.Config)
+			normalizedExisting := NormalizeChannelConfig(effectiveType, existing.Config)
+			merged, err := preserveRedactedChannelSecrets(normalizedIncoming, normalizedExisting, loadErr)
+			if err != nil {
+				return meta.NotificationChannelView{}, err
+			}
+			if err := validateChannelConfig(effectiveType, merged, s.sender.Outbound); err != nil {
+				return meta.NotificationChannelView{}, err
+			}
+			update.Config = merged
+		} else {
+			if loadErr != nil {
+				return meta.NotificationChannelView{}, loadErr
+			}
+			revalidated := NormalizeChannelConfig(effectiveType, existing.Config)
+			if err := validateChannelConfig(effectiveType, revalidated, s.sender.Outbound); err != nil {
+				return meta.NotificationChannelView{}, err
+			}
 		}
-		if err := validateChannelConfig(effectiveType, merged, s.sender.Outbound); err != nil {
-			return meta.NotificationChannelView{}, err
-		}
-		update.Config = merged
 	}
-	return s.store.UpdateNotificationChannel(ctx, id, update)
+	updated, err := s.store.UpdateNotificationChannel(ctx, projectSlug, id, update)
+	if err != nil {
+		return meta.NotificationChannelView{}, err
+	}
+	s.invalidatePlatformConfigCacheBySlug(projectSlug)
+	return updated, nil
 }
 
 func validateChannelConfig(kind string, cfg map[string]any, policy outbound.Policy) error {
@@ -990,20 +1026,28 @@ func isSecretConfigField(key string) bool {
 	return false
 }
 
-func (s *Service) DeleteChannel(ctx context.Context, id int) error {
-	return s.store.DeleteNotificationChannel(ctx, id)
+func (s *Service) DeleteChannel(ctx context.Context, projectSlug string, id int) error {
+	if err := s.store.DeleteNotificationChannel(ctx, projectSlug, id); err != nil {
+		return err
+	}
+	s.invalidatePlatformConfigCacheBySlug(projectSlug)
+	return nil
 }
 
-func (s *Service) TestChannel(ctx context.Context, id int) error {
-	ch, err := s.store.NotificationChannel(ctx, id)
+func (s *Service) TestChannel(ctx context.Context, projectSlug string, id int) error {
+	ch, err := s.store.NotificationChannelForProject(ctx, projectSlug, id)
 	if err != nil {
 		return err
+	}
+	projectName := ch.ProjectSlug
+	if projectName == "" {
+		projectName = "test"
 	}
 	_, err = s.sender.Send(
 		ctx,
 		channelFromView(ch),
 		Notification{
-			Project: "test",
+			Project: projectName,
 			Rule:    "test",
 			Status:  "firing",
 			Test:    true,
@@ -1355,7 +1399,7 @@ func (s *Service) PutProjectAlertConfig(
 		ChannelIDs:                  in.ChannelIDs,
 	})
 	if err != nil {
-		return ProjectAlertConfigView{}, err
+		return ProjectAlertConfigView{}, mapRuleChannelError(err)
 	}
 	s.invalidatePlatformConfigCache(projectID)
 	transition, clearErr := s.store.ClearPlatformErrorRateState(ctx, projectID, s.now().UTC())
@@ -2046,6 +2090,16 @@ func (s *Service) cachedPlatformConfig(
 func (s *Service) invalidatePlatformConfigCache(projectID int) {
 	s.cfgCacheMu.Lock()
 	delete(s.cfgCache, projectID)
+	s.cfgCacheMu.Unlock()
+}
+
+func (s *Service) invalidatePlatformConfigCacheBySlug(projectSlug string) {
+	s.cfgCacheMu.Lock()
+	for projectID, entry := range s.cfgCache {
+		if entry.project.Slug == projectSlug {
+			delete(s.cfgCache, projectID)
+		}
+	}
 	s.cfgCacheMu.Unlock()
 }
 

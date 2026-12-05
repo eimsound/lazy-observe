@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ListChecks, Loader2, Pencil, Plus, ShieldAlert, Trash2 } from "lucide-react";
 import {
   listRules,
@@ -349,9 +349,9 @@ function RuleFormDialog({
   const { currentSlug: project } = useProject();
   const canReadChannels = hasCapability(role, "channels:read");
   const queryClient = useQueryClient();
-  const channels = useQuery({
+  const channels = useProjectQuery({
     queryKey: ["channels"],
-    queryFn: ({ signal }) => listChannels(signal),
+    queryFn: ({ signal, project: slug }) => listChannels(signal, slug),
     enabled: canReadChannels,
     refetchOnWindowFocus: false,
     retry: false,

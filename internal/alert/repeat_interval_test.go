@@ -296,6 +296,7 @@ func TestNativeEvaluatorRepeatIntervalUpdateAppliesToFiringRule(t *testing.T) {
 	defer service.Close()
 	channel, err := service.CreateChannel(
 		ctx,
+		project.Slug,
 		ChannelInput{Type: "webhook", Name: "repeat", Config: map[string]any{"url": endpoint.URL}},
 	)
 	if err != nil {

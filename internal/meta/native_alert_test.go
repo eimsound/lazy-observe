@@ -28,6 +28,7 @@ func TestCommitNativeAlertEvaluationIsAtomicAndFenced(t *testing.T) {
 			t.Fatal(err)
 		}
 		channel, err := store.client.NotificationChannel.Create().
+			SetProjectID(project.ID).
 			SetType(notificationchannel.TypeWebhook).
 			SetName("native-evaluation").
 			SetConfig(map[string]any{"url": "https://example.invalid"}).

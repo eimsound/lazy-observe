@@ -20,7 +20,7 @@ func NotificationLinks(base string, n Notification) Notification {
 		n.Alerts = alerts
 	}
 	if n.Test {
-		n.URL = base + "/alerts/channels"
+		n.URL = buildConsoleURL(base, "/alerts/channels", projectQueryParams(n.Project))
 		for i := range n.Alerts {
 			n.Alerts[i].URL = ""
 		}

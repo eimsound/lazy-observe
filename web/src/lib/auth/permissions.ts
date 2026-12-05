@@ -6,8 +6,8 @@ import type { Role } from "@/lib/api/auth";
  * all derive visibility and write controls from this single source of truth,
  * aligned with `internal/gateway/gateway.go` (enforced server-side as well).
  *
- *   admin  — full control (projects, tokens, users, channels write, AI settings, audit, diagnostics)
- *   member — alerting rules/silences/notifications/config, channels read summary, scrape targets write,
+ *   admin  — full control (projects, tokens, users, AI settings, audit, diagnostics)
+ *   member — alerting rules/silences/channels/notifications/config, scrape targets write,
  *            issues write, issue AI analysis; read projects
  *   viewer — read-only observability & project/scrape/issue/alert-event views
  */
@@ -27,7 +27,7 @@ export const CAPABILITY_MIN_ROLE = {
   "alerts:read": "member",
   "alerts:write": "member",
   "channels:read": "member",
-  "channels:write": "admin",
+  "channels:write": "member",
   "issues:read": "viewer",
   "issues:write": "member",
   "scrape:read": "viewer",

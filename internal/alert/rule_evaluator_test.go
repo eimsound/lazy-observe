@@ -367,6 +367,7 @@ func TestNativeEvaluatorCommitsFiringAndResolvedNotifications(t *testing.T) {
 	defer service.Close()
 	channel, err := service.CreateChannel(
 		ctx,
+		project.Slug,
 		ChannelInput{Type: "webhook", Name: "native", Config: map[string]any{"url": endpoint.URL}},
 	)
 	if err != nil {
@@ -539,7 +540,10 @@ func TestNativeEvaluatorPreservesInhibitedAndSilenceDoesNotSpamPeer(t *testing.T
 		t.Fatal(err)
 	}
 	channel, err := store.CreateNotificationChannel(ctx, meta.NotificationChannelCreate{
-		Type: "webhook", Name: "inhibit-hook", Config: map[string]any{"url": "https://example.invalid"},
+		ProjectSlug: project.Slug,
+		Type:        "webhook",
+		Name:        "inhibit-hook",
+		Config:      map[string]any{"url": "https://example.invalid"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -823,7 +827,10 @@ func TestNativeEvaluatorRespectsStormThreshold(t *testing.T) {
 		t.Fatal(err)
 	}
 	channel, err := store.CreateNotificationChannel(ctx, meta.NotificationChannelCreate{
-		Type: "webhook", Name: "storm-hook", Config: map[string]any{"url": "https://example.invalid"},
+		ProjectSlug: project.Slug,
+		Type:        "webhook",
+		Name:        "storm-hook",
+		Config:      map[string]any{"url": "https://example.invalid"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -927,7 +934,7 @@ func TestUpdateAlertRuleExpressionAndDisableDeliverResolvedOnce(t *testing.T) {
 	})
 	defer service.Close()
 
-	channel, err := service.CreateChannel(ctx, ChannelInput{
+	channel, err := service.CreateChannel(ctx, project.Slug, ChannelInput{
 		Type: "webhook", Name: "update-resolve-hook", Config: map[string]any{"url": endpoint.URL},
 	})
 	if err != nil {
@@ -1013,7 +1020,10 @@ func TestNativeEvaluatorRefreshesRuleAfterLeaseAcquisition(t *testing.T) {
 			t.Fatal(err)
 		}
 		channel, err := store.CreateNotificationChannel(ctx, meta.NotificationChannelCreate{
-			Type: "webhook", Name: "refresh-hook", Config: map[string]any{"url": "https://example.invalid/hook"},
+			ProjectSlug: project.Slug,
+			Type:        "webhook",
+			Name:        "refresh-hook",
+			Config:      map[string]any{"url": "https://example.invalid/hook"},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -1764,7 +1774,10 @@ func TestNativeEvaluatorRuleEvaluationInterval(t *testing.T) {
 			t.Fatal(err)
 		}
 		channel, err := store.CreateNotificationChannel(ctx, meta.NotificationChannelCreate{
-			Type: "webhook", Name: "wake-hook", Config: map[string]any{"url": "https://example.invalid/hook"},
+			ProjectSlug: project.Slug,
+			Type:        "webhook",
+			Name:        "wake-hook",
+			Config:      map[string]any{"url": "https://example.invalid/hook"},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -1863,7 +1876,10 @@ func TestNativeEvaluatorRuleEvaluationInterval(t *testing.T) {
 			t.Fatal(err)
 		}
 		channel, err := store.CreateNotificationChannel(ctx, meta.NotificationChannelCreate{
-			Type: "webhook", Name: "wake-slack-hook", Config: map[string]any{"url": "https://example.invalid/hook"},
+			ProjectSlug: project.Slug,
+			Type:        "webhook",
+			Name:        "wake-slack-hook",
+			Config:      map[string]any{"url": "https://example.invalid/hook"},
 		})
 		if err != nil {
 			t.Fatal(err)

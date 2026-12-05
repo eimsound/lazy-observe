@@ -14,6 +14,7 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/alertrule"
 	"github.com/eimsound/lazy-observe/internal/db/ent/notificationchannel"
 	"github.com/eimsound/lazy-observe/internal/db/ent/predicate"
+	"github.com/eimsound/lazy-observe/internal/db/ent/project"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectalertconfig"
 )
 
@@ -84,6 +85,25 @@ func (_u *NotificationChannelUpdate) SetUpdatedAt(v time.Time) *NotificationChan
 	return _u
 }
 
+// SetProjectID sets the "project_id" field.
+func (_u *NotificationChannelUpdate) SetProjectID(v int) *NotificationChannelUpdate {
+	_u.mutation.SetProjectID(v)
+	return _u
+}
+
+// SetNillableProjectID sets the "project_id" field if the given value is not nil.
+func (_u *NotificationChannelUpdate) SetNillableProjectID(v *int) *NotificationChannelUpdate {
+	if v != nil {
+		_u.SetProjectID(*v)
+	}
+	return _u
+}
+
+// SetProject sets the "project" edge to the Project entity.
+func (_u *NotificationChannelUpdate) SetProject(v *Project) *NotificationChannelUpdate {
+	return _u.SetProjectID(v.ID)
+}
+
 // AddRuleIDs adds the "rules" edge to the AlertRule entity by IDs.
 func (_u *NotificationChannelUpdate) AddRuleIDs(ids ...int) *NotificationChannelUpdate {
 	_u.mutation.AddRuleIDs(ids...)
@@ -117,6 +137,12 @@ func (_u *NotificationChannelUpdate) AddProjectAlertConfigs(v ...*ProjectAlertCo
 // Mutation returns the NotificationChannelMutation object of the builder.
 func (_u *NotificationChannelUpdate) Mutation() *NotificationChannelMutation {
 	return _u.mutation
+}
+
+// ClearProject clears the "project" edge to the Project entity.
+func (_u *NotificationChannelUpdate) ClearProject() *NotificationChannelUpdate {
+	_u.mutation.ClearProject()
+	return _u
 }
 
 // ClearRules clears all "rules" edges to the AlertRule entity.
@@ -209,6 +235,9 @@ func (_u *NotificationChannelUpdate) check() error {
 			return &ValidationError{Name: "name", err: fmt.Errorf(`ent: validator failed for field "NotificationChannel.name": %w`, err)}
 		}
 	}
+	if _u.mutation.ProjectCleared() && len(_u.mutation.ProjectIDs()) > 0 {
+		return errors.New(`ent: clearing a required unique edge "NotificationChannel.project"`)
+	}
 	return nil
 }
 
@@ -238,6 +267,35 @@ func (_u *NotificationChannelUpdate) sqlSave(ctx context.Context) (_node int, er
 	}
 	if value, ok := _u.mutation.UpdatedAt(); ok {
 		_spec.SetField(notificationchannel.FieldUpdatedAt, field.TypeTime, value)
+	}
+	if _u.mutation.ProjectCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2O,
+			Inverse: true,
+			Table:   notificationchannel.ProjectTable,
+			Columns: []string{notificationchannel.ProjectColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(project.FieldID, field.TypeInt),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.ProjectIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2O,
+			Inverse: true,
+			Table:   notificationchannel.ProjectTable,
+			Columns: []string{notificationchannel.ProjectColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(project.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
 	}
 	if _u.mutation.RulesCleared() {
 		edge := &sqlgraph.EdgeSpec{
@@ -403,6 +461,25 @@ func (_u *NotificationChannelUpdateOne) SetUpdatedAt(v time.Time) *NotificationC
 	return _u
 }
 
+// SetProjectID sets the "project_id" field.
+func (_u *NotificationChannelUpdateOne) SetProjectID(v int) *NotificationChannelUpdateOne {
+	_u.mutation.SetProjectID(v)
+	return _u
+}
+
+// SetNillableProjectID sets the "project_id" field if the given value is not nil.
+func (_u *NotificationChannelUpdateOne) SetNillableProjectID(v *int) *NotificationChannelUpdateOne {
+	if v != nil {
+		_u.SetProjectID(*v)
+	}
+	return _u
+}
+
+// SetProject sets the "project" edge to the Project entity.
+func (_u *NotificationChannelUpdateOne) SetProject(v *Project) *NotificationChannelUpdateOne {
+	return _u.SetProjectID(v.ID)
+}
+
 // AddRuleIDs adds the "rules" edge to the AlertRule entity by IDs.
 func (_u *NotificationChannelUpdateOne) AddRuleIDs(ids ...int) *NotificationChannelUpdateOne {
 	_u.mutation.AddRuleIDs(ids...)
@@ -436,6 +513,12 @@ func (_u *NotificationChannelUpdateOne) AddProjectAlertConfigs(v ...*ProjectAler
 // Mutation returns the NotificationChannelMutation object of the builder.
 func (_u *NotificationChannelUpdateOne) Mutation() *NotificationChannelMutation {
 	return _u.mutation
+}
+
+// ClearProject clears the "project" edge to the Project entity.
+func (_u *NotificationChannelUpdateOne) ClearProject() *NotificationChannelUpdateOne {
+	_u.mutation.ClearProject()
+	return _u
 }
 
 // ClearRules clears all "rules" edges to the AlertRule entity.
@@ -541,6 +624,9 @@ func (_u *NotificationChannelUpdateOne) check() error {
 			return &ValidationError{Name: "name", err: fmt.Errorf(`ent: validator failed for field "NotificationChannel.name": %w`, err)}
 		}
 	}
+	if _u.mutation.ProjectCleared() && len(_u.mutation.ProjectIDs()) > 0 {
+		return errors.New(`ent: clearing a required unique edge "NotificationChannel.project"`)
+	}
 	return nil
 }
 
@@ -587,6 +673,35 @@ func (_u *NotificationChannelUpdateOne) sqlSave(ctx context.Context) (_node *Not
 	}
 	if value, ok := _u.mutation.UpdatedAt(); ok {
 		_spec.SetField(notificationchannel.FieldUpdatedAt, field.TypeTime, value)
+	}
+	if _u.mutation.ProjectCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2O,
+			Inverse: true,
+			Table:   notificationchannel.ProjectTable,
+			Columns: []string{notificationchannel.ProjectColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(project.FieldID, field.TypeInt),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.ProjectIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2O,
+			Inverse: true,
+			Table:   notificationchannel.ProjectTable,
+			Columns: []string{notificationchannel.ProjectColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(project.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
 	}
 	if _u.mutation.RulesCleared() {
 		edge := &sqlgraph.EdgeSpec{

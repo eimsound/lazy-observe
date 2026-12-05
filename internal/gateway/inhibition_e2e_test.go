@@ -53,6 +53,7 @@ func TestInhibitionPipelineRealStoreAndRBAC(t *testing.T) {
 	t.Cleanup(alerts.Close)
 	channel, err := alerts.CreateChannel(
 		ctx,
+		"inhibition",
 		alert.ChannelInput{Type: "webhook", Name: "inhibition-webhook", Config: map[string]any{"url": webhook.URL}},
 	)
 	if err != nil {

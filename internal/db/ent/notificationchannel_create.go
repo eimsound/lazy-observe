@@ -12,6 +12,7 @@ import (
 	"entgo.io/ent/schema/field"
 	"github.com/eimsound/lazy-observe/internal/db/ent/alertrule"
 	"github.com/eimsound/lazy-observe/internal/db/ent/notificationchannel"
+	"github.com/eimsound/lazy-observe/internal/db/ent/project"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectalertconfig"
 )
 
@@ -80,6 +81,17 @@ func (_c *NotificationChannelCreate) SetNillableUpdatedAt(v *time.Time) *Notific
 		_c.SetUpdatedAt(*v)
 	}
 	return _c
+}
+
+// SetProjectID sets the "project_id" field.
+func (_c *NotificationChannelCreate) SetProjectID(v int) *NotificationChannelCreate {
+	_c.mutation.SetProjectID(v)
+	return _c
+}
+
+// SetProject sets the "project" edge to the Project entity.
+func (_c *NotificationChannelCreate) SetProject(v *Project) *NotificationChannelCreate {
+	return _c.SetProjectID(v.ID)
 }
 
 // AddRuleIDs adds the "rules" edge to the AlertRule entity by IDs.
@@ -195,6 +207,12 @@ func (_c *NotificationChannelCreate) check() error {
 	if _, ok := _c.mutation.UpdatedAt(); !ok {
 		return &ValidationError{Name: "updated_at", err: errors.New(`ent: missing required field "NotificationChannel.updated_at"`)}
 	}
+	if _, ok := _c.mutation.ProjectID(); !ok {
+		return &ValidationError{Name: "project_id", err: errors.New(`ent: missing required field "NotificationChannel.project_id"`)}
+	}
+	if len(_c.mutation.ProjectIDs()) == 0 {
+		return &ValidationError{Name: "project", err: errors.New(`ent: missing required edge "NotificationChannel.project"`)}
+	}
 	return nil
 }
 
@@ -244,6 +262,23 @@ func (_c *NotificationChannelCreate) createSpec() (*NotificationChannel, *sqlgra
 	if value, ok := _c.mutation.UpdatedAt(); ok {
 		_spec.SetField(notificationchannel.FieldUpdatedAt, field.TypeTime, value)
 		_node.UpdatedAt = value
+	}
+	if nodes := _c.mutation.ProjectIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2O,
+			Inverse: true,
+			Table:   notificationchannel.ProjectTable,
+			Columns: []string{notificationchannel.ProjectColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(project.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_node.ProjectID = nodes[0]
+		_spec.Edges = append(_spec.Edges, edge)
 	}
 	if nodes := _c.mutation.RulesIDs(); len(nodes) > 0 {
 		edge := &sqlgraph.EdgeSpec{

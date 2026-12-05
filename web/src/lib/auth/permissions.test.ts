@@ -34,17 +34,18 @@ const SRC_ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const REPO_ROOT = resolve(SRC_ROOT, "../..");
 
 test("fine-grained RBAC capability matrix distinguishes admin, member, and viewer", () => {
-  // Channels: PR #229 opens read-only minimal summary to member, write stays admin-only.
+  // Channels: member and admin have read/write/test access within the active project; viewer is denied.
   assert.equal(hasCapability("admin", "channels:read"), true);
   assert.equal(hasCapability("member", "channels:read"), true);
   assert.equal(hasCapability("viewer", "channels:read"), false);
   assert.equal(canReadChannels("member"), true);
 
   assert.equal(hasCapability("admin", "channels:write"), true);
-  assert.equal(hasCapability("member", "channels:write"), false);
+  assert.equal(hasCapability("member", "channels:write"), true);
   assert.equal(hasCapability("viewer", "channels:write"), false);
   assert.equal(canManageChannels("admin"), true);
-  assert.equal(canManageChannels("member"), false);
+  assert.equal(canManageChannels("member"), true);
+  assert.equal(canManageChannels("viewer"), false);
 
   // Alerting rules / silences / notifications / project alert-config: member+
   assert.equal(hasCapability("viewer", "alerts:events:read"), true);
@@ -206,12 +207,12 @@ test("frontend capability matrix matches real Go RBAC routes in internal/gateway
     }
   }
 
-  // Explicitly assert PR #229 contract: GET /api/channels is member, writes are admin.
+  // Project-scoped channels: member+ can read, write, and test within their project.
   assert.equal(realRoutes.get("GET /api/channels"), "member");
   assert.equal(CAPABILITY_MIN_ROLE["channels:read"], "member");
-  assert.equal(realRoutes.get("POST /api/channels"), "admin");
-  assert.equal(realRoutes.get("POST /api/channels/:id/test"), "admin");
-  assert.equal(CAPABILITY_MIN_ROLE["channels:write"], "admin");
+  assert.equal(realRoutes.get("POST /api/channels"), "member");
+  assert.equal(realRoutes.get("POST /api/channels/:id/test"), "member");
+  assert.equal(CAPABILITY_MIN_ROLE["channels:write"], "member");
 
   // Project alert config requires member+ for both read and write (Issue #370).
   assert.equal(realRoutes.get("GET /api/projects/:id/alert-config"), "member");

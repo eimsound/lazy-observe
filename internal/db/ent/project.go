@@ -36,6 +36,8 @@ type ProjectEdges struct {
 	APITokens []*ProjectAPIToken `json:"api_tokens,omitempty"`
 	// SourceMapUploadTokens holds the value of the source_map_upload_tokens edge.
 	SourceMapUploadTokens []*SourceMapUploadToken `json:"source_map_upload_tokens,omitempty"`
+	// NotificationChannels holds the value of the notification_channels edge.
+	NotificationChannels []*NotificationChannel `json:"notification_channels,omitempty"`
 	// AlertRules holds the value of the alert_rules edge.
 	AlertRules []*AlertRule `json:"alert_rules,omitempty"`
 	// Silences holds the value of the silences edge.
@@ -66,7 +68,7 @@ type ProjectEdges struct {
 	UserAPITokenProjects []*UserAPITokenProject `json:"user_api_token_projects,omitempty"`
 	// loadedTypes holds the information for reporting if a
 	// type was loaded (or requested) in eager-loading or not.
-	loadedTypes [16]bool
+	loadedTypes [17]bool
 }
 
 // APITokensOrErr returns the APITokens value or an error if the edge
@@ -87,10 +89,19 @@ func (e ProjectEdges) SourceMapUploadTokensOrErr() ([]*SourceMapUploadToken, err
 	return nil, &NotLoadedError{edge: "source_map_upload_tokens"}
 }
 
+// NotificationChannelsOrErr returns the NotificationChannels value or an error if the edge
+// was not loaded in eager-loading.
+func (e ProjectEdges) NotificationChannelsOrErr() ([]*NotificationChannel, error) {
+	if e.loadedTypes[2] {
+		return e.NotificationChannels, nil
+	}
+	return nil, &NotLoadedError{edge: "notification_channels"}
+}
+
 // AlertRulesOrErr returns the AlertRules value or an error if the edge
 // was not loaded in eager-loading.
 func (e ProjectEdges) AlertRulesOrErr() ([]*AlertRule, error) {
-	if e.loadedTypes[2] {
+	if e.loadedTypes[3] {
 		return e.AlertRules, nil
 	}
 	return nil, &NotLoadedError{edge: "alert_rules"}
@@ -99,7 +110,7 @@ func (e ProjectEdges) AlertRulesOrErr() ([]*AlertRule, error) {
 // SilencesOrErr returns the Silences value or an error if the edge
 // was not loaded in eager-loading.
 func (e ProjectEdges) SilencesOrErr() ([]*Silence, error) {
-	if e.loadedTypes[3] {
+	if e.loadedTypes[4] {
 		return e.Silences, nil
 	}
 	return nil, &NotLoadedError{edge: "silences"}
@@ -108,7 +119,7 @@ func (e ProjectEdges) SilencesOrErr() ([]*Silence, error) {
 // InhibitionRulesOrErr returns the InhibitionRules value or an error if the edge
 // was not loaded in eager-loading.
 func (e ProjectEdges) InhibitionRulesOrErr() ([]*InhibitionRule, error) {
-	if e.loadedTypes[4] {
+	if e.loadedTypes[5] {
 		return e.InhibitionRules, nil
 	}
 	return nil, &NotLoadedError{edge: "inhibition_rules"}
@@ -117,7 +128,7 @@ func (e ProjectEdges) InhibitionRulesOrErr() ([]*InhibitionRule, error) {
 // IssuesOrErr returns the Issues value or an error if the edge
 // was not loaded in eager-loading.
 func (e ProjectEdges) IssuesOrErr() ([]*Issue, error) {
-	if e.loadedTypes[5] {
+	if e.loadedTypes[6] {
 		return e.Issues, nil
 	}
 	return nil, &NotLoadedError{edge: "issues"}
@@ -126,7 +137,7 @@ func (e ProjectEdges) IssuesOrErr() ([]*Issue, error) {
 // ReplaySessionsOrErr returns the ReplaySessions value or an error if the edge
 // was not loaded in eager-loading.
 func (e ProjectEdges) ReplaySessionsOrErr() ([]*ReplaySession, error) {
-	if e.loadedTypes[6] {
+	if e.loadedTypes[7] {
 		return e.ReplaySessions, nil
 	}
 	return nil, &NotLoadedError{edge: "replay_sessions"}
@@ -135,7 +146,7 @@ func (e ProjectEdges) ReplaySessionsOrErr() ([]*ReplaySession, error) {
 // ReplaySegmentsOrErr returns the ReplaySegments value or an error if the edge
 // was not loaded in eager-loading.
 func (e ProjectEdges) ReplaySegmentsOrErr() ([]*ReplaySegment, error) {
-	if e.loadedTypes[7] {
+	if e.loadedTypes[8] {
 		return e.ReplaySegments, nil
 	}
 	return nil, &NotLoadedError{edge: "replay_segments"}
@@ -144,7 +155,7 @@ func (e ProjectEdges) ReplaySegmentsOrErr() ([]*ReplaySegment, error) {
 // SourceMapArtifactsOrErr returns the SourceMapArtifacts value or an error if the edge
 // was not loaded in eager-loading.
 func (e ProjectEdges) SourceMapArtifactsOrErr() ([]*SourceMapArtifact, error) {
-	if e.loadedTypes[8] {
+	if e.loadedTypes[9] {
 		return e.SourceMapArtifacts, nil
 	}
 	return nil, &NotLoadedError{edge: "source_map_artifacts"}
@@ -155,7 +166,7 @@ func (e ProjectEdges) SourceMapArtifactsOrErr() ([]*SourceMapArtifact, error) {
 func (e ProjectEdges) AlertConfigOrErr() (*ProjectAlertConfig, error) {
 	if e.AlertConfig != nil {
 		return e.AlertConfig, nil
-	} else if e.loadedTypes[9] {
+	} else if e.loadedTypes[10] {
 		return nil, &NotFoundError{label: projectalertconfig.Label}
 	}
 	return nil, &NotLoadedError{edge: "alert_config"}
@@ -164,7 +175,7 @@ func (e ProjectEdges) AlertConfigOrErr() (*ProjectAlertConfig, error) {
 // ScrapeTargetsOrErr returns the ScrapeTargets value or an error if the edge
 // was not loaded in eager-loading.
 func (e ProjectEdges) ScrapeTargetsOrErr() ([]*ScrapeTarget, error) {
-	if e.loadedTypes[10] {
+	if e.loadedTypes[11] {
 		return e.ScrapeTargets, nil
 	}
 	return nil, &NotLoadedError{edge: "scrape_targets"}
@@ -173,7 +184,7 @@ func (e ProjectEdges) ScrapeTargetsOrErr() ([]*ScrapeTarget, error) {
 // ProfileMetasOrErr returns the ProfileMetas value or an error if the edge
 // was not loaded in eager-loading.
 func (e ProjectEdges) ProfileMetasOrErr() ([]*ProfileMeta, error) {
-	if e.loadedTypes[11] {
+	if e.loadedTypes[12] {
 		return e.ProfileMetas, nil
 	}
 	return nil, &NotLoadedError{edge: "profile_metas"}
@@ -182,7 +193,7 @@ func (e ProjectEdges) ProfileMetasOrErr() ([]*ProfileMeta, error) {
 // TelemetryInboxOrErr returns the TelemetryInbox value or an error if the edge
 // was not loaded in eager-loading.
 func (e ProjectEdges) TelemetryInboxOrErr() ([]*TelemetryInbox, error) {
-	if e.loadedTypes[12] {
+	if e.loadedTypes[13] {
 		return e.TelemetryInbox, nil
 	}
 	return nil, &NotLoadedError{edge: "telemetry_inbox"}
@@ -191,7 +202,7 @@ func (e ProjectEdges) TelemetryInboxOrErr() ([]*TelemetryInbox, error) {
 // IssueLifecycleEventsOrErr returns the IssueLifecycleEvents value or an error if the edge
 // was not loaded in eager-loading.
 func (e ProjectEdges) IssueLifecycleEventsOrErr() ([]*IssueLifecycleEvent, error) {
-	if e.loadedTypes[13] {
+	if e.loadedTypes[14] {
 		return e.IssueLifecycleEvents, nil
 	}
 	return nil, &NotLoadedError{edge: "issue_lifecycle_events"}
@@ -200,7 +211,7 @@ func (e ProjectEdges) IssueLifecycleEventsOrErr() ([]*IssueLifecycleEvent, error
 // ProjectMembersOrErr returns the ProjectMembers value or an error if the edge
 // was not loaded in eager-loading.
 func (e ProjectEdges) ProjectMembersOrErr() ([]*ProjectMember, error) {
-	if e.loadedTypes[14] {
+	if e.loadedTypes[15] {
 		return e.ProjectMembers, nil
 	}
 	return nil, &NotLoadedError{edge: "project_members"}
@@ -209,7 +220,7 @@ func (e ProjectEdges) ProjectMembersOrErr() ([]*ProjectMember, error) {
 // UserAPITokenProjectsOrErr returns the UserAPITokenProjects value or an error if the edge
 // was not loaded in eager-loading.
 func (e ProjectEdges) UserAPITokenProjectsOrErr() ([]*UserAPITokenProject, error) {
-	if e.loadedTypes[15] {
+	if e.loadedTypes[16] {
 		return e.UserAPITokenProjects, nil
 	}
 	return nil, &NotLoadedError{edge: "user_api_token_projects"}
@@ -286,6 +297,11 @@ func (_m *Project) QueryAPITokens() *ProjectAPITokenQuery {
 // QuerySourceMapUploadTokens queries the "source_map_upload_tokens" edge of the Project entity.
 func (_m *Project) QuerySourceMapUploadTokens() *SourceMapUploadTokenQuery {
 	return NewProjectClient(_m.config).QuerySourceMapUploadTokens(_m)
+}
+
+// QueryNotificationChannels queries the "notification_channels" edge of the Project entity.
+func (_m *Project) QueryNotificationChannels() *NotificationChannelQuery {
+	return NewProjectClient(_m.config).QueryNotificationChannels(_m)
 }
 
 // QueryAlertRules queries the "alert_rules" edge of the Project entity.

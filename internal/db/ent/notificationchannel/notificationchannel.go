@@ -27,12 +27,23 @@ const (
 	FieldCreatedAt = "created_at"
 	// FieldUpdatedAt holds the string denoting the updated_at field in the database.
 	FieldUpdatedAt = "updated_at"
+	// FieldProjectID holds the string denoting the project_id field in the database.
+	FieldProjectID = "project_id"
+	// EdgeProject holds the string denoting the project edge name in mutations.
+	EdgeProject = "project"
 	// EdgeRules holds the string denoting the rules edge name in mutations.
 	EdgeRules = "rules"
 	// EdgeProjectAlertConfigs holds the string denoting the project_alert_configs edge name in mutations.
 	EdgeProjectAlertConfigs = "project_alert_configs"
 	// Table holds the table name of the notificationchannel in the database.
 	Table = "notification_channels"
+	// ProjectTable is the table that holds the project relation/edge.
+	ProjectTable = "notification_channels"
+	// ProjectInverseTable is the table name for the Project entity.
+	// It exists in this package in order to avoid circular dependency with the "project" package.
+	ProjectInverseTable = "projects"
+	// ProjectColumn is the table column denoting the project relation/edge.
+	ProjectColumn = "project_id"
 	// RulesTable is the table that holds the rules relation/edge. The primary key declared below.
 	RulesTable = "alert_rule_channels"
 	// RulesInverseTable is the table name for the AlertRule entity.
@@ -54,6 +65,7 @@ var Columns = []string{
 	FieldEnabled,
 	FieldCreatedAt,
 	FieldUpdatedAt,
+	FieldProjectID,
 }
 
 var (
@@ -150,6 +162,18 @@ func ByUpdatedAt(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldUpdatedAt, opts...).ToFunc()
 }
 
+// ByProjectID orders the results by the project_id field.
+func ByProjectID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldProjectID, opts...).ToFunc()
+}
+
+// ByProjectField orders the results by project field.
+func ByProjectField(field string, opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newProjectStep(), sql.OrderByField(field, opts...))
+	}
+}
+
 // ByRulesCount orders the results by rules count.
 func ByRulesCount(opts ...sql.OrderTermOption) OrderOption {
 	return func(s *sql.Selector) {
@@ -176,6 +200,13 @@ func ByProjectAlertConfigs(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOpti
 	return func(s *sql.Selector) {
 		sqlgraph.OrderByNeighborTerms(s, newProjectAlertConfigsStep(), append([]sql.OrderTerm{term}, terms...)...)
 	}
+}
+func newProjectStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(ProjectInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.M2O, true, ProjectTable, ProjectColumn),
+	)
 }
 func newRulesStep() *sqlgraph.Step {
 	return sqlgraph.NewStep(

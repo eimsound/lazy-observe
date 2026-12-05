@@ -356,7 +356,7 @@ func (s *Service) validateAndNormalize(ctx context.Context, in Input, partial bo
 
 func (s *Service) validateTargetDestination(ctx context.Context, u *url.URL, port int) error {
 	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
-	if isCloudMetadataHostname(host) {
+	if outbound.IsCloudMetadataHostname(host) {
 		return fmt.Errorf("%w: target host %q is blocked by outbound policy", ErrInvalidTarget, host)
 	}
 	if _, err := outbound.ValidateURL(u.String(), s.outboundPolicy); err != nil {
@@ -391,15 +391,6 @@ func (s *Service) validateTargetDestination(ctx context.Context, u *url.URL, por
 		}
 	}
 	return nil
-}
-
-func isCloudMetadataHostname(host string) bool {
-	switch host {
-	case "metadata", "metadata.google.internal", "metadata.goog", "instance-data", "instance-data.ec2.internal":
-		return true
-	default:
-		return false
-	}
 }
 
 func nonNilLabels(labels map[string]string) map[string]string {

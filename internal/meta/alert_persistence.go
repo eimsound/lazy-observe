@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"entgo.io/ent/dialect"
@@ -194,32 +195,188 @@ func (s *Store) AlertPolicySnapshot(
 	return snapshot, nil
 }
 
+func validateProjectNotificationChannelIDsTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	dbDialect string,
+	projectID int,
+	channelIDs []int,
+) ([]int, error) {
+	if len(channelIDs) == 0 {
+		return nil, nil
+	}
+	unique := make([]int, 0, len(channelIDs))
+	seen := make(map[int]struct{}, len(channelIDs))
+	for _, id := range channelIDs {
+		if id <= 0 {
+			return nil, fmt.Errorf("%w: invalid notification channel id %d", ErrInvalidProjectChannel, id)
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	channelProjects := make(map[int]int, len(unique))
+	const batchSize = 500
+	for start := 0; start < len(unique); start += batchSize {
+		end := min(start+batchSize, len(unique))
+		if err := loadChannelProjectsBatchTx(ctx, tx, dbDialect, unique[start:end], channelProjects); err != nil {
+			return nil, err
+		}
+	}
+	for _, id := range unique {
+		ownerProjectID, ok := channelProjects[id]
+		if !ok || ownerProjectID != projectID {
+			return nil, fmt.Errorf(
+				"%w: channel %d does not belong to project %d",
+				ErrInvalidProjectChannel,
+				id,
+				projectID,
+			)
+		}
+	}
+	return unique, nil
+}
+
+func loadChannelProjectsBatchTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	dbDialect string,
+	batch []int,
+	dst map[int]int,
+) error {
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(batch)), ",")
+	args := make([]any, 0, len(batch))
+	for _, id := range batch {
+		args = append(args, id)
+	}
+	rows, err := tx.QueryContext(
+		ctx,
+		bind(dbDialect, `SELECT id, project_id FROM notification_channels WHERE id IN (`+placeholders+`)`),
+		args...,
+	)
+	if err != nil {
+		return fmt.Errorf("validate project notification channels: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id, ownerProjectID int
+		if err := rows.Scan(&id, &ownerProjectID); err != nil {
+			return fmt.Errorf("scan project notification channel: %w", err)
+		}
+		dst[id] = ownerProjectID
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate project notification channels: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) CreateAlertRule(ctx context.Context, input AlertRuleCreate) (AlertRuleView, error) {
-	projectRow, err := s.client.Project.Query().Where(project.SlugEQ(input.ProjectSlug)).Only(ctx)
-	if err != nil {
-		return AlertRuleView{}, err
+	if strings.TrimSpace(input.Name) == "" {
+		return AlertRuleView{}, fmt.Errorf("alert rule name is required: %w", errConstraint)
 	}
-	create := s.client.AlertRule.Create().
-		SetProjectID(projectRow.ID).
-		SetName(input.Name).
-		SetSignal(alertrule.Signal(input.Signal)).
-		SetEvaluationEngine(alertrule.EvaluationEngineNative).
-		SetExpr(input.Expression).
-		SetFor(input.For).
-		SetEvaluationInterval(input.EvaluationInterval).
-		SetRepeatInterval(input.RepeatInterval).
-		SetSeverity(input.Severity).
-		SetLabels(nonNilStringMap(input.Labels)).
-		SetAnnotations(nonNilStringMap(input.Annotations)).
-		AddChannelIDs(input.ChannelIDs...)
+	if strings.TrimSpace(input.Expression) == "" {
+		return AlertRuleView{}, fmt.Errorf("alert rule expr is required: %w", errConstraint)
+	}
+	signal := input.Signal
+	if signal == "" {
+		signal = string(alertrule.SignalMetrics)
+	}
+	if signal != string(alertrule.SignalMetrics) && signal != string(alertrule.SignalLogs) {
+		return AlertRuleView{}, fmt.Errorf("invalid alert rule signal %q: %w", signal, errConstraint)
+	}
+	forDur := input.For
+	if forDur == "" {
+		forDur = alertrule.DefaultFor
+	}
+	severity := input.Severity
+	if severity == "" {
+		severity = alertrule.DefaultSeverity
+	}
+	enabled := alertrule.DefaultEnabled
 	if input.Enabled != nil {
-		create.SetEnabled(*input.Enabled)
+		enabled = *input.Enabled
 	}
-	row, err := create.Save(ctx)
+	labelsRaw, err := json.Marshal(nonNilStringMap(input.Labels))
+	if err != nil {
+		return AlertRuleView{}, fmt.Errorf("encode alert rule labels: %w", err)
+	}
+	annotationsRaw, err := json.Marshal(nonNilStringMap(input.Annotations))
+	if err != nil {
+		return AlertRuleView{}, fmt.Errorf("encode alert rule annotations: %w", err)
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return AlertRuleView{}, fmt.Errorf("begin alert rule create: %w", err)
+	}
+	defer tx.Rollback()
+
+	var projectID int
+	if err := tx.QueryRowContext(
+		ctx,
+		bind(s.dialect, `SELECT id FROM projects WHERE slug = ?`),
+		input.ProjectSlug,
+	).Scan(&projectID); errors.Is(err, sql.ErrNoRows) {
+		return AlertRuleView{}, &NotFoundError{Label: project.Label}
+	} else if err != nil {
+		return AlertRuleView{}, fmt.Errorf("lookup project for alert rule create: %w", err)
+	}
+
+	channelIDs, err := validateProjectNotificationChannelIDsTx(ctx, tx, s.dialect, projectID, input.ChannelIDs)
 	if err != nil {
 		return AlertRuleView{}, err
 	}
-	return s.AlertRuleByID(ctx, row.ID)
+
+	now := time.Now().UTC()
+	var ruleID int
+	if err := tx.QueryRowContext(
+		ctx,
+		bind(
+			s.dialect,
+			`INSERT INTO alert_rules(
+				name, signal, evaluation_engine, expr, "for", evaluation_interval, repeat_interval,
+				severity, labels, annotations, enabled, created_at, updated_at, project_id
+			) VALUES (?, ?, 'native', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			RETURNING id`,
+		),
+		input.Name,
+		signal,
+		input.Expression,
+		forDur,
+		input.EvaluationInterval,
+		input.RepeatInterval,
+		severity,
+		string(labelsRaw),
+		string(annotationsRaw),
+		enabled,
+		now,
+		now,
+		projectID,
+	).Scan(&ruleID); err != nil {
+		return AlertRuleView{}, err
+	}
+
+	for _, channelID := range channelIDs {
+		if _, err := tx.ExecContext(
+			ctx,
+			bind(
+				s.dialect,
+				`INSERT INTO alert_rule_channels(alert_rule_id, notification_channel_id) VALUES (?, ?)`,
+			),
+			ruleID,
+			channelID,
+		); err != nil {
+			return AlertRuleView{}, fmt.Errorf("link alert rule channel %d: %w", channelID, err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return AlertRuleView{}, fmt.Errorf("commit alert rule create: %w", err)
+	}
+	return s.AlertRuleByID(ctx, ruleID)
 }
 
 // AlertRuleByID loads the latest persisted alert rule by ID without project
@@ -265,7 +422,7 @@ func (s *Store) UpdateAlertRule(
 	}
 	defer tx.Rollback()
 
-	selectQuery := `SELECT r.name, r.signal, r.evaluation_engine, r.expr, r."for", r.evaluation_interval, r.repeat_interval,
+	selectQuery := `SELECT r.project_id, r.name, r.signal, r.evaluation_engine, r.expr, r."for", r.evaluation_interval, r.repeat_interval,
 		r.severity, r.labels, r.annotations, r.enabled
 		FROM alert_rules AS r
 		JOIN projects AS p ON p.id = r.project_id
@@ -274,17 +431,32 @@ func (s *Store) UpdateAlertRule(
 		selectQuery += ` FOR UPDATE OF r`
 	}
 	var (
+		projectID                                                                      int
 		name, signal, evalEngine, expr, forDur, evalInterval, repeatInterval, severity string
 		labelsRaw, annotationsRaw                                                      []byte
 		enabled                                                                        bool
 	)
 	if err := tx.QueryRowContext(ctx, bind(s.dialect, selectQuery), id, projectSlug).Scan(
-		&name, &signal, &evalEngine, &expr, &forDur, &evalInterval, &repeatInterval, &severity, &labelsRaw, &annotationsRaw,
+		&projectID, &name, &signal, &evalEngine, &expr, &forDur, &evalInterval, &repeatInterval, &severity, &labelsRaw, &annotationsRaw,
 		&enabled,
 	); errors.Is(err, sql.ErrNoRows) {
 		return AlertRuleView{}, &NotFoundError{Label: alertrule.Label}
 	} else if err != nil {
 		return AlertRuleView{}, fmt.Errorf("load alert rule for update: %w", err)
+	}
+
+	var validatedChannelIDs []int
+	if input.ChannelIDs != nil {
+		validatedChannelIDs, err = validateProjectNotificationChannelIDsTx(
+			ctx,
+			tx,
+			s.dialect,
+			projectID,
+			*input.ChannelIDs,
+		)
+		if err != nil {
+			return AlertRuleView{}, err
+		}
 	}
 
 	oldExpr, oldSignal, oldEnabled := expr, signal, enabled
@@ -356,12 +528,7 @@ func (s *Store) UpdateAlertRule(
 		); err != nil {
 			return AlertRuleView{}, fmt.Errorf("clear alert rule channels: %w", err)
 		}
-		seen := make(map[int]struct{}, len(*input.ChannelIDs))
-		for _, channelID := range *input.ChannelIDs {
-			if _, dup := seen[channelID]; dup {
-				continue
-			}
-			seen[channelID] = struct{}{}
+		for _, channelID := range validatedChannelIDs {
 			if _, err := tx.ExecContext(
 				ctx,
 				bind(

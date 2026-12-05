@@ -138,16 +138,6 @@ type notificationChannelResponse struct {
 	UpdatedAt string         `json:"updated_at"`
 }
 
-// notificationChannelSummaryResponse is the minimal read-only projection exposed
-// to non-admin members who need to bind alert rules or project alert configs to
-// existing channels without seeing any channel config, URLs, hosts, or secrets.
-type notificationChannelSummaryResponse struct {
-	ID      string `json:"id"`
-	Type    string `json:"type"`
-	Name    string `json:"name"`
-	Enabled bool   `json:"enabled"`
-}
-
 type silenceResponse struct {
 	ID        string          `json:"id"`
 	Matchers  []alert.Matcher `json:"matchers"`
@@ -270,21 +260,6 @@ func toNotificationChannelResponses(values []meta.NotificationChannelView) []not
 	out := make([]notificationChannelResponse, 0, len(values))
 	for _, value := range values {
 		out = append(out, toNotificationChannelResponse(value))
-	}
-	return out
-}
-
-func toNotificationChannelSummaryResponses(
-	values []meta.NotificationChannelView,
-) []notificationChannelSummaryResponse {
-	out := make([]notificationChannelSummaryResponse, 0, len(values))
-	for _, value := range values {
-		out = append(out, notificationChannelSummaryResponse{
-			ID:      strconv.Itoa(value.ID),
-			Type:    value.Type,
-			Name:    value.Name,
-			Enabled: value.Enabled,
-		})
 	}
 	return out
 }
@@ -503,17 +478,34 @@ func (g *Gateway) deleteAlertRule(c fiber.Ctx) error {
 	return c.SendStatus(fiber.StatusNoContent)
 }
 
+func channelChangedFields(in alert.ChannelInput) []string {
+	fields := make([]string, 0, 4)
+	if strings.TrimSpace(in.Type) != "" {
+		fields = append(fields, "type")
+	}
+	if strings.TrimSpace(in.Name) != "" {
+		fields = append(fields, "name")
+	}
+	if in.Config != nil {
+		fields = append(fields, "config")
+	}
+	if in.Enabled != nil {
+		fields = append(fields, "enabled")
+	}
+	return fields
+}
+
 func (g *Gateway) listChannels(c fiber.Ctx) error {
 	if g.alertingUnavailable(c) {
 		return nil
 	}
-	v, e := g.alerts.ListChannels(c.Context())
+	proj, ok := sessionProject(c)
+	if !ok {
+		return nil
+	}
+	v, e := g.alerts.ListChannels(c.Context(), proj.Slug)
 	if e != nil {
 		return apiError(c, e)
-	}
-	u, _ := c.Locals(userLocal).(meta.UserInfo)
-	if u.Role != meta.RoleAdmin {
-		return c.JSON(toNotificationChannelSummaryResponses(v))
 	}
 	return c.JSON(toNotificationChannelResponses(v))
 }
@@ -522,7 +514,16 @@ func (g *Gateway) createChannel(c fiber.Ctx) error {
 	if g.alertingUnavailable(c) {
 		return nil
 	}
-	audit := auditEvent{Action: "notification_channel.create", TargetType: "notification_channel"}
+	proj, ok := sessionProject(c)
+	if !ok {
+		return nil
+	}
+	audit := auditEvent{
+		Action:      "notification_channel.create",
+		TargetType:  "notification_channel",
+		ProjectID:   proj.ID,
+		ProjectSlug: proj.Slug,
+	}
 	defer func() {
 		if !audit.Success && audit.FailureReason == "" {
 			audit.FailureReason = "create_failed"
@@ -535,7 +536,7 @@ func (g *Gateway) createChannel(c fiber.Ctx) error {
 		return badRequest(c)
 	}
 	audit.TargetName = strings.TrimSpace(in.Name)
-	v, e := g.alerts.CreateChannel(c.Context(), in)
+	v, e := g.alerts.CreateChannel(c.Context(), proj.Slug, in)
 	if e != nil {
 		audit.FailureReason = alertFailureReason(e, "create_failed")
 		return alertAPIError(c, e)
@@ -554,7 +555,17 @@ func (g *Gateway) updateChannel(c fiber.Ctx) error {
 	if g.alertingUnavailable(c) {
 		return nil
 	}
-	audit := auditEvent{Action: "notification_channel.update", TargetType: "notification_channel", TargetID: id}
+	proj, ok := sessionProject(c)
+	if !ok {
+		return nil
+	}
+	audit := auditEvent{
+		Action:      "notification_channel.update",
+		TargetType:  "notification_channel",
+		TargetID:    id,
+		ProjectID:   proj.ID,
+		ProjectSlug: proj.Slug,
+	}
 	defer func() {
 		if !audit.Success && audit.FailureReason == "" {
 			audit.FailureReason = "update_failed"
@@ -567,7 +578,8 @@ func (g *Gateway) updateChannel(c fiber.Ctx) error {
 		return badRequest(c)
 	}
 	audit.TargetName = strings.TrimSpace(in.Name)
-	v, e := g.alerts.UpdateChannel(c.Context(), id, in)
+	audit.ChangedFields = channelChangedFields(in)
+	v, e := g.alerts.UpdateChannel(c.Context(), proj.Slug, id, in)
 	if e != nil {
 		audit.FailureReason = alertFailureReason(e, "update_failed")
 		return alertAPIError(c, e)
@@ -586,14 +598,24 @@ func (g *Gateway) deleteChannel(c fiber.Ctx) error {
 	if g.alertingUnavailable(c) {
 		return nil
 	}
-	audit := auditEvent{Action: "notification_channel.delete", TargetType: "notification_channel", TargetID: id}
+	proj, ok := sessionProject(c)
+	if !ok {
+		return nil
+	}
+	audit := auditEvent{
+		Action:      "notification_channel.delete",
+		TargetType:  "notification_channel",
+		TargetID:    id,
+		ProjectID:   proj.ID,
+		ProjectSlug: proj.Slug,
+	}
 	defer func() {
 		if !audit.Success && audit.FailureReason == "" {
 			audit.FailureReason = "delete_failed"
 		}
 		g.auditManagement(c, audit)
 	}()
-	if e := g.alerts.DeleteChannel(c.Context(), id); e != nil {
+	if e := g.alerts.DeleteChannel(c.Context(), proj.Slug, id); e != nil {
 		audit.FailureReason = alertFailureReason(e, "delete_failed")
 		return apiError(c, e)
 	}
@@ -609,14 +631,24 @@ func (g *Gateway) testChannel(c fiber.Ctx) error {
 	if g.alertingUnavailable(c) {
 		return nil
 	}
-	audit := auditEvent{Action: "notification_channel.test", TargetType: "notification_channel", TargetID: id}
+	proj, ok := sessionProject(c)
+	if !ok {
+		return nil
+	}
+	audit := auditEvent{
+		Action:      "notification_channel.test",
+		TargetType:  "notification_channel",
+		TargetID:    id,
+		ProjectID:   proj.ID,
+		ProjectSlug: proj.Slug,
+	}
 	defer func() {
 		if !audit.Success && audit.FailureReason == "" {
 			audit.FailureReason = "test_failed"
 		}
 		g.auditManagement(c, audit)
 	}()
-	if e := g.alerts.TestChannel(c.Context(), id); e != nil {
+	if e := g.alerts.TestChannel(c.Context(), proj.Slug, id); e != nil {
 		if meta.IsNotFound(e) {
 			audit.FailureReason = "not_found"
 			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "not found"})

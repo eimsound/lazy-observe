@@ -290,7 +290,7 @@ func TestCrossTrackNativeRuleInhibitsPlatformAlertAndUnblocksOnDelete(t *testing
 	})
 	defer svc.Close()
 
-	ch, err := svc.CreateChannel(ctx, ChannelInput{
+	ch, err := svc.CreateChannel(ctx, project.Slug, ChannelInput{
 		Type: "webhook", Name: "unified-hook", Config: map[string]any{"url": webhook.URL},
 	})
 	if err != nil {
@@ -496,7 +496,10 @@ func TestEvaluatorObservabilityLastErrorLeaseLossAndOutboxDepth(t *testing.T) {
 
 	// 4. Service.Diagnostics aggregates evaluator, outbox depth, and matcher cache stats.
 	ch, err := store.CreateNotificationChannel(ctx, meta.NotificationChannelCreate{
-		Type: "webhook", Name: "diag-hook", Config: map[string]any{"url": "https://example.invalid/hook"},
+		ProjectSlug: project.Slug,
+		Type:        "webhook",
+		Name:        "diag-hook",
+		Config:      map[string]any{"url": "https://example.invalid/hook"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -572,10 +575,24 @@ func TestServiceCentralizedDomainValidation(t *testing.T) {
 	}
 
 	// Channel validation: unsupported type and blank name rejected in service layer.
-	if _, err := svc.CreateChannel(ctx, ChannelInput{Type: "pagerduty", Name: "x"}); !errors.Is(err, ErrInvalidInput) {
+	if _, err := svc.CreateChannel(
+		ctx,
+		project.Slug,
+		ChannelInput{Type: "pagerduty", Name: "x"},
+	); !errors.Is(
+		err,
+		ErrInvalidInput,
+	) {
 		t.Fatalf("CreateChannel unsupported type err=%v want ErrInvalidInput", err)
 	}
-	if _, err := svc.CreateChannel(ctx, ChannelInput{Type: "webhook", Name: "  "}); !errors.Is(err, ErrInvalidInput) {
+	if _, err := svc.CreateChannel(
+		ctx,
+		project.Slug,
+		ChannelInput{Type: "webhook", Name: "  "},
+	); !errors.Is(
+		err,
+		ErrInvalidInput,
+	) {
 		t.Fatalf("CreateChannel blank name err=%v want ErrInvalidInput", err)
 	}
 

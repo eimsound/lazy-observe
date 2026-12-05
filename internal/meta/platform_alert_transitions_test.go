@@ -208,9 +208,10 @@ func TestPlatformAlertTransitionsExclusiveHeadClaim(t *testing.T) {
 			t.Fatal(err)
 		}
 		ch, err := store.CreateNotificationChannel(ctx, NotificationChannelCreate{
-			Type:   "webhook",
-			Name:   "claim-hook",
-			Config: map[string]any{"url": "https://example.invalid/hook"},
+			ProjectSlug: p1.Slug,
+			Type:        "webhook",
+			Name:        "claim-hook",
+			Config:      map[string]any{"url": "https://example.invalid/hook"},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -364,9 +365,10 @@ func TestPlatformAlertTransitionsExpiredLeaseTakeoverAndFencing(t *testing.T) {
 			t.Fatal(err)
 		}
 		ch, err := store.CreateNotificationChannel(ctx, NotificationChannelCreate{
-			Type:   "webhook",
-			Name:   "fence-hook",
-			Config: map[string]any{"url": "https://example.invalid/hook"},
+			ProjectSlug: project.Slug,
+			Type:        "webhook",
+			Name:        "fence-hook",
+			Config:      map[string]any{"url": "https://example.invalid/hook"},
 		})
 		if err != nil {
 			t.Fatal(err)
