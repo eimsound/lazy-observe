@@ -204,7 +204,7 @@ Jaeger JSON 契约。检索页 `src/routes/traces-page.tsx`、详情页 `src/rou
 - **事件（`alert-events-page.tsx`，`/alerts`）**：`GET /api/alerts?status=`；分段过滤（全部/触发中/已恢复）、severity 徽章、label chips、起止时间、活跃计数徽章、30s 轮询。
 - **规则（`alert-rules-page.tsx`，`/alerts/rules`）**：`/api/alert-rules` CRUD。表单含 name/expr(PromQL Textarea)/for/severity/labels+annotations(`common/kv-editor.tsx`)/渠道多选/enabled 开关，带必填校验；列表行内 enabled 开关即时切换、编辑/删除。
 - **静默（`silences-page.tsx`，`/alerts/silences`）**：`/api/silences` CRUD。matcher 编辑器（name/op `=`|`=~`/value 增删）、`datetime-local` 起止时间（本地时区 ↔ ISO）、备注；按 `ends_at` 分「生效中/已过期」两区，剩余/结束时长用 `format.ts#formatDurationShort`。
-- **渠道（`channels-page.tsx`，`/alerts/channels`）**：`/api/channels` CRUD + `POST /:id/test`。5 类型（webhook/feishu/dingtalk/wecom/email）各有 `CHANNEL_FIELDS` 配置字段描述符驱动的动态表单；测试发送按钮内联反馈成功/失败（mock：无有效接收地址 → 失败态）。
+- **渠道（`channels-page.tsx`，`/alerts/channels`）**：项目级 `/api/channels` CRUD + `POST /:id/test`（项目成员 `member` 及以上可读写与测试）。5 类型（webhook/feishu/dingtalk/wecom/email）各有 `CHANNEL_FIELDS` 配置字段描述符驱动的动态表单；测试发送按钮内联反馈成功/失败（mock：无有效接收地址 → 失败态）。
 - **共享**：`components/alerts/severity.tsx`（`SeverityBadge/StatusBadge/LabelChips`，severity 复用 `--level-*` 语义色）。
 
 ## ★ 总览（`overview-page.tsx`，`/`）

@@ -22,6 +22,7 @@ test("project-scoped business pages remount cleanly when switching projects", ()
     "/alerts/rules",
     "/alerts/silences",
     "/alerts/inhibitions",
+    "/alerts/channels",
     "/alerts/notifications",
     "/alerts/settings",
     "/accountx",
@@ -48,7 +49,6 @@ test("global management pages and URL-synced workspaces keep a stable layout key
     "/settings/diagnostics",
     "/settings/ai",
     "/alerts",
-    "/alerts/channels",
     "/logs",
     "/metrics",
     "/traces",
@@ -71,7 +71,6 @@ test("isGlobalProjectRoute permits account and instance settings without an acti
     "/settings/audit",
     "/settings/diagnostics",
     "/settings/ai",
-    "/alerts/channels",
   ]) {
     assert.equal(isGlobalProjectRoute(path), true, `${path} should be accessible with 0 projects`);
   }
@@ -93,6 +92,7 @@ test("isGlobalProjectRoute permits account and instance settings without an acti
     "/alerts/rules",
     "/alerts/silences",
     "/alerts/inhibitions",
+    "/alerts/channels",
     "/alerts/notifications",
     "/alerts/settings",
     "/accountx",

@@ -386,6 +386,10 @@ func TestAuditWarnOnPersistFailureAndNewAuditedRoutes(t *testing.T) {
 	for _, ev := range persisted {
 		if ev.Success {
 			seen[ev.Action] = true
+			if strings.HasPrefix(ev.Action, "notification_channel.") &&
+				(ev.ProjectID != project.ID || ev.ProjectSlug != project.Slug) {
+				t.Fatalf("channel audit %s missing project scope: %+v", ev.Action, ev)
+			}
 		}
 	}
 	for _, wantAction := range []string{

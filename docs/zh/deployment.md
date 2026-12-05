@@ -157,6 +157,7 @@ cp config.example.yaml config.yaml
 | `security.trusted_proxies` | `[]` | 可信反向代理 IP 或 CIDR 列表，用于读取 `X-Forwarded-For` 计算客户端限流 IP |
 | `security.secret_key_file` | 空 | 平台 AES-256-GCM 密钥文件路径；留空使用 `<data_dir>/secret.key` |
 | `security.admin_password_file` | 空 | 运维托管的首次 `admin` 密码文件路径 |
+| `security.outbound_allowlist` | `[]` | 从出站 SSRF 内网/回环拦截中显式豁免的 CIDR、主机名或 `host:port` 列表，作用于抓取目标、通知渠道（含项目内 `member` 管理与测试的渠道）和 AI 端点；链路本地地址与云元数据地址始终拦截 |
 | `ai.pricing_file` | 空 | 可选静态 LLM Token 定价覆写文件路径 |
 
 ### 首次管理员密码
@@ -273,7 +274,7 @@ AI 功能默认关闭，仅管理员可在 **系统 → AI 设置** 中配置 Pr
 - **规则告警**：单条告警指向 `<external_url>/alerts?fingerprint=<fp>&project=<slug>`；聚合多条告警指向 `<external_url>/alerts?project=<slug>&rule=<rule>`
 - **告警风暴**：`<external_url>/alerts?project=<slug>&status=firing`
 - **错误率突增**（`error_rate_spike`）：`<external_url>/issues?project=<slug>`
-- **通知渠道测试**：`<external_url>/alerts/channels`
+- **通知渠道测试**：`<external_url>/alerts/channels?project=<slug>`（缺少项目标识时回退 `<external_url>/alerts/channels`）
 
 各渠道渲染形式：
 
@@ -344,7 +345,7 @@ Standalone 模式下，指标、日志与链路的保留周期由外部存储自
 - 浏览器会话 Cookie（`lss_...`）；
 - 用户 API Token（`lou_...`），通过 `Authorization: Bearer ...` 传递，并配合 `X-LO-Project: <slug>` 指定目标项目。未传该请求头时项目作用域接口默认目标为 `default` 项目。
 
-全局账号角色只有 `admin` 与 `user` 两档。所有项目（包含 `default` 与 `lazy-observe`）对普通 `user` 均采用显式授权（通过项目成员分配 `member` 或 `viewer`；未授权返回 `403 project_forbidden`，项目不存在返回 `404 project_not_found`），而 `GET /api/system/info` 在任意已登录账号无项目权限时仍可读。在 **账户设置 → 个人 API Token**（右上角用户菜单，`/account`）中创建用户 API Token，明文仅展示一次。对应的 HTTP 接口为 `POST /api/auth/tokens`（需携带会话 Cookie 与 `X-CSRF-Token` 双重提交头），并可选传入 `project_scope: "selected_projects"` 与 `project_ids` 将 Token 限制到当前可访问的项目子集（生效范围始终取用户当前可访问项目与 `project_ids` 的交集，所绑项目全部删除时严格降为 0 个项目，fail-closed）。用户 API Token 继承签发用户的全局角色及目标项目中的有效角色；但 `selected_projects` 作用域的 `lou_` Token 即使由全局 `admin` 签发，在全局管理员端点（`/api/users*`、`/api/audit`、`/api/ai/settings`、`POST /api/ai/test`、`POST /api/projects`、全局通知渠道变更/测试、`/api/system/error-inbox` 与 `/metrics`）上也会被拒绝（返回 `403 project_forbidden`）。
+全局账号角色只有 `admin` 与 `user` 两档。所有项目（包含 `default` 与 `lazy-observe`）对普通 `user` 均采用显式授权（通过项目成员分配 `member` 或 `viewer`；未授权返回 `403 project_forbidden`，项目不存在返回 `404 project_not_found`），而 `GET /api/system/info` 在任意已登录账号无项目权限时仍可读。在 **账户设置 → 个人 API Token**（右上角用户菜单，`/account`）中创建用户 API Token，明文仅展示一次。对应的 HTTP 接口为 `POST /api/auth/tokens`（需携带会话 Cookie 与 `X-CSRF-Token` 双重提交头），并可选传入 `project_scope: "selected_projects"` 与 `project_ids` 将 Token 限制到当前可访问的项目子集（生效范围始终取用户当前可访问项目与 `project_ids` 的交集，所绑项目全部删除时严格降为 0 个项目，fail-closed）。用户 API Token 继承签发用户的全局角色及目标项目中的有效角色；但 `selected_projects` 作用域的 `lou_` Token 即使由全局 `admin` 签发，在全局管理员端点（`/api/users*`、`/api/audit`、`/api/ai/settings`、`POST /api/ai/test`、`POST /api/projects`、`/api/system/error-inbox` 与 `/metrics`）上也会被拒绝（返回 `403 project_forbidden`）。通知渠道（`/api/channels*`）按项目隔离并允许项目内 `member` 与全局 `admin` 管理及测试；若需允许渠道或测试发送触达内网地址，仍须由实例级 `security.outbound_allowlist` 显式放行（默认拦截回环、内网、链路本地与云元数据地址）。
 
 ### Prometheus 兼容查询
 

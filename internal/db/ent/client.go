@@ -1561,6 +1561,22 @@ func (c *NotificationChannelClient) GetX(ctx context.Context, id int) *Notificat
 	return obj
 }
 
+// QueryProject queries the project edge of a NotificationChannel.
+func (c *NotificationChannelClient) QueryProject(_m *NotificationChannel) *ProjectQuery {
+	query := (&ProjectClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(notificationchannel.Table, notificationchannel.FieldID, id),
+			sqlgraph.To(project.Table, project.FieldID),
+			sqlgraph.Edge(sqlgraph.M2O, true, notificationchannel.ProjectTable, notificationchannel.ProjectColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
 // QueryRules queries the rules edge of a NotificationChannel.
 func (c *NotificationChannelClient) QueryRules(_m *NotificationChannel) *AlertRuleQuery {
 	query := (&AlertRuleClient{config: c.config}).Query()
@@ -2033,6 +2049,22 @@ func (c *ProjectClient) QuerySourceMapUploadTokens(_m *Project) *SourceMapUpload
 			sqlgraph.From(project.Table, project.FieldID, id),
 			sqlgraph.To(sourcemapuploadtoken.Table, sourcemapuploadtoken.FieldID),
 			sqlgraph.Edge(sqlgraph.O2M, false, project.SourceMapUploadTokensTable, project.SourceMapUploadTokensColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// QueryNotificationChannels queries the notification_channels edge of a Project.
+func (c *ProjectClient) QueryNotificationChannels(_m *Project) *NotificationChannelQuery {
+	query := (&NotificationChannelClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(project.Table, project.FieldID, id),
+			sqlgraph.To(notificationchannel.Table, notificationchannel.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, project.NotificationChannelsTable, project.NotificationChannelsColumn),
 		)
 		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
 		return fromV, nil

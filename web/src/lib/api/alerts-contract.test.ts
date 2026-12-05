@@ -16,10 +16,14 @@ import {
   normalizeSilenceList,
 } from "./alerts-contract.ts";
 import {
+  createChannel,
   createInhibitionRule,
+  deleteChannel,
   deleteInhibitionRule,
+  listChannels,
   listInhibitionRules,
   testChannel,
+  updateChannel,
   updateInhibitionRule,
 } from "./alerts.ts";
 import { ApiError } from "./client.ts";
@@ -58,45 +62,49 @@ afterEach(() => {
   }
 });
 
-test("GET /api/channels accepts both member minimal read-only projection and admin redacted config", () => {
-  // Exact Go notificationChannelSummaryResponse (member role, PR #229):
-  // intentionally omits `config`, `created_at`, `updated_at`.
-  const memberWire = [
-    { id: "1", type: "webhook", name: "Ops Webhook", enabled: true },
-    { id: "2", type: "email", name: "On-call Email", enabled: false },
-  ];
-  assert.deepEqual(normalizeChannelList(memberWire), [
+test("GET /api/channels returns redacted config for both member and admin and keeps defensive field defaults", () => {
+  // Unified Go notificationChannelResponse (member and admin share redacted config):
+  const redactedWire = [
     {
       id: "1",
       type: "webhook",
       name: "Ops Webhook",
+      config: { url: "https://hooks.example.com/lo/ops", secret: "[REDACTED]" },
+      enabled: true,
+      created_at: "2026-11-21T00:00:00Z",
+      updated_at: "2026-11-21T00:05:00Z",
+    },
+    {
+      id: "2",
+      type: "email",
+      name: "On-call Email",
+      config: { host: "smtp.example.com", port: "587", from: "a@example.com", to: "b@example.com", password: "[REDACTED]" },
+      enabled: false,
+      created_at: "2026-11-21T00:00:00Z",
+      updated_at: "2026-11-21T00:05:00Z",
+    },
+  ];
+  assert.deepEqual(normalizeChannelList(redactedWire), [
+    redactedWire[0],
+    {
+      ...redactedWire[1],
+      type: "smtp",
+    },
+  ]);
+
+  // Defensive compatibility when optional config or timestamp fields are absent:
+  assert.deepEqual(
+    normalizeChannel({ id: "3", type: "webhook", name: "Minimal", enabled: true }),
+    {
+      id: "3",
+      type: "webhook",
+      name: "Minimal",
       config: {},
       enabled: true,
       created_at: "",
       updated_at: "",
     },
-    {
-      id: "2",
-      type: "smtp",
-      name: "On-call Email",
-      config: {},
-      enabled: false,
-      created_at: "",
-      updated_at: "",
-    },
-  ]);
-
-  // Exact Go notificationChannelResponse (admin role, redacted secrets):
-  const adminWire = {
-    id: "1",
-    type: "webhook",
-    name: "Ops Webhook",
-    config: { url: "https://hooks.example.com/lo/ops", secret: "[REDACTED]" },
-    enabled: true,
-    created_at: "2026-11-21T00:00:00Z",
-    updated_at: "2026-11-21T00:05:00Z",
-  };
-  assert.deepEqual(normalizeChannel(adminWire), adminWire);
+  );
   assert.throws(() => normalizeChannel({ id: "1", type: "pagerduty", name: "Bad", enabled: true }), /channel\.type/);
 });
 
@@ -498,4 +506,88 @@ test("repeatIntervalProblem mirrors the server's 1m–7d whole-second bounds", (
   for (const out of ["0s", "59s", "7d1s", "8d", "1m500ms"]) {
     assert.equal(repeatIntervalProblem(out), "range", out);
   }
+});
+
+test("channels API forwards X-LO-Project and normalizes redacted config", async () => {
+  installBrowserOrigin();
+  const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      calls.push({ url, init });
+      if (url.endsWith("/test")) {
+        return new Response(JSON.stringify({ ok: true, message: "sent" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (init?.method === "POST" || init?.method === "PATCH") {
+        return new Response(
+          JSON.stringify({
+            id: 7,
+            type: "webhook",
+            name: init.method === "PATCH" ? "Updated" : "Hook",
+            config: { url: "https://hooks.example.com/hook", secret: "[REDACTED]" },
+            enabled: true,
+            created_at: "2026-11-21T00:00:00Z",
+            updated_at: "2026-11-21T00:01:00Z",
+          }),
+          { status: init.method === "POST" ? 201 : 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (init?.method === "DELETE") {
+        return new Response(null, { status: 204 });
+      }
+      return new Response(
+        JSON.stringify([
+          {
+            id: 7,
+            type: "webhook",
+            name: "Hook",
+            config: { url: "https://hooks.example.com/hook", secret: "[REDACTED]" },
+            enabled: true,
+            created_at: "2026-11-21T00:00:00Z",
+            updated_at: "2026-11-21T00:01:00Z",
+          },
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }),
+  );
+
+  const headerOf = (init: RequestInit | undefined, name: string): string | undefined => {
+    const headers = init?.headers as Record<string, string> | undefined;
+    return headers?.[name];
+  };
+
+  const listed = await listChannels(undefined, "proj-alpha");
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].config.secret, "[REDACTED]");
+  assert.equal(headerOf(calls[0].init, "X-LO-Project"), "proj-alpha");
+
+  const created = await createChannel(
+    { name: "Hook", type: "webhook", config: { url: "https://hooks.example.com/hook", secret: "s" }, enabled: true },
+    "proj-alpha",
+  );
+  assert.equal(created.id, "7");
+  assert.equal(created.config.secret, "[REDACTED]");
+  assert.equal(headerOf(calls[1].init, "X-LO-Project"), "proj-alpha");
+  assert.equal(headerOf(calls[1].init, "X-CSRF-Token"), "test-token");
+
+  const updated = await updateChannel(
+    "7",
+    { name: "Updated", type: "webhook", config: { url: "https://hooks.example.com/hook" }, enabled: true },
+    "proj-alpha",
+  );
+  assert.equal(updated.name, "Updated");
+  assert.equal(headerOf(calls[2].init, "X-LO-Project"), "proj-alpha");
+
+  const tested = await testChannel("7", "proj-alpha");
+  assert.deepEqual(tested, { ok: true, message: "sent" });
+  assert.equal(headerOf(calls[3].init, "X-LO-Project"), "proj-alpha");
+
+  await deleteChannel("7", "proj-alpha");
+  assert.equal(calls[4].init?.method, "DELETE");
+  assert.equal(headerOf(calls[4].init, "X-LO-Project"), "proj-alpha");
 });

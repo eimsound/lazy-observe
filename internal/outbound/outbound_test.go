@@ -46,6 +46,7 @@ func TestIsBlockedIPAndCheckIP(t *testing.T) {
 		"::1",
 		"fc00::1",
 		"fe80::1",
+		"fd00:ec2::254",
 		"ff02::1",
 		"::ffff:127.0.0.1",
 		"::ffff:169.254.169.254",
@@ -97,15 +98,17 @@ func TestAllowlistAndBlockedPlatformPorts(t *testing.T) {
 		t.Fatalf("allowlisted host ollama.internal:11434 rejected: %v", err)
 	}
 	// Hostname allowlist must never permit cloud metadata IP.
-	if err := policy.CheckIP(
-		netip.MustParseAddr("169.254.169.254"),
-		"ollama.internal",
-		11434,
-	); !errors.Is(
-		err,
-		ErrBlockedAddress,
-	) {
-		t.Fatalf("hostname allowlist must not allow metadata IP: %v", err)
+	for _, metaIP := range []string{"169.254.169.254", "fd00:ec2::254"} {
+		if err := policy.CheckIP(
+			netip.MustParseAddr(metaIP),
+			"ollama.internal",
+			11434,
+		); !errors.Is(
+			err,
+			ErrBlockedAddress,
+		) {
+			t.Fatalf("hostname allowlist must not allow metadata IP %s: %v", metaIP, err)
+		}
 	}
 	// Even with loopback CIDR allowlisted, blocked platform ports remain denied.
 	loopbackCIDR, err := ParseAllowlist([]string{"127.0.0.1/32"})
@@ -138,6 +141,12 @@ func TestNormalizePortAndValidateURL(t *testing.T) {
 		"http://127.0.0.1:8080/hook",
 		"http://localhost:8080/hook",
 		"http://169.254.169.254/latest/meta-data/",
+		"http://[fd00:ec2::254]/latest/meta-data/",
+		"http://metadata/computeMetadata/v1",
+		"http://metadata.google.internal./computeMetadata/v1",
+		"https://METADATA.GOOG/hook",
+		"http://instance-data/latest",
+		"http://instance-data.ec2.internal/latest",
 		"http://[::ffff:127.0.0.1]:8080/hook",
 		"http://10.0.0.1/hook",
 	}
@@ -149,6 +158,30 @@ func TestNormalizePortAndValidateURL(t *testing.T) {
 
 	if _, err := ValidateURL("https://hooks.example.com:443/notify", Policy{}); err != nil {
 		t.Fatalf("valid public URL rejected: %v", err)
+	}
+
+	// Cloud metadata hostnames must be rejected at config validation time without DNS,
+	// even if allowlisted or with AllowPrivate set in Policy.
+	for _, policy := range []Policy{
+		{},
+		{AllowPrivate: true},
+		{AllowedHosts: []AllowedHost{{Host: "metadata.google.internal"}}},
+	} {
+		for _, host := range []string{
+			"metadata",
+			"metadata.google.internal",
+			"metadata.google.internal.",
+			"METADATA.GOOG",
+			"instance-data",
+			"instance-data.ec2.internal",
+		} {
+			if _, err := ValidateURL("http://"+host+"/latest", policy); !errors.Is(err, ErrBlockedAddress) {
+				t.Errorf("ValidateURL(%q, %+v) err=%v want ErrBlockedAddress", host, policy, err)
+			}
+			if err := ValidateHostPort(host, 587, policy); !errors.Is(err, ErrBlockedAddress) {
+				t.Errorf("ValidateHostPort(%q, %+v) err=%v want ErrBlockedAddress", host, policy, err)
+			}
+		}
 	}
 }
 
@@ -181,6 +214,24 @@ func TestSafeDialerBlocksDNSRebindingAndDualRecords(t *testing.T) {
 	}
 	if resolver.calls != 0 {
 		t.Fatalf("resolver should not be called on invalid port, calls=%d", resolver.calls)
+	}
+
+	// Cloud metadata hostnames must be rejected during DialContext without invoking DNS.
+	for _, target := range []string{
+		"metadata:80",
+		"metadata.google.internal:80",
+		"metadata.google.internal.:443",
+		"METADATA.GOOG:443",
+		"instance-data:80",
+		"instance-data.ec2.internal:80",
+	} {
+		resolver.calls = 0
+		if _, err := dialer.DialContext(context.Background(), "tcp", target); !errors.Is(err, ErrBlockedAddress) {
+			t.Fatalf("metadata DialContext(%q) err=%v want ErrBlockedAddress", target, err)
+		}
+		if resolver.calls != 0 {
+			t.Fatalf("resolver should not be called for metadata host %q, calls=%d", target, resolver.calls)
+		}
 	}
 }
 

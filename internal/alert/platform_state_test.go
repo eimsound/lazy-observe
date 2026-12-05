@@ -54,7 +54,7 @@ func newSpikeHarness(t *testing.T, slug string) *spikeHarness {
 	}))
 	t.Cleanup(endpoint.Close)
 	channel, err := store.CreateNotificationChannel(ctx, meta.NotificationChannelCreate{
-		Type: "webhook", Name: slug + "-hook", Config: map[string]any{"url": endpoint.URL},
+		ProjectSlug: project.Slug, Type: "webhook", Name: slug + "-hook", Config: map[string]any{"url": endpoint.URL},
 	})
 	if err != nil {
 		t.Fatal(err)

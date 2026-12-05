@@ -501,10 +501,31 @@ func TestDeleteProjectCleansAlertLeasesStatesOutboxAndReplays(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		survivor, err := store.CreateProject(ctx, "Survivor", "survivor-full")
+		if err != nil {
+			t.Fatal(err)
+		}
 		ch, err := store.CreateNotificationChannel(ctx, NotificationChannelCreate{
-			Type: "webhook", Name: "doomed-hook", Config: map[string]any{"url": "https://example.invalid/hook"},
+			ProjectSlug: p.Slug,
+			Type:        "webhook",
+			Name:        "shared-hook-name",
+			Config:      map[string]any{"url": "https://example.invalid/hook"},
 		})
 		if err != nil {
+			t.Fatal(err)
+		}
+		survivorCh, err := store.CreateNotificationChannel(ctx, NotificationChannelCreate{
+			ProjectSlug: survivor.Slug,
+			Type:        "webhook",
+			Name:        "shared-hook-name",
+			Config:      map[string]any{"url": "https://example.invalid/survivor"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.PutProjectAlertConfig(ctx, p.ID, ProjectAlertConfigUpdate{
+			NewIssue: true, Regression: true, ChannelIDs: []int{ch.ID},
+		}); err != nil {
 			t.Fatal(err)
 		}
 		enabled := true
@@ -571,6 +592,34 @@ func TestDeleteProjectCleansAlertLeasesStatesOutboxAndReplays(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		if _, err := store.db.ExecContext(
+			ctx,
+			bind(
+				store.dialect,
+				`INSERT INTO notification_deliveries(channel_id, rule_id, status, error, attempts, created_at)
+				 VALUES (?, NULL, 'sent', '', 1, ?), (?, ?, 'sent', '', 1, ?)`,
+			),
+			ch.ID,
+			now,
+			ch.ID,
+			rule.ID,
+			now,
+		); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.db.ExecContext(
+			ctx,
+			bind(
+				store.dialect,
+				`INSERT INTO notification_deliveries(channel_id, rule_id, status, error, attempts, created_at)
+				 VALUES (?, NULL, 'sent', '', 1, ?)`,
+			),
+			survivorCh.ID,
+			now,
+		); err != nil {
+			t.Fatal(err)
+		}
+
 		if err := store.DeleteProject(ctx, p.ID); err != nil {
 			t.Fatalf("DeleteProject: %v", err)
 		}
@@ -579,6 +628,10 @@ func TestDeleteProjectCleansAlertLeasesStatesOutboxAndReplays(t *testing.T) {
 			query string
 			arg   int
 		}{
+			{"notification_channels", `SELECT COUNT(*) FROM notification_channels WHERE project_id = ?`, p.ID},
+			{"notification_deliveries", `SELECT COUNT(*) FROM notification_deliveries WHERE channel_id = ?`, ch.ID},
+			{"alert_rule_channels", `SELECT COUNT(*) FROM alert_rule_channels WHERE alert_rule_id = ?`, rule.ID},
+			{"project_alert_configs", `SELECT COUNT(*) FROM project_alert_configs WHERE project_id = ?`, p.ID},
 			{"alert_rule_leases", `SELECT COUNT(*) FROM alert_rule_leases WHERE rule_id = ?`, rule.ID},
 			{"alert_rule_states", `SELECT COUNT(*) FROM alert_rule_states WHERE rule_id = ?`, rule.ID},
 			{"notification_outbox", `SELECT COUNT(*) FROM notification_outbox WHERE project_id = ?`, p.ID},
@@ -595,6 +648,17 @@ func TestDeleteProjectCleansAlertLeasesStatesOutboxAndReplays(t *testing.T) {
 				t.Fatalf("%s retained %d rows after DeleteProject", check.table, count)
 			}
 		}
+		var survivorDeliveries int
+		if err := store.db.QueryRowContext(
+			ctx,
+			bind(store.dialect, `SELECT COUNT(*) FROM notification_deliveries WHERE channel_id = ?`),
+			survivorCh.ID,
+		).Scan(&survivorDeliveries); err != nil || survivorDeliveries != 1 {
+			t.Fatalf("survivor deliveries=%d err=%v want 1", survivorDeliveries, err)
+		}
+		if _, err := store.NotificationChannelForProject(ctx, survivor.Slug, survivorCh.ID); err != nil {
+			t.Fatalf("survivor channel unexpectedly deleted: %v", err)
+		}
 	})
 }
 
@@ -610,7 +674,10 @@ func TestBatchedRetentionDeletesAcrossBatchesAndNewTables(t *testing.T) {
 			t.Fatal(err)
 		}
 		ch, err := store.CreateNotificationChannel(ctx, NotificationChannelCreate{
-			Type: "webhook", Name: "retain-hook", Config: map[string]any{"url": "https://example.invalid/hook"},
+			ProjectSlug: p.Slug,
+			Type:        "webhook",
+			Name:        "retain-hook",
+			Config:      map[string]any{"url": "https://example.invalid/hook"},
 		})
 		if err != nil {
 			t.Fatal(err)

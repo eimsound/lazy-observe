@@ -11,6 +11,7 @@ import { listChannels } from "@/lib/api/alerts";
 import { useEffectiveRole } from "@/lib/auth/use-effective-role";
 import { hasCapability } from "@/lib/auth/permissions";
 import { useProject } from "@/lib/project/project-provider";
+import { useProjectQuery } from "@/lib/project/use-project-query";
 import { isForbiddenError } from "@/lib/api/errors";
 import { EmptyState } from "@/components/common/empty-state";
 import { HelpTip } from "@/components/common/help-tip";
@@ -85,9 +86,9 @@ function AlertConfigForm({ projectId }: { projectId: string }) {
     refetchOnWindowFocus: false,
     retry: false,
   });
-  const channels = useQuery({
+  const channels = useProjectQuery({
     queryKey: ["channels"],
-    queryFn: ({ signal }) => listChannels(signal),
+    queryFn: ({ signal, project: slug }) => listChannels(signal, slug),
     enabled: canReadChannels,
     refetchOnWindowFocus: false,
     retry: false,

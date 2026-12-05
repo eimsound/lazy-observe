@@ -153,9 +153,7 @@ export interface NotificationChannel {
   type: ChannelType;
   name: string;
   /**
-   * Present with redacted secret values (`[REDACTED]`) for admins; empty `{}`
-   * when normalized from the minimal member projection (`GET /api/channels`
-   * omits `config`, `created_at`, and `updated_at` for non-admin members).
+   * Channel configuration with secret values redacted (`[REDACTED]`).
    */
   config: Record<string, string>;
   enabled: boolean;
@@ -288,12 +286,8 @@ function normalizeChannelType(value: unknown, label: string): ChannelType {
 
 /**
  * Validates and normalizes `GET /api/channels`, `POST /api/channels`, and
- * `PATCH /api/channels/:id` responses (`internal/gateway/alert_api.go`).
- *
- * Accepts both:
- * - Admin full redacted projection (`notificationChannelResponse`)
- * - Member minimal read-only projection (`notificationChannelSummaryResponse`,
- *   which intentionally omits `config`, `created_at`, and `updated_at`).
+ * `PATCH /api/channels/:id` responses (`internal/gateway/alert_api.go`),
+ * all returning redacted `config` for project members and admins.
  */
 export function normalizeChannel(value: unknown): NotificationChannel {
   const raw = assertRecord(value, "notification channel");

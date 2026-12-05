@@ -83,7 +83,10 @@ func TestNotificationHistoryAndRequeue(t *testing.T) {
 		t.Fatal(err)
 	}
 	channel, err := store.CreateNotificationChannel(t.Context(), meta.NotificationChannelCreate{
-		Type: "webhook", Name: "webhook-1", Config: map[string]any{"url": "http://example.invalid/hook"},
+		ProjectSlug: project.Slug,
+		Type:        "webhook",
+		Name:        "webhook-1",
+		Config:      map[string]any{"url": "http://example.invalid/hook"},
 	})
 	if err != nil {
 		t.Fatal(err)

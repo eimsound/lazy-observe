@@ -115,7 +115,10 @@ func setupOrderingStore(t *testing.T, endpoint *orderingEndpoint) (*meta.Store, 
 		t.Fatal(err)
 	}
 	channel, err := store.CreateNotificationChannel(ctx, meta.NotificationChannelCreate{
-		Type: "webhook", Name: "ordering-hook", Config: map[string]any{"url": endpoint.server.URL},
+		ProjectSlug: project.Slug,
+		Type:        "webhook",
+		Name:        "ordering-hook",
+		Config:      map[string]any{"url": endpoint.server.URL},
 	})
 	if err != nil {
 		t.Fatal(err)

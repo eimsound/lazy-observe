@@ -73,7 +73,7 @@ export type {
 /**
  * Alerting API (A1). Fixed contract, endpoints under /api:
  *   /api/alert-rules       CRUD (project-scoped, member+)
- *   /api/channels          GET (member+ summary / admin redacted), write+test (admin)
+ *   /api/channels          CRUD + test (project-scoped, member+)
  *   /api/silences          CRUD (project-scoped, member+)
  *   /api/inhibition-rules  CRUD (project-scoped, member+)
  *   GET /api/alerts?status=firing|resolved  -> event list (project-scoped, viewer+)
@@ -121,40 +121,47 @@ export async function deleteRule(id: string, project?: string): Promise<void> {
 
 // ── channels ─────────────────────────────────────────────────────────────────
 
-export async function listChannels(signal?: AbortSignal): Promise<NotificationChannel[]> {
-  if (IS_MOCK) return delay([...(await loadMockAlerts()).mockChannels]);
-  const values = await apiGet<unknown>("/channels", { base: API_ROOT, signal });
+export async function listChannels(
+  signal?: AbortSignal,
+  project?: string,
+): Promise<NotificationChannel[]> {
+  if (IS_MOCK) return delay((await loadMockAlerts()).listMockChannels(project));
+  const values = await apiGet<unknown>("/channels", { base: API_ROOT, signal, project });
   return normalizeChannelList(values);
 }
 
-export async function createChannel(input: ChannelInput): Promise<NotificationChannel> {
-  if (IS_MOCK) return delay((await loadMockAlerts()).createMockChannel(input), 250);
+export async function createChannel(
+  input: ChannelInput,
+  project?: string,
+): Promise<NotificationChannel> {
+  if (IS_MOCK) return delay((await loadMockAlerts()).createMockChannel(input, project), 250);
   return normalizeChannel(
-    await apiSend<unknown>("POST", "/channels", input, { base: API_ROOT }),
+    await apiSend<unknown>("POST", "/channels", input, { base: API_ROOT, project }),
   );
 }
 
 export async function updateChannel(
   id: string,
   input: ChannelInput,
+  project?: string,
 ): Promise<NotificationChannel> {
-  if (IS_MOCK) return delay((await loadMockAlerts()).updateMockChannel(id, input), 250);
+  if (IS_MOCK) return delay((await loadMockAlerts()).updateMockChannel(id, input, project), 250);
   return normalizeChannel(
-    await apiSend<unknown>("PATCH", `/channels/${id}`, input, { base: API_ROOT }),
+    await apiSend<unknown>("PATCH", `/channels/${id}`, input, { base: API_ROOT, project }),
   );
 }
 
-export async function deleteChannel(id: string): Promise<void> {
+export async function deleteChannel(id: string, project?: string): Promise<void> {
   if (IS_MOCK) {
-    (await loadMockAlerts()).deleteMockChannel(id);
+    (await loadMockAlerts()).deleteMockChannel(id, project);
     return delay(undefined);
   }
-  await apiSend<void>("DELETE", `/channels/${id}`, undefined, { base: API_ROOT });
+  await apiSend<void>("DELETE", `/channels/${id}`, undefined, { base: API_ROOT, project });
 }
 
-export async function testChannel(id: string): Promise<ChannelTestResult> {
+export async function testChannel(id: string, project?: string): Promise<ChannelTestResult> {
   if (IS_MOCK) {
-    const ch = (await loadMockAlerts()).mockChannels.find((c) => c.id === id);
+    const ch = (await loadMockAlerts()).listMockChannels(project).find((c) => c.id === id);
     // A channel with no destination configured "fails" the test — exercises the
     // error path in the UI.
     const hasTarget = ch
@@ -170,6 +177,7 @@ export async function testChannel(id: string): Promise<ChannelTestResult> {
   return normalizeChannelTestResult(
     await apiSend<unknown>("POST", `/channels/${id}/test`, undefined, {
       base: API_ROOT,
+      project,
     }),
   );
 }

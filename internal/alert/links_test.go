@@ -43,14 +43,26 @@ func TestNotificationLinks(t *testing.T) {
 			wantAlert: []string{base + "/alerts?fingerprint=fp-1&project=alpha"},
 		},
 		{
-			name: "test channel notification ignores project and omits alert links",
+			name: "test channel notification includes project query and omits alert links",
 			base: base,
 			input: Notification{
-				Project: "test",
+				Project: "alpha",
 				Rule:    "test",
 				Status:  "firing",
 				Test:    true,
 				Alerts:  []Alert{{Status: "firing", Labels: map[string]string{"test": "true"}}},
+			},
+			wantTop:   base + "/alerts/channels?project=alpha",
+			wantAlert: []string{""},
+		},
+		{
+			name: "test channel notification without project omits query",
+			base: base,
+			input: Notification{
+				Rule:   "test",
+				Status: "firing",
+				Test:   true,
+				Alerts: []Alert{{Status: "firing", Labels: map[string]string{"test": "true"}}},
 			},
 			wantTop:   base + "/alerts/channels",
 			wantAlert: []string{""},

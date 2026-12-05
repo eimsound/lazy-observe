@@ -205,18 +205,6 @@ func TestRoutePolicyValidationPanicsOnInvalidCombinations(t *testing.T) {
 			policy: routePolicy{auth: authUser, role: roleAdmin},
 		},
 		{
-			name:   "projectScopeIfNonAdmin outside member route",
-			method: fiber.MethodGet,
-			path:   "/api/channels",
-			policy: routePolicy{auth: authUser, role: roleAny, projectScopeIfNonAdmin: true},
-		},
-		{
-			name:   "projectScopeIfNonAdmin combined with projectScope",
-			method: fiber.MethodGet,
-			path:   "/api/channels",
-			policy: routePolicy{auth: authUser, role: roleMember, projectScope: true, projectScopeIfNonAdmin: true},
-		},
-		{
 			name:   "roleMember without project scope",
 			method: fiber.MethodPost,
 			path:   "/api/no-project",
@@ -631,7 +619,7 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 							http.StatusForbidden,
 							"project_forbidden",
 						)
-					case ut.label == "unassigned" && (policy.projectScope || policy.projectIDParam || policy.projectScopeIfNonAdmin):
+					case ut.label == "unassigned" && (policy.projectScope || policy.projectIDParam):
 						assertDenied(
 							t,
 							"user token "+ut.label,
@@ -714,7 +702,7 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 					switch {
 					case policy.role == roleAdmin && sess.role != meta.RoleAdmin:
 						assertDenied(t, "session "+sess.label, status, code, body, http.StatusForbidden, "")
-					case sess.label == "unassigned" && (policy.projectScope || policy.projectIDParam || policy.projectScopeIfNonAdmin):
+					case sess.label == "unassigned" && (policy.projectScope || policy.projectIDParam):
 						assertDenied(
 							t,
 							"session "+sess.label,
@@ -790,32 +778,6 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 				assertDenied(
 					t,
 					"out-of-scope admin token",
-					status,
-					code,
-					body,
-					http.StatusForbidden,
-					"project_forbidden",
-				)
-			}
-			if policy.projectScopeIfNonAdmin {
-				status, code, body = doReq(
-					method,
-					target,
-					withBearer(memberToken, "does-not-exist-"+strconv.Itoa(project.ID)),
-				)
-				assertDenied(
-					t,
-					"unknown project (non-admin)",
-					status,
-					code,
-					body,
-					http.StatusNotFound,
-					"project_not_found",
-				)
-				status, code, body = doReq(method, target, withBearer(adminOutOfScopeToken, "default"))
-				assertDenied(
-					t,
-					"out-of-scope admin token (projectScopeIfNonAdmin)",
 					status,
 					code,
 					body,

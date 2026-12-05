@@ -259,6 +259,23 @@ func (w *OutboxWorker) deliver(ctx context.Context, item meta.NotificationOutbox
 		w.retry(ctx, item, fmt.Errorf("load notification channel: %w", err))
 		return
 	}
+	if channelRow.ProjectID != item.ProjectID {
+		slog.Error(
+			"notification channel project mismatch",
+			"outbox_id", item.ID,
+			"outbox_project_id", item.ProjectID,
+			"channel_id", item.ChannelID,
+			"channel_project_id", channelRow.ProjectID,
+		)
+		w.retryWithMaxAttempts(
+			ctx,
+			item,
+			errors.New("notification channel does not belong to notification project"),
+			time.Millisecond,
+			1,
+		)
+		return
+	}
 	if !channelRow.Enabled {
 		if err := w.store.CompleteNotification(ctx, item.ID, w.workerID); err != nil {
 			if errors.Is(err, meta.ErrNotificationOutboxClaimLost) {
@@ -341,8 +358,18 @@ func (w *OutboxWorker) retry(ctx context.Context, item meta.NotificationOutboxIt
 		slog.Error("calculate notification retry", "outbox_id", item.ID, "error", delayErr)
 		return
 	}
+	w.retryWithMaxAttempts(ctx, item, deliveryErr, delay, w.maxAttempts)
+}
+
+func (w *OutboxWorker) retryWithMaxAttempts(
+	ctx context.Context,
+	item meta.NotificationOutboxItem,
+	deliveryErr error,
+	delay time.Duration,
+	maxAttempts int,
+) {
 	safeMessage := outbound.SanitizeError(deliveryErr)
-	status, err := w.store.RetryNotification(ctx, item.ID, w.workerID, safeMessage, delay, w.maxAttempts)
+	status, err := w.store.RetryNotification(ctx, item.ID, w.workerID, safeMessage, delay, maxAttempts)
 	if err != nil {
 		if errors.Is(err, meta.ErrNotificationOutboxClaimLost) {
 			w.claimLostTotal.Add(1)
