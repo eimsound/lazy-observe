@@ -1310,33 +1310,33 @@ func (s *Store) CreateManagedUser(ctx context.Context, input ManagedUserCreate) 
 	return result, nil
 }
 
-func (s *Store) UpdateUser(ctx context.Context, id int, username, password, role string) (result UserInfo, err error) {
+func (s *Store) UpdateUser(ctx context.Context, id int, username, password, role string) (UserInfo, error) {
 	var hash string
 	if password != "" {
-		hash, err = HashPassword(password)
+		var err error
+		hash, err = HashPasswordContext(ctx, password)
 		if err != nil {
 			return UserInfo{}, err
 		}
 	}
-	if role != "" {
-		release, lockErr := s.acquireAdminRoleCoordination(ctx)
-		if lockErr != nil {
-			return UserInfo{}, lockErr
+	sqlTx, txClient, err := s.beginAdminRoleTx(ctx, role != "")
+	if err != nil {
+		return UserInfo{}, err
+	}
+	defer func() { _ = sqlTx.Rollback() }()
+
+	existing, err := txClient.User.Get(ctx, id)
+	if err != nil {
+		return UserInfo{}, err
+	}
+	demotingAdmin := existing.Role == user.RoleAdmin && role != "" && role != string(user.RoleAdmin)
+	if demotingAdmin {
+		if err := ensureNotLastAdminTx(ctx, txClient); err != nil {
+			return UserInfo{}, err
 		}
-		defer func() { err = errors.Join(err, release()) }()
-	}
-	tx, err := s.client.Tx(ctx)
-	if err != nil {
-		return UserInfo{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	existing, err := tx.User.Get(ctx, id)
-	if err != nil {
-		return UserInfo{}, err
 	}
 
-	b := tx.User.UpdateOneID(id)
+	b := txClient.User.UpdateOneID(id)
 	if username != "" {
 		b.SetUsername(username)
 	}
@@ -1350,13 +1350,13 @@ func (s *Store) UpdateUser(ctx context.Context, id int, username, password, role
 	if err != nil {
 		return UserInfo{}, err
 	}
-	clearMemberships := role == RoleAdmin || (existing.Role == user.RoleAdmin && role != "" && role != RoleAdmin)
+	clearMemberships := role == RoleAdmin || demotingAdmin
 	if clearMemberships {
-		if _, err := tx.ProjectMember.Delete().Where(projectmember.UserIDEQ(id)).Exec(ctx); err != nil {
+		if _, err := txClient.ProjectMember.Delete().Where(projectmember.UserIDEQ(id)).Exec(ctx); err != nil {
 			return UserInfo{}, err
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	if err := sqlTx.Commit(); err != nil {
 		return UserInfo{}, err
 	}
 	if clearMemberships {
@@ -1368,39 +1368,33 @@ func (s *Store) UpdateUser(ctx context.Context, id int, username, password, role
 // UpdateManagedUser atomically updates all requested account and profile
 // fields for one administrator-managed user, protects the last admin from
 // demotion, and revokes persisted sessions on password reset or role downgrade.
-func (s *Store) UpdateManagedUser(ctx context.Context, input ManagedUserUpdate) (result UserInfo, err error) {
+func (s *Store) UpdateManagedUser(ctx context.Context, input ManagedUserUpdate) (UserInfo, error) {
 	var hash string
 	if input.Password != "" {
+		var err error
 		hash, err = HashPasswordContext(ctx, input.Password)
 		if err != nil {
 			return UserInfo{}, err
 		}
 	}
-	if input.Role != "" {
-		release, lockErr := s.acquireAdminRoleCoordination(ctx)
-		if lockErr != nil {
-			return UserInfo{}, lockErr
-		}
-		defer func() { err = errors.Join(err, release()) }()
-	}
-	tx, err := s.client.Tx(ctx)
+	sqlTx, txClient, err := s.beginAdminRoleTx(ctx, input.Role != "")
 	if err != nil {
 		return UserInfo{}, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { _ = sqlTx.Rollback() }()
 
-	existing, err := tx.User.Get(ctx, input.ID)
+	existing, err := txClient.User.Get(ctx, input.ID)
 	if err != nil {
 		return UserInfo{}, err
 	}
 	demotingAdmin := existing.Role == user.RoleAdmin && input.Role != "" && input.Role != string(user.RoleAdmin)
 	if demotingAdmin {
-		if err := ensureNotLastAdminTx(ctx, tx); err != nil {
+		if err := ensureNotLastAdminTx(ctx, txClient); err != nil {
 			return UserInfo{}, err
 		}
 	}
 
-	builder := tx.User.UpdateOneID(input.ID)
+	builder := txClient.User.UpdateOneID(input.ID)
 	if input.Username != "" {
 		builder.SetUsername(input.Username)
 	}
@@ -1429,18 +1423,18 @@ func (s *Store) UpdateManagedUser(ctx context.Context, input ManagedUserUpdate) 
 		return UserInfo{}, err
 	}
 	if hash != "" || isUserRoleDowngrade(existing.Role, input.Role) {
-		if _, err := tx.Session.Delete().Where(session.UserIDEQ(input.ID)).Exec(ctx); err != nil {
+		if _, err := txClient.Session.Delete().Where(session.UserIDEQ(input.ID)).Exec(ctx); err != nil {
 			return UserInfo{}, err
 		}
 	}
 	clearMemberships := input.Role == RoleAdmin || demotingAdmin
 	if clearMemberships {
-		if _, err := tx.ProjectMember.Delete().Where(projectmember.UserIDEQ(input.ID)).Exec(ctx); err != nil {
+		if _, err := txClient.ProjectMember.Delete().Where(projectmember.UserIDEQ(input.ID)).Exec(ctx); err != nil {
 			return UserInfo{}, err
 		}
 	}
-	result = userInfo(updated)
-	if err := tx.Commit(); err != nil {
+	result := userInfo(updated)
+	if err := sqlTx.Commit(); err != nil {
 		return UserInfo{}, err
 	}
 	if clearMemberships {
@@ -1449,46 +1443,40 @@ func (s *Store) UpdateManagedUser(ctx context.Context, input ManagedUserUpdate) 
 	return result, nil
 }
 
-func (s *Store) DeleteUser(ctx context.Context, id int) (err error) {
-	release, lockErr := s.acquireAdminRoleCoordination(ctx)
-	if lockErr != nil {
-		return lockErr
-	}
-	defer func() { err = errors.Join(err, release()) }()
-
-	tx, err := s.client.Tx(ctx)
+func (s *Store) DeleteUser(ctx context.Context, id int) error {
+	sqlTx, txClient, err := s.beginAdminRoleTx(ctx, true)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { _ = sqlTx.Rollback() }()
 
-	existing, err := tx.User.Get(ctx, id)
+	existing, err := txClient.User.Get(ctx, id)
 	if err != nil {
 		return err
 	}
 	if existing.Role == user.RoleAdmin {
-		if err := ensureNotLastAdminTx(ctx, tx); err != nil {
+		if err := ensureNotLastAdminTx(ctx, txClient); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.ProjectMember.Delete().Where(projectmember.UserIDEQ(id)).Exec(ctx); err != nil {
+	if _, err := txClient.ProjectMember.Delete().Where(projectmember.UserIDEQ(id)).Exec(ctx); err != nil {
 		return err
 	}
-	if _, err := tx.UserAPITokenProject.Delete().
+	if _, err := txClient.UserAPITokenProject.Delete().
 		Where(userapitokenproject.HasTokenWith(userapitoken.UserIDEQ(id))).
 		Exec(ctx); err != nil {
 		return err
 	}
-	if _, err := tx.UserAPIToken.Delete().Where(userapitoken.UserIDEQ(id)).Exec(ctx); err != nil {
+	if _, err := txClient.UserAPIToken.Delete().Where(userapitoken.UserIDEQ(id)).Exec(ctx); err != nil {
 		return err
 	}
-	if _, err := tx.Session.Delete().Where(session.UserIDEQ(id)).Exec(ctx); err != nil {
+	if _, err := txClient.Session.Delete().Where(session.UserIDEQ(id)).Exec(ctx); err != nil {
 		return err
 	}
-	if err := tx.User.DeleteOneID(id).Exec(ctx); err != nil {
+	if err := txClient.User.DeleteOneID(id).Exec(ctx); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := sqlTx.Commit(); err != nil {
 		return err
 	}
 	s.revision.Add(1)

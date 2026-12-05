@@ -2,8 +2,10 @@ package meta
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -566,6 +568,12 @@ func TestProjectMemberAdminRoleCoordination(t *testing.T) {
 				return updateErr
 			})
 			assertUserHasNoProjectMembers(t, store, lockUser.ID)
+			assertBlocksUntilAdminLockReleased(t, store, "DeleteUser", func() error {
+				return store.DeleteUser(ctx, lockUser.ID)
+			})
+			if _, err := store.GetUser(ctx, lockUser.ID); !IsNotFound(err) {
+				t.Fatalf("lockUser still exists after DeleteUser: err=%v", err)
+			}
 		}
 	})
 }
@@ -590,16 +598,24 @@ func assertUserHasNoProjectMembers(t *testing.T, store *Store, userID int) {
 func assertBlocksUntilAdminLockReleased(t *testing.T, store *Store, opName string, fn func() error) {
 	t.Helper()
 	ctx := context.Background()
-	release, err := store.acquireAdminRoleCoordination(ctx)
+	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
-		t.Fatalf("%s: acquire admin-role lock: %v", opName, err)
+		t.Fatalf("%s: begin admin-role lock tx: %v", opName, err)
 	}
 	released := false
 	defer func() {
 		if !released {
-			_ = release()
+			_ = tx.Rollback()
 		}
 	}()
+	if _, err := tx.ExecContext(
+		ctx,
+		`SELECT pg_advisory_xact_lock($1, $2)`,
+		adminRoleAdvisoryLockNamespace,
+		0,
+	); err != nil {
+		t.Fatalf("%s: acquire admin-role lock: %v", opName, err)
+	}
 
 	done := make(chan error, 1)
 	go func() {
@@ -613,7 +629,7 @@ func assertBlocksUntilAdminLockReleased(t *testing.T, store *Store, opName strin
 	}
 
 	released = true
-	if err := release(); err != nil {
+	if err := tx.Rollback(); err != nil {
 		t.Fatalf("%s: release admin-role lock: %v", opName, err)
 	}
 
@@ -634,5 +650,256 @@ func assertNoRawDBErrorLeaked(t *testing.T, err error) {
 		if strings.Contains(msg, needle) {
 			t.Fatalf("error leaked raw DB detail (%q): %v", needle, err)
 		}
+	}
+}
+
+func TestPostgresAdminCoordinationSingleConnectionPool(t *testing.T) {
+	if os.Getenv("LO_TEST_PG") != "1" {
+		t.Skip("set LO_TEST_PG=1 to run PostgreSQL metadata tests")
+	}
+	ctx := context.Background()
+	dbURL := newPostgresTestDatabase(t)
+	store, err := OpenStoreWithOptions(ctx, dbURL, OpenOptions{
+		MaxOpenConns:         1,
+		MaxIdleConns:         1,
+		MigrationLockTimeout: 150 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	proj, err := store.CreateProject(ctx, "SinglePool", "single-pool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateUser(ctx, "single-pool-anchor-admin", "password-123", RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	target, err := store.CreateUser(ctx, "single-pool-target", "password-123", RoleUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	opCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	if _, err := store.UpsertProjectMember(opCtx, proj.ID, target.ID, ProjectRoleViewer); err != nil {
+		t.Fatalf("UpsertProjectMember with MaxOpenConns=1: %v", err)
+	}
+	if _, err := store.UpdateUser(opCtx, target.ID, "", "", RoleAdmin); err != nil {
+		t.Fatalf("UpdateUser promote with MaxOpenConns=1: %v", err)
+	}
+	if _, err := store.UpdateManagedUser(opCtx, ManagedUserUpdate{
+		ID:   target.ID,
+		Role: RoleUser,
+	}); err != nil {
+		t.Fatalf("UpdateManagedUser demote with MaxOpenConns=1: %v", err)
+	}
+	if _, err := store.UpdateManagedUser(opCtx, ManagedUserUpdate{
+		ID:   target.ID,
+		Role: RoleAdmin,
+	}); err != nil {
+		t.Fatalf("UpdateManagedUser promote with MaxOpenConns=1: %v", err)
+	}
+	if _, err := store.UpdateUser(opCtx, target.ID, "", "", RoleUser); err != nil {
+		t.Fatalf("UpdateUser demote with MaxOpenConns=1: %v", err)
+	}
+	if err := store.DeleteUser(opCtx, target.ID); err != nil {
+		t.Fatalf("DeleteUser with MaxOpenConns=1: %v", err)
+	}
+
+	// Concurrent coordinated mutations must serialize cleanly on a single-connection pool.
+	memberA, err := store.CreateUser(opCtx, "single-pool-conc-a", "password-123", RoleUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberB, err := store.CreateUser(opCtx, "single-pool-conc-b", "password-123", RoleUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberC, err := store.CreateUser(opCtx, "single-pool-conc-c", "password-123", RoleUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberD, err := store.CreateUser(opCtx, "single-pool-conc-d", "password-123", RoleUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make([]error, 4)
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		<-start
+		_, errs[0] = store.UpsertProjectMember(opCtx, proj.ID, memberA.ID, ProjectRoleMember)
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		_, errs[1] = store.UpdateUser(opCtx, memberB.ID, "", "", RoleAdmin)
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		_, errs[2] = store.UpdateManagedUser(opCtx, ManagedUserUpdate{ID: memberC.ID, Role: RoleAdmin})
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		errs[3] = store.DeleteUser(opCtx, memberD.ID)
+	}()
+	close(start)
+	wg.Wait()
+	for i, opErr := range errs {
+		if opErr != nil {
+			t.Fatalf("concurrent MaxOpenConns=1 op[%d] err = %v", i, opErr)
+		}
+	}
+
+	// Lock wait timeout must roll back cleanly without breaking or leaking the sole connection.
+	extDB, err := sql.Open("pgx", dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer extDB.Close()
+	extTx, err := extDB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extReleased := false
+	defer func() {
+		if !extReleased {
+			_ = extTx.Rollback()
+		}
+	}()
+	if _, err := extTx.ExecContext(
+		ctx,
+		`SELECT pg_advisory_xact_lock($1, $2)`,
+		adminRoleAdvisoryLockNamespace,
+		0,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertProjectMember(opCtx, proj.ID, memberA.ID, ProjectRoleViewer); !errors.Is(
+		err,
+		context.DeadlineExceeded,
+	) {
+		t.Fatalf("locked UpsertProjectMember err = %v, want context.DeadlineExceeded", err)
+	}
+	extReleased = true
+	if err := extTx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertProjectMember(opCtx, proj.ID, memberA.ID, ProjectRoleViewer); err != nil {
+		t.Fatalf("UpsertProjectMember after lock timeout recovery err = %v", err)
+	}
+}
+
+func TestConcurrentLastAdminProtection(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, store *Store) {
+		ctx := context.Background()
+		scenarios := []struct {
+			name string
+			opB  func(int) error
+		}{
+			{
+				name: "UpdateUser vs UpdateUser",
+				opB: func(id int) error {
+					_, err := store.UpdateUser(ctx, id, "", "", RoleUser)
+					return err
+				},
+			},
+			{
+				name: "UpdateUser vs DeleteUser",
+				opB: func(id int) error {
+					return store.DeleteUser(ctx, id)
+				},
+			},
+		}
+
+		for _, sc := range scenarios {
+			for i := range 6 {
+				adminA, err := store.CreateUser(
+					ctx,
+					fmt.Sprintf("race-%s-a-%d", sc.name, i),
+					"password-123",
+					RoleAdmin,
+				)
+				if err != nil {
+					t.Fatal(err)
+				}
+				adminB, err := store.CreateUser(
+					ctx,
+					fmt.Sprintf("race-%s-b-%d", sc.name, i),
+					"password-123",
+					RoleAdmin,
+				)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				start := make(chan struct{})
+				var wg sync.WaitGroup
+				var errA, errB error
+				wg.Add(2)
+				go func() {
+					defer wg.Done()
+					<-start
+					_, errA = store.UpdateUser(ctx, adminA.ID, "", "", RoleUser)
+				}()
+				go func() {
+					defer wg.Done()
+					<-start
+					errB = sc.opB(adminB.ID)
+				}()
+				close(start)
+				wg.Wait()
+
+				assertExactlyOneLastAdminProtected(t, i, sc.name, errA, errB)
+				if adminCount := countGlobalAdmins(t, store); adminCount != 1 {
+					t.Fatalf("iteration %d %s left %d admins, want 1", i, sc.name, adminCount)
+				}
+				cleanUsersForRaceRound(t, store)
+			}
+		}
+	})
+}
+
+func assertExactlyOneLastAdminProtected(t *testing.T, iter int, label string, errA, errB error) {
+	t.Helper()
+	switch {
+	case errA == nil && IsLastAdminProtected(errB):
+	case errB == nil && IsLastAdminProtected(errA):
+	default:
+		t.Fatalf(
+			"iteration %d %s: errA=%v, errB=%v; want one nil and one ErrLastAdminProtected",
+			iter,
+			label,
+			errA,
+			errB,
+		)
+	}
+}
+
+func countGlobalAdmins(t *testing.T, store *Store) int {
+	t.Helper()
+	var count int
+	if err := store.db.QueryRowContext(
+		context.Background(),
+		bind(store.dialect, `SELECT COUNT(*) FROM users WHERE role = ?`),
+		RoleAdmin,
+	).Scan(&count); err != nil {
+		t.Fatalf("count global admins: %v", err)
+	}
+	return count
+}
+
+func cleanUsersForRaceRound(t *testing.T, store *Store) {
+	t.Helper()
+	if _, err := store.db.ExecContext(context.Background(), `DELETE FROM users`); err != nil {
+		t.Fatalf("clean users between race iterations: %v", err)
 	}
 }
