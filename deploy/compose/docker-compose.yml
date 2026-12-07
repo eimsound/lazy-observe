@@ -219,7 +219,7 @@ services:
   # SeaweedFS (Apache-2.0, S3-compatible object storage for replays/sourcemaps/profiles)
   seaweedfs:
     profiles: ["standalone"]
-    image: ${LO_SEAWEEDFS_IMAGE:-chrislusf/seaweedfs:4.55}
+    image: ${LO_SEAWEEDFS_IMAGE:-chrislusf/seaweedfs:4.56}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
