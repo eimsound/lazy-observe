@@ -5,7 +5,7 @@
   "scripts": { "build": "vite build", "dev": "vite --host 127.0.0.1" },
   "dependencies": {
     "@lazy-observe/browser": "workspace:*",
-    "rrweb": "2.2.2"
+    "rrweb": "2.3.1"
   },
   "devDependencies": { "typescript": "^7.0.2", "vite": "^8.3.8" }
 }

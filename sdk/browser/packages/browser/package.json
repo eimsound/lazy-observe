@@ -38,7 +38,7 @@
   },
   "devDependencies": {
     "jsdom": "^31.0.0",
-    "rrweb": "2.2.2",
-    "tsdown": "0.23.7"
+    "rrweb": "2.3.1",
+    "tsdown": "0.23.8"
   }
 }
