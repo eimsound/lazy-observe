@@ -8,7 +8,7 @@ min_version = "2026.10.13"
 [tools]
 go = "1.27.4"
 node = "26.13.1"
-pnpm = "12.23.0"
+pnpm = "12.27.0"
 jq = "1.8.2"
 # 显式使用 aqua:rhysd/actionlint 后端，消除 mise 短名注册表对 actionlint 的 deprecated 警告并保持上游 MIT 仓库不变。
 "aqua:rhysd/actionlint" = "1.7.12"
