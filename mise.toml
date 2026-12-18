@@ -7,26 +7,26 @@ min_version = "2026.10.13"
 # 任务/命令真正用到时才装，所以每个 CI job 仍然只装自己那份。
 [tools]
 go = "1.27.5"
-node = "26.13.1"
+node = "26.15.0"
 pnpm = "12.23.0"
 jq = "1.8.2"
 # 显式使用 aqua:rhysd/actionlint 后端，消除 mise 短名注册表对 actionlint 的 deprecated 警告并保持上游 MIT 仓库不变。
 "aqua:rhysd/actionlint" = "1.7.12"
 rg = "16.0.0"
-air = "1.67.4"
+air = "1.67.5"
 "go:github.com/golangci/golines" = "0.16.1"
 # uv：check-embedded-artifact.sh、check-release-smoke.sh、e2e-multi-replica.sh 与 sdk-python 任务的受管 Python（scripts/lib/uv-python.sh）。
-uv = { version = "0.13.9", lazy = true }
-golangci-lint = { version = "2.15.0", lazy = true }
-helm = { version = "4.3.2", lazy = true }
-goreleaser = { version = "2.20.3", lazy = true }
+uv = { version = "0.13.14", lazy = true }
+golangci-lint = { version = "2.16.0", lazy = true }
+helm = { version = "4.3.3", lazy = true }
+goreleaser = { version = "2.20.6", lazy = true }
 # crane：release.yml 推送已扫描的不可变多架构 OCI 布局，不重新执行 Dockerfile（Apache-2.0）。
 crane = { version = "0.22.1", lazy = true }
 "go:github.com/google/go-licenses/v2" = { version = "2.0.1", lazy = true, lazy_bins = ["go-licenses"] }
 # 版本按 7 天冷却挑选；go 后端经 go install 安装，模块校验和由 sum.golang.org 校验。
 "go:golang.org/x/vuln/cmd/govulncheck" = { version = "1.10.0", lazy = true, lazy_bins = ["govulncheck"] }
 # DESIGN.md 格式的官方 lint（Apache-2.0，google-labs-code/design.md）；npm 后端经 mise 管理的 node 安装，只给 design-lint 与 CI 的 design job 用。
-"npm:@google/design.md" = { version = "0.4.0", lazy = true, lazy_bins = ["designmd"] }
+"npm:@google/design.md" = { version = "0.5.0", lazy = true, lazy_bins = ["designmd"] }
 
 [tasks.ent-generate]
 description = "Regenerate the tracked Ent client in internal/db/ent from internal/db/schema"
