@@ -18,15 +18,15 @@ set -euo pipefail
 
 root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 
-trivy_version=0.76.2
+trivy_version=0.77.0
 case "$(uname -m)" in
 x86_64 | amd64)
   asset=Linux-64bit
-  sha256=bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
+  sha256=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
   ;;
 aarch64 | arm64)
   asset=Linux-ARM64
-  sha256=ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3
+  sha256=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
   ;;
 *)
   printf 'unsupported host architecture for the pinned Trivy: %s\n' "$(uname -m)" >&2
