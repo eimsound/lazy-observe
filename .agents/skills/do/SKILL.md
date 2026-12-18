@@ -87,8 +87,10 @@ description: lazy-observe 的单一工作入口。改代码、改配置、发版
 | 网关路由、API 契约、e2e 脚本 | `mise run e2e-contract-check`、`mise run e2e`（慢） |
 | 重启、持久接管、恢复 | `mise run e2e-restart`（慢） |
 | HA、多副本、存储集群 | 命中下面「本地必跑 `mise run e2e-ha` 的改动面」时必跑（需 Docker，很慢）；其余可选（PR CI 的 HA E2E job 已按改动面跑，只含功能断言） |
-| `web/` | `mise run web`（含 typecheck、build、playwright、JS 许可证；慢） |
-| `sdk/`（客户端 SDK） | 按语言：`mise run sdk-go`、`mise run sdk-node`、`mise run sdk-browser`、`mise run sdk-python`；`sdk/go` 另跑 Go 代码那行；协议面改动同 PR 更新 `docs/version-matrix.md` |
+| `web/` | `mise run web`（含 lint、test、typecheck/build、playwright、JS 许可证；慢） |
+| `DESIGN.md` | `mise run design-lint` |
+| `docs/**`（文档站） | `mise run docs-build` |
+| `sdk/`（客户端 SDK） | 按语言：`mise run sdk-go`、`mise run sdk-node`、`mise run sdk-browser`、`mise run sdk-python`；`sdk/go` 另跑 Go 代码那行，`sdk/browser` 另跑 `mise run web`（嵌入前端直接打包其源码）；协议面改动同 PR 更新 `docs/version-matrix.md` |
 | 依赖、许可证、漏洞 | `mise run license-check`、`mise run mod-tidy-check`、`mise run vulncheck` |
 | 构建、嵌入、产物大小 | `mise run dist-cross`、`mise run gate-release-artifacts` |
 | 发布配置、tag | `mise run release-prerequisites-test`、`mise run release-publish-check` |
@@ -134,36 +136,43 @@ CI 跑在 GitHub 托管 runner 上（`ubuntu-24.04`、原生 arm64 `ubuntu-24.04
 `ci.yml` 先由 `changes` 作业按改动路径分组，各业务 job 只在自己的改动面变化时运行，最后 `ci-ok` 汇总；
 `ci-ok` 是 main ruleset 的 required check，被跳过的 job 视为通过；等 CI 见「提交、推送与合入」第 5 步。
 
-| 改动路径 | 跑哪些 job |
+| 改动路径（完整规则见 `scripts/ci-changes.sh`） | 跑哪些 job |
 | --- | --- |
-| `*.md`、`docs/**`、`LICENSE`、`.agents/**`、`.claude/**` | 不跑业务 job，`ci-ok` 直接绿 |
-| `sdk/node/**`、`sdk/browser/**`、`sdk/python/**` | 对应语言的 SDK job + sdk-journeys（范围见表后说明：node → node、browser，python → python，browser → browser） |
-| `sdk/go/**` | Go SDK job + 服务端 Go 检查、构建、e2e、HA E2E + sdk-journeys（go、browser） |
-| `web/**` | web + 构建 + sdk-journeys（只跑 browser） |
+| `*.md`（`docs/**`、`DESIGN.md`、`web/THIRD_PARTY_LICENSES.md` 除外）、`LICENSE`、`NOTICE`、`.agents/**`、`.claude/**`、`.mcp.json`、`.impeccable/**`、`skills-lock.json`、`.air.toml`、`.github/ISSUE_TEMPLATE/**` | 不跑业务 job，`ci-ok` 直接绿 |
+| `docs/**` | `docs`（Zensical 双语文档站构建；其中 `docs/pyproject.toml` 另触发 `go` job 校验 7 天发布年龄） |
+| `DESIGN.md` | `design`（`DESIGN.md lint`） |
+| `web/THIRD_PARTY_LICENSES.md` | `web` |
+| `sdk/node/**`、`sdk/python/**` | 对应语言的 SDK job + sdk-journeys（node → node、browser，python → python） |
+| `sdk/browser/**` | Browser SDK job + `web` + 构建 + sdk-journeys（browser）（嵌入前端直接打包其源码） |
+| `sdk/go/**` | Go SDK job + 服务端 Go 检查、构建、e2e、e2e-restart、HA E2E + sdk-journeys（go、browser） |
+| `web/**` | `web` + 构建 + sdk-journeys（browser） |
+| `*pnpm-workspace.yaml`、`*pnpm-lock.yaml`、`*pyproject.toml`、`*.sh` | 在所属分组基础上额外触发 `go` job（`workflow-check` 校验 7 天发布年龄与 pipefail） |
 | `cmd/**`（`cmd/perf-gate/**` 除外）、`internal/**`、`go.mod`/`go.sum`、`scripts/download-storage-bins.sh`、`scripts/prepare-web-assets.sh`、`scripts/sdk-journeys.sh` | 另加 sdk-journeys 全跑（四个 journey） |
-| `cmd/perf-gate/**` | 同 `cmd/**` 的 Go 检查、构建、e2e、HA E2E，但不跑 sdk-journeys（它不进平台二进制） |
-| `internal/db/**`、`internal/meta/**` | 另加 PG 元数据测试 |
+| `cmd/perf-gate/**` | 同 `cmd/**` 的 Go 检查、构建、e2e、e2e-restart、HA E2E，但不跑 sdk-journeys（它不进平台二进制） |
+| `internal/db/**`、`internal/meta/**`、`internal/embeddedpg/**`、`entc.*`、`tools/entgen/**`、`scripts/generate-ent.sh` | 另加 PG 元数据测试 |
 | `cmd/**`、`internal/**` | Go 检查、构建、e2e、e2e-restart、HA E2E |
-| `go.mod`/`go.sum` | 同上 + meta-pg |
+| `go.mod`/`go.sum` | 同上 + meta-pg + 打包链路（原生 arm64 构建与冒烟） |
 | `scripts/e2e-multi-replica.sh` 及其辅助程序、`bench/performance-gates.json`、`scripts/download-storage-bins.sh` | HA E2E（另加各自原有的 job） |
 | 打包链路 | 零配置产物冒烟 + 原生 arm64 构建与冒烟 |
 | `.github/renovate.json`、`.trivyignore.yaml` | 只跑 Go 检查（workflow-check 校验它们） |
 | `scripts/install-trivy.sh` | 叠加 `trivy_pin`：`trivy-pin` job（在 amd64、arm64 上各真下载一次 Trivy 并校验 sha256，不查 API、不要 token；叠加在原有分组上） |
-| `.github/**`、`mise.toml`、`scripts/ci-*`、`scripts/mise-release.env`、`Dockerfile*` | 全量 |
+| `.github/**`（`ISSUE_TEMPLATE/**`、`renovate.json` 除外）、`mise.toml`、`scripts/ci-*`、`scripts/mise-release.env`、`Dockerfile*`、未分类路径 | 全量 |
 
 `sdk-journeys` job（`mise run sdk-journeys`，PR CI 里最长的一条，冷缓存约 9.5 分钟）：起一个真实平台，再依次跑
 `sdk/{go,node,python,browser}/e2e.sh`。范围由 `ci-changes.sh` 的 `sdk_journeys_only` 输出决定，经 `LO_SDK_JOURNEYS_ONLY` 传入：
 空 = 四个都跑；否则只跑列出的语言，混合改动取并集，其它任何会触发 sdk-journeys 的路径（服务端、Go 依赖、journey/storage/web 资产脚本、`sdk/` 根共享文件、CI、未分类）都回到全跑。
 窄范围只有：`sdk/go/**` → go、browser，`sdk/node/**` → node、browser（browser journey 会运行这两个 SDK 的示例），
-`sdk/python/**` → python，`sdk/browser/**` 与 `web/**` → browser。本地同样用 `LO_SDK_JOURNEYS_ONLY=go,browser mise run --skip-deps sdk-journeys`。
+`sdk/python/**` → python，`sdk/browser/**`、`web/**` 与 `scripts/e2e-web-self-monitoring.mjs` → browser。本地同样用 `LO_SDK_JOURNEYS_ONLY=go,browser mise run --skip-deps sdk-journeys`。
 
 | 触发 | workflow | 跑什么 |
 | --- | --- | --- |
 | PR、push 到 `main`、`integration/**` | `ci.yml` | 上表按改动面挑出的 job，由 `ci-ok` 汇总 |
+| push 到 `main`（`docs/**`、`.github/workflows/docs.yml`）、手动 | `docs.yml` | 构建并部署 Zensical 双语文档站到 GitHub Pages |
 | `v*` tag、手动 release | `release.yml` | 双架构容器冒烟、镜像漏洞扫描（Trivy，有修复的 CRITICAL/HIGH 即失败）、`storage-bin-scan`（对下载并校验过 sha256 的嵌入 Victoria 上游二进制做 Trivy 扫描，参数与镜像扫描一致；ADR 0014：有命中只 `::warning::` 并写 step summary、不阻塞，扫描没跑成才失败）、性能门禁，全过才出包 |
+| `sdk/go/v*`、`sdk-*-v*` tag、手动 dry-run | `sdk-release.yml` | 按语言校验并发布 SDK（Go module proxy 预热、npm、PyPI）；手动触发只做 dry-run |
 | 手动、每周定时（`main`） | `bench.yml` | 依次跑 `bench`（30 秒摄入基准 + 基线门禁）、`perf-release`（双架构产物门禁 + 零配置 release smoke）、`perf-ha`（`e2e-ha` 全部 HA 断言 + 查询 P95 与弱扩展门禁）、`perf-results-check` |
 
-切片分支没有 push 触发的 run，PR run 是唯一一遍。性能门禁在共享 runner 上噪声大，只在手动、每周定时和发版前跑，不挡普通 PR：改了性能敏感路径就本地跑「性能」那行。`mise run ci-changes-test` 只守「CI 自身、工具链、未分类路径、取不到 base 一律全量」这几条兜底；具体分组改了不用同步改测试。
+切片分支没有 push 触发的 run，PR run 是唯一一遍。性能门禁在共享 runner 上噪声大，只在手动、每周定时和发版前跑，不挡普通 PR：改了性能敏感路径就本地跑「性能」那行。`mise run ci-changes-test` 守「CI 自身、工具链、未分类路径、取不到 base 一律全量」的 fail-closed 兜底，以及安全/供应链/数据库/Helm/SDK/文档站/`DESIGN.md` 等真实输入路径到对应 job 标志的映射；调整这些分组时同步更新 `scripts/ci-changes-test.sh`。
 
 只补验证、不改代码时（确认基线、补跑门禁、发版前复核），上面「本地必须跑」不适用：重门禁优先走 CI 手动入口，只有 CI 没有对应入口时才在本地跑。
 
@@ -221,17 +230,17 @@ CI 跑在 GitHub 托管 runner 上（`ubuntu-24.04`、原生 arm64 `ubuntu-24.04
 
    逐 job 结果用 `gh pr checks <number> --json name,state,bucket`。全部通过就是绿；`ci-ok` 失败时用 `gh run view <run-id> --json jobs` 列出失败 job，与第 0 步的基线比对：全部是既有失败就算通过，出现基线外的新失败才转第 6 步。上限 30 分钟；超时就停下报告，不要盲等。
 6. CI 红：`gh run view <run-id> --log-failed` 看失败步骤（run id 来自第 5 步）。修完 `git commit --amend`，换新分支名、开新 PR 取代旧 PR
-   （本环境拦截强推，`--force-with-lease` 也推不上去）：
+   （流程规范不强推，且部分运行环境会拦截 `--force`/`--force-with-lease`）：
    1. `git branch -m slice/<topic>-<n+1>`，`git push -u origin slice/<topic>-<n+1>`；
    2. 按第 4 步开新 PR，body 第一行写 `取代 #<旧号>`；
    3. `gh pr close <旧号> --comment "由 #<新号> 取代：<一句原因>"`。
 
    然后回到第 5 步。同一个切片连续两次红且原因不明，停下。
 7. 绿了才合并：`gh pr merge <number> --rebase --delete-branch`（一个切片一个 commit，不改写历史）；仓库不允许 rebase merge 时改用 `--squash`。合并后切回 `base`，`git pull --ff-only`，并 `git branch -D slice/<topic>-<n>` 删掉本地分支。
-   合并被拒、报错含 ``without `workflow` scope``：PR 的 base 之后 `main` 上有别的提交改了 `.github/workflows/*`，
-   本环境的 PAT 又没有 workflow scope。处理：`git fetch origin && git rebase origin/main`，重跑本地门禁，再按第 6 步的 1–3 换新分支、开新 PR、关旧 PR，
-   回到第 5 步。PAT 的 scope 由负责人决定，不换别的 API 或令牌绕过。
-   Renovate 的 PR 不走上面的换分支：改了 `.github/workflows/*` 的 Renovate PR 合并前，先确认 base 是最新 `main`；落后就勾 PR 正文里的「rebase/retry」复选框，等 Renovate 重建分支、CI 变绿后再合并（#137 已实测可行；`rebaseWhen` 默认 auto 在本仓库等同 conflicted，没有冲突时不会自己 rebase。重建会丢掉 agent 补在分支上的提交，见 `.agents/docs/plans/renovate.md` 审查清单）。
+   编辑、推送或合并涉及 `.github/workflows/*` 的改动时直接按正常流程执行，不预设令牌缺少权限。若实际被拒且报错含 ``without `workflow` scope``（当前所用令牌缺少 `workflows` 写权限）：
+   - 仅因 PR 的 base 之后 `main` 上有别的提交改了 `.github/workflows/*` 导致合并被拒时：`git fetch origin && git rebase origin/main`，重跑本地门禁，再按第 6 步的 1–3 换新分支、开新 PR、关旧 PR，回到第 5 步；
+   - 若 PR 自身改动了 `.github/workflows/*` 且因令牌权限被拒，停下请负责人处理；令牌权限由负责人决定，不换别的 API 或令牌绕过。
+   - Renovate 的 PR 不走上面的换分支：改了 `.github/workflows/*` 的 Renovate PR 若遇上述权限拒绝（或当前令牌缺少 `workflows` 写权限且 base 落后于改过 workflow 的 `main`），勾 PR 正文里的「rebase/retry」复选框，等 Renovate 基于最新 `main` 重建分支、CI 变绿后再合并（#137 已实测可行；`rebaseWhen` 默认 `auto` 在本仓库等同 `conflicted`，没有冲突时不会自己 rebase。重建会丢掉 agent 补在分支上的提交，见 `.agents/docs/plans/renovate.md` 审查清单）。
 8. 合并后在 `base` 上确认一次 CI：`gh run list --workflow ci.yml --branch <base> --event push --limit 1 --json databaseId,headSha,status,conclusion` 的 `headSha` 应等于合并后的 tip；用 `gh run watch <id>` 等它结束，再用 `gh run view <id> --json jobs` 的失败 job 比对第 0 步基线。出现基线外的新失败 job 就停下、不要继续下一个切片，并在报告里写明是哪个 job。
 
 CI 是第二道门，不能替代本地门禁。本地没跑绿就推上去等 CI 算违规。

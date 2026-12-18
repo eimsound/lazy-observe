@@ -134,10 +134,10 @@ Renovate 的 mise manager 只改 `mise.toml`，所以工具版本只在 `mise.to
 
 ## PR 审查清单
 
-**所有 Renovate PR：改了 `.github/workflows/*` 的（如 GitHub Actions 升级、BuildKit 镜像），合并前先确认它的 base 是最新的 `main`。** 不是最新的，就去勾 PR 正文里的「rebase/retry」复选框，等 Renovate 重建分支、CI 变绿后再合并。
+**所有 Renovate PR：若改了 `.github/workflows/*`（如 GitHub Actions 升级、BuildKit 镜像）且当前令牌缺少 `workflows` 写权限（或合并报错含 ``without `workflow` scope``），合并前先确认它的 base 是最新的 `main`。** 不是最新的，就去勾 PR 正文里的「rebase/retry」复选框，等 Renovate 重建分支、CI 变绿后再合并。
 已在 #137 实测：勾选后 Renovate 基于最新 `main` 重建分支（head 894e653 → 17e8e3c），CI 变绿，合并成功。
 勾选会从 `main` 重建整个分支，agent 在该分支上补的提交（Trivy 的 sha、`THIRD_PARTY_NOTICES.txt`、`web/THIRD_PARTY_LICENSES.md`、`entc.sum`）会丢掉，重建后要重新补。
-原因：`rebaseWhen` 取默认值 `auto`，在本仓库等同于 `conflicted`，只有出现冲突才自动 rebase；没有冲突时 `main` 往前走了，Renovate 也不会 rebase。直接合并会因为 PAT 没有 workflow scope 被拒（`without \`workflow\` scope`，见 `.agents/skills/do/SKILL.md`「提交、推送与合入」第 7 步）。
+原因：`rebaseWhen` 取默认值 `auto`，在本仓库等同于 `conflicted`，只有出现冲突才自动 rebase；没有冲突时 `main` 往前走了，Renovate 也不会 rebase。当所用令牌缺少 `workflows` 写权限时，base 落后且 `main` 之后改过 `.github/workflows/*` 会导致直接合并被拒（报错含 ``without `workflow` scope``，见 `.agents/skills/do/SKILL.md`「提交、推送与合入」第 7 步）。
 判断办法：PR 页面 base 落后 `main`（`gh pr view <n> --json baseRefOid` 与 `git rev-parse origin/main` 比较，或 PR 页面提示 branch is out-of-date），且 `main` 上这之后改过 `.github/workflows/*`。
 
 **改了 `renovate.json` 分组以后，已经开出来的组 PR**：依赖移进组里的话，Renovate 会从 `main` 重建分支，没有问题。依赖移出组的话，Renovate 复用现有分支时只会补上缺的改动，不会撤回已有的改动，结果是 PR 正文里已经没有这个依赖，diff 里却还留着它的升级，新组又开一个 PR 改同一行。依据是 Renovate 源码 `update/branch/reuse.ts` 和 `get-updated.ts`：复用分支时以分支内容为底，剩下的升级都是 `already-updated`，所以不产生新提交。遇到这种情况，就在旧组 PR 上勾「rebase/retry」，让它基于 `main` 重建。
