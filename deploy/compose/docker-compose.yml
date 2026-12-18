@@ -259,7 +259,7 @@ services:
 
   victoria-metrics:
     profiles: ["standalone"]
-    image: ${LO_VICTORIA_METRICS_IMAGE:-quay.io/victoriametrics/victoria-metrics:v1.157.0-scratch}
+    image: ${LO_VICTORIA_METRICS_IMAGE:-quay.io/victoriametrics/victoria-metrics:v1.158.0-scratch}
     restart: unless-stopped
     read_only: true
     security_opt:
@@ -282,7 +282,7 @@ services:
 
   victoria-logs:
     profiles: ["standalone"]
-    image: ${LO_VICTORIA_LOGS_IMAGE:-quay.io/victoriametrics/victoria-logs:v1.55.0}
+    image: ${LO_VICTORIA_LOGS_IMAGE:-quay.io/victoriametrics/victoria-logs:v1.56.0}
     restart: unless-stopped
     read_only: true
     security_opt:
