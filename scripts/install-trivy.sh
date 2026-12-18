@@ -18,7 +18,7 @@ set -euo pipefail
 
 root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 
-trivy_version=0.76.2
+trivy_version=0.77.0
 case "$(uname -m)" in
 x86_64 | amd64)
   asset=Linux-64bit
