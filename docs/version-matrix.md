@@ -172,7 +172,7 @@ Minimum SDK runtimes are part of the compatibility contract. Update this section
 
 | SDK | Runtime requirement | Rationale |
 | --- | --- | --- |
-| Node SDK (`@lazy-observe/node`) | Node.js `>=22.15` (`engines.node` in `package.json`) | Both OpenTelemetry JS 3.x and OTLP exporter 0.301.x specify `engines.node >=22.15.0`; the repository dev and CI toolchain runs Node 26.13.1 |
+| Node SDK (`@lazy-observe/node`) | Node.js `>=22.15` (`engines.node` in `package.json`) | Both OpenTelemetry JS 3.x and OTLP exporter 0.302.x specify `engines.node >=22.15.0`; the repository dev and CI toolchain runs Node 26.15.0 |
 
 ## 4. Maintenance rules
 
