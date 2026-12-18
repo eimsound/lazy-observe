@@ -18,7 +18,7 @@ VMSELECT_IMAGE=${LO_E2E_VMSELECT_IMAGE:-quay.io/victoriametrics/vmselect:v1.157.
 # SeaweedFS is Apache-2.0 and provides a real S3-compatible API without adding
 # a copyleft test dependency. Upstream only publishes Alpine-based images, so
 # this one stays Alpine; the digest pin keeps the gate repeatable.
-SEAWEED_IMAGE=${LO_E2E_SEAWEED_IMAGE:-chrislusf/seaweedfs:4.55@sha256:7ca46aeae2f223b37e5d91593c17ab37738eec6df6ab69b48a0487f7643342b9}
+SEAWEED_IMAGE=${LO_E2E_SEAWEED_IMAGE:-chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f}
 # Valkey is Redis-protocol compatible and BSD-3-Clause. Keep both the version
 # and multi-platform manifest digest fixed so this gate cannot drift to a
 # differently licensed Redis release through a floating image tag.
