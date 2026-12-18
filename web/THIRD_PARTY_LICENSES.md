@@ -7,7 +7,7 @@
 The production web application includes the following Prometheus-maintained
 package for the PromQL query tree and Explain view:
 
-- `@prometheus-io/lezer-promql` 0.316.0
+- `@prometheus-io/lezer-promql` 0.317.0
 
 Copyright 2021 The Prometheus Authors.
 
@@ -19,10 +19,10 @@ The MetricsQL input uses the following CodeMirror 6 packages under the MIT
 license:
 
 - `@codemirror/autocomplete` 6.20.4
-- `@codemirror/commands` 6.11.1
+- `@codemirror/commands` 6.11.2
 - `@codemirror/language` 6.13.1
 - `@codemirror/state` 6.7.6
-- `@codemirror/view` 6.43.15
+- `@codemirror/view` 6.44.3
 - `@lezer/highlight` 1.2.5
 
 Their license texts are distributed in the corresponding npm packages.
@@ -56,11 +56,11 @@ through lazy-observe's project-scoped gateway routes.
 | --- | --- | --- |
 | `@babel/runtime` | 7.29.13 | MIT |
 | `@codemirror/autocomplete` | 6.20.4 | MIT |
-| `@codemirror/commands` | 6.11.1 | MIT |
+| `@codemirror/commands` | 6.11.2 | MIT |
 | `@codemirror/language` | 6.13.1 | MIT |
 | `@codemirror/state` | 6.7.6 | MIT |
 | `@codemirror/streamparser` | 6.0.0 | MIT |
-| `@codemirror/view` | 6.43.15 | MIT |
+| `@codemirror/view` | 6.44.3 | MIT |
 | `@floating-ui/core` | 1.8.0 | MIT |
 | `@floating-ui/dom` | 1.8.0 | MIT |
 | `@floating-ui/react-dom` | 2.1.9 | MIT |
@@ -69,57 +69,53 @@ through lazy-observe's project-scoped gateway routes.
 | `@lezer/highlight` | 1.2.5 | MIT |
 | `@lezer/lr` | 1.4.12 | MIT |
 | `@marijn/find-cluster-break` | 1.0.4 | MIT |
-| `@prometheus-io/lezer-promql` | 0.316.0 | Apache-2.0 |
-| `@radix-ui/number` | 1.1.3 | MIT |
-| `@radix-ui/primitive` | 1.2.0 | MIT |
-| `@radix-ui/react-arrow` | 1.1.17 | MIT |
-| `@radix-ui/react-collection` | 1.2.0 | MIT |
-| `@radix-ui/react-compose-refs` | 1.1.5 | MIT |
-| `@radix-ui/react-context` | 1.3.0 | MIT |
-| `@radix-ui/react-dialog` | 1.3.1 | MIT |
-| `@radix-ui/react-direction` | 1.2.0 | MIT |
-| `@radix-ui/react-dismissable-layer` | 1.2.1 | MIT |
-| `@radix-ui/react-dropdown-menu` | 2.2.1 | MIT |
-| `@radix-ui/react-focus-guards` | 1.2.0 | MIT |
-| `@radix-ui/react-focus-scope` | 1.3.1 | MIT |
-| `@radix-ui/react-id` | 1.1.4 | MIT |
-| `@radix-ui/react-label` | 2.1.17 | MIT |
-| `@radix-ui/react-menu` | 2.2.1 | MIT |
-| `@radix-ui/react-popover` | 1.3.1 | MIT |
-| `@radix-ui/react-popper` | 1.4.0 | MIT |
-| `@radix-ui/react-portal` | 1.2.0 | MIT |
-| `@radix-ui/react-presence` | 1.1.11 | MIT |
-| `@radix-ui/react-primitive` | 2.2.0 | MIT |
-| `@radix-ui/react-roving-focus` | 1.2.1 | MIT |
-| `@radix-ui/react-select` | 2.4.1 | MIT |
-| `@radix-ui/react-separator` | 1.2.0 | MIT |
-| `@radix-ui/react-slot` | 1.5.0 | MIT |
-| `@radix-ui/react-switch` | 1.4.1 | MIT |
-| `@radix-ui/react-tabs` | 1.2.1 | MIT |
-| `@radix-ui/react-tooltip` | 1.4.1 | MIT |
-| `@radix-ui/react-use-callback-ref` | 1.1.5 | MIT |
-| `@radix-ui/react-use-controllable-state` | 1.3.0 | MIT |
-| `@radix-ui/react-use-effect-event` | 0.0.5 | MIT |
-| `@radix-ui/react-use-is-hydrated` | 0.1.3 | MIT |
-| `@radix-ui/react-use-layout-effect` | 1.1.4 | MIT |
-| `@radix-ui/react-use-rect` | 1.1.4 | MIT |
-| `@radix-ui/react-use-size` | 1.1.5 | MIT |
-| `@radix-ui/react-visually-hidden` | 1.2.13 | MIT |
-| `@radix-ui/rect` | 1.1.3 | MIT |
-| `@rrweb/types` | 2.2.2 | MIT |
-| `@rrweb/utils` | 2.2.2 | MIT |
+| `@prometheus-io/lezer-promql` | 0.317.0 | Apache-2.0 |
+| `@radix-ui/react-arrow` | 1.1.20 | MIT |
+| `@radix-ui/react-collection` | 1.2.3 | MIT |
+| `@radix-ui/react-compose-refs` | 1.1.7 | MIT |
+| `@radix-ui/react-context` | 1.3.2 | MIT |
+| `@radix-ui/react-dialog` | 1.3.4 | MIT |
+| `@radix-ui/react-direction` | 1.2.2 | MIT |
+| `@radix-ui/react-dismissable-layer` | 1.2.4 | MIT |
+| `@radix-ui/react-dropdown-menu` | 2.2.4 | MIT |
+| `@radix-ui/react-focus-guards` | 1.2.2 | MIT |
+| `@radix-ui/react-focus-scope` | 1.3.4 | MIT |
+| `@radix-ui/react-id` | 1.1.6 | MIT |
+| `@radix-ui/react-label` | 2.1.20 | MIT |
+| `@radix-ui/react-menu` | 2.2.4 | MIT |
+| `@radix-ui/react-popover` | 1.3.4 | MIT |
+| `@radix-ui/react-popper` | 1.4.3 | MIT |
+| `@radix-ui/react-portal` | 1.2.3 | MIT |
+| `@radix-ui/react-presence` | 1.1.13 | MIT |
+| `@radix-ui/react-primitive` | 2.2.3 | MIT |
+| `@radix-ui/react-roving-focus` | 1.2.4 | MIT |
+| `@radix-ui/react-select` | 2.4.4 | MIT |
+| `@radix-ui/react-separator` | 1.2.3 | MIT |
+| `@radix-ui/react-slot` | 1.5.3 | MIT |
+| `@radix-ui/react-switch` | 1.4.4 | MIT |
+| `@radix-ui/react-tabs` | 1.2.4 | MIT |
+| `@radix-ui/react-tooltip` | 1.4.4 | MIT |
+| `@radix-ui/react-use-callback-ref` | 1.1.7 | MIT |
+| `@radix-ui/react-use-controllable-state` | 1.3.3 | MIT |
+| `@radix-ui/react-use-effect-event` | 0.0.7 | MIT |
+| `@radix-ui/react-use-is-hydrated` | 0.1.5 | MIT |
+| `@radix-ui/react-use-layout-effect` | 1.1.6 | MIT |
+| `@radix-ui/react-use-size` | 1.1.7 | MIT |
+| `@radix-ui/react-visually-hidden` | 1.2.16 | MIT |
+| `@radix-ui/utils` | 0.0.5 | MIT |
+| `@rrweb/types` | 2.4.0 | MIT |
+| `@rrweb/utils` | 2.4.0 | MIT |
 | `@tanstack/history` | 1.162.5 | MIT |
-| `@tanstack/query-core` | 5.108.3 | MIT |
-| `@tanstack/react-query` | 5.108.3 | MIT |
-| `@tanstack/react-router` | 1.170.46 | MIT |
+| `@tanstack/query-core` | 5.108.7 | MIT |
+| `@tanstack/react-query` | 5.108.7 | MIT |
+| `@tanstack/react-router` | 1.171.0 | MIT |
 | `@tanstack/react-store` | 0.11.2 | MIT |
 | `@tanstack/react-table` | 9.3.1 | MIT |
-| `@tanstack/router-core` | 1.171.39 | MIT |
+| `@tanstack/router-core` | 1.172.0 | MIT |
 | `@tanstack/store` | 0.11.2 | MIT |
 | `@tanstack/table-core` | 9.3.1 | MIT |
 | `@types/css-font-loading-module` | 0.0.7 | MIT |
 | `@xstate/fsm` | 1.6.5 | MIT |
-| `aria-hidden` | 1.2.6 | MIT |
 | `base64-arraybuffer` | 1.0.2 | MIT |
 | `class-variance-authority` | 0.7.1 | Apache-2.0 |
 | `clsx` | 2.1.1 | MIT |
@@ -129,10 +125,10 @@ through lazy-observe's project-scoped gateway routes.
 | `detect-node-es` | 1.1.0 | MIT |
 | `get-nonce` | 1.0.1 | MIT |
 | `html-parse-stringify` | 4.0.1 | MIT |
-| `i18next` | 27.2.5 | MIT |
+| `i18next` | 27.2.12 | MIT |
 | `i18next-browser-languagedetector` | 8.3.1 | MIT |
 | `isbot` | 5.2.3 | Unlicense |
-| `lucide-react` | 1.78.0 | ISC |
+| `lucide-react` | 1.90.0 | ISC |
 | `mitt` | 3.0.1 | MIT |
 | `nanoid` | 3.3.20 | MIT |
 | `picocolors` | 1.1.1 | ISC |
@@ -143,15 +139,15 @@ through lazy-observe's project-scoped gateway routes.
 | `react-remove-scroll` | 2.7.2 | MIT |
 | `react-remove-scroll-bar` | 2.3.8 | MIT |
 | `react-style-singleton` | 2.2.3 | MIT |
-| `rrdom` | 2.2.2 | MIT |
-| `rrweb` | 2.2.2 | MIT |
-| `rrweb-snapshot` | 2.2.2 | MIT |
+| `rrdom` | 2.4.0 | MIT |
+| `rrweb` | 2.4.0 | MIT |
+| `rrweb-snapshot` | 2.4.0 | MIT |
 | `scheduler` | 0.28.0 | MIT |
 | `seroval` | 1.8.0 | MIT |
 | `seroval-plugins` | 1.8.0 | MIT |
 | `source-map-js` | 1.2.2 | BSD-3-Clause |
 | `style-mod` | 4.1.4 | MIT |
-| `tailwind-merge` | 3.7.1 | MIT |
+| `tailwind-merge` | 3.7.3 | MIT |
 | `tslib` | 2.9.1 | 0BSD |
 | `tw-animate-css` | 1.4.0 | MIT |
 | `uplot` | 1.6.32 | MIT |
