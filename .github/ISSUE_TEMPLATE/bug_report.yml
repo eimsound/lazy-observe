@@ -37,7 +37,7 @@ body:
     attributes:
       label: Platform
       description: OS, architecture, and Go/Node/Python version when relevant.
-      placeholder: Linux arm64, Go 1.27.4 / Node 26.13.1 / Python 3.13
+      placeholder: Linux arm64, Go 1.27.5 / Node 26.15.0 / Python 3.13
     validations:
       required: true
   - type: textarea

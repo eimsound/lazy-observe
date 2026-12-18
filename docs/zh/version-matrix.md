@@ -172,7 +172,7 @@ SDK 运行时下限属于对外兼容面，变更需与 SDK 代码在同一个 P
 
 | SDK | 运行时要求 | 依据 |
 | --- | --- | --- |
-| Node SDK（`@lazy-observe/node`） | Node.js `>=22.15`（`package.json` 的 `engines.node`） | OpenTelemetry JS 3.x / OTLP exporter 0.301.x 的 `engines.node` 均为 `>=22.15.0`；仓库开发与 CI 工具链为 Node 26.13.1 |
+| Node SDK（`@lazy-observe/node`） | Node.js `>=22.15`（`package.json` 的 `engines.node`） | OpenTelemetry JS 3.x / OTLP exporter 0.302.x 的 `engines.node` 均为 `>=22.15.0`；仓库开发与 CI 工具链为 Node 26.15.0 |
 
 ## 4. 维护规则（谁在什么时候改什么）
 
