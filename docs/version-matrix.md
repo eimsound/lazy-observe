@@ -17,7 +17,7 @@ At general availability (GA), the project will move to runtime enforcement with 
 
 ## 2. Protocol anchor
 
-The current pre-release server protocol baseline is **v0** (no handshake and no version negotiation field). The server pairs this protocol version with its compile-time `main.Version` (`dev` in pre-release, or a semantic version injected through `-ldflags` during releases). Only this document records the server protocol version; no request field carries it.
+The current v0.x (pre-GA) server protocol baseline is **v0** (no handshake and no version negotiation field). The server pairs this protocol version with its compile-time `main.Version` (`dev` for unreleased development builds, or a semantic version such as `v0.1.0` injected through `-ldflags` during releases). Only this document records the server protocol version; no request field carries it.
 
 ### 2.1 Supported protocol endpoints
 
@@ -158,11 +158,12 @@ Replay and Profile check quotas from the narrowest key to the broadest after the
 
 | Server version | Go SDK | Node SDK | Browser SDK | Python SDK | Status |
 | --- | --- | --- | --- | --- | --- |
-| `dev` (pre-release, planned initial release `v0.1.0`) | 0.1.0 | 0.1.0 | 0.1.0 | 0.1.0 | Verified |
+| `dev` (`main` development baseline) | 0.1.0 | 0.1.0 | 0.1.0 | 0.1.0 | Verified |
+| `v0.1.0` | 0.1.0 | 0.1.0 | 0.1.0 | 0.1.0 | Verified |
 
 Notes:
 
-- The matrix currently holds one row: the server pre-release baseline (`main.Version=dev`, planned initial release `v0.1.0`) and all four SDK packages in `sdk/{go,node,browser,python}` at version `0.1.0`.
+- `v0.1.0` is the initial release on protocol **v0**, paired with all four SDK packages in `sdk/{go,node,browser,python}` at version `0.1.0`. `dev` tracks the unreleased `main` branch baseline (`main.Version=dev`) on protocol **v0**.
 - `Verified` means the server build, e2e suite, and each SDK's test suite passed on the same repository commit (Section 4).
 - This file is authoritative and updates on every server or SDK release. Any unlisted combination, such as a newly released SDK before server re-verification, is unverified and unsupported until tested.
 
