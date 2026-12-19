@@ -18,7 +18,7 @@ The same value can be supplied with `--meta-db-url` or `LO_META_DB_URL`. Credent
 
 ## Migrations
 
-`OpenStore` determines the dialect from the URL, then creates an empty database from the embedded baseline before constructing the shared ent client. SQLite uses `migrations/001_baseline.sql`; PostgreSQL uses `migrations/postgres/001_baseline.sql`. Before the first supported release these paired files are mutable and describe the complete current schema. A single transactional `schema_version` row records the baseline name and checksum; it is not a supported version-to-version upgrade history. Runtime auto-migration is forbidden.
+`OpenStore` determines the dialect from the URL, then creates an empty database from the embedded baseline before constructing the shared ent client. SQLite uses `migrations/001_baseline.sql`; PostgreSQL uses `migrations/postgres/001_baseline.sql`. During pre-GA (`v0.x`, before GA `v1.0.0`), these paired files are mutable and describe the complete current schema. A single transactional `schema_version` row records the baseline name and checksum; it is not a supported version-to-version upgrade history. Runtime auto-migration is forbidden.
 
 SQLite remains limited to one open database connection and keeps its foreign-key and busy-timeout settings. PostgreSQL uses pgx v5 through `database/sql`. Issue aggregation retains the process-level single-writer batch boundary on both databases.
 
@@ -34,8 +34,8 @@ The opt-in suite uses `embedded-postgres`, migrates isolated real PostgreSQL dat
 
 [ADR 0002](../../.agents/docs/adr/0002-pre-release-single-database-baseline.md)
 defines the current policy. There is no supported database upgrade path during
-initial development. Schema changes are folded into both `001_baseline.sql`
-files and existing development databases must be recreated.
+pre-GA (`v0.x`, before GA `v1.0.0`). Schema changes are folded into both
+`001_baseline.sql` files, and existing pre-GA databases must be recreated.
 
 The startup sequence remains fail-closed:
 
@@ -82,6 +82,6 @@ The accepted decisions are recorded in
 [ADR 0001](../../.agents/docs/adr/0001-nightingale-style-alert-engine.md) and
 [ADR 0002](../../.agents/docs/adr/0002-pre-release-single-database-baseline.md).
 
-Before the first supported release, an incompatible schema change requires
-recreating the development database. A later release decision will freeze the
-baseline and define the append-only upgrade and rollback contract.
+During pre-GA (`v0.x`), an incompatible schema change requires recreating the
+database. Before GA (`v1.0.0`), a release decision will freeze the baseline and
+define the append-only upgrade and rollback contract.
