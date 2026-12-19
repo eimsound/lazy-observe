@@ -344,6 +344,7 @@ export function init(config: Config): LazyObserve {
         body: JSON.stringify({ events }),
         signal,
       });
+      await response.body?.cancel().catch(() => undefined);
       if (!response.ok) {
         throw new TransportError(
           response.status,
@@ -461,27 +462,31 @@ export function init(config: Config): LazyObserve {
       const hooks = {
         ...options.hooks,
         logMethod(this: PinoLogger, args: unknown[], method: (...args: unknown[]) => void, level: number) {
-          const sc = current();
-          const correlation = { "service.name": serviceName, ...(sc && trace.isSpanContextValid(sc) ? { trace_id: sc.traceId, span_id: sc.spanId } : {}) };
-          let fields: Record<string, unknown>;
-          let message: string;
-          let enriched: unknown[];
-          if (args[0] instanceof Error) {
-            const err = args[0];
-            fields = { err, ...correlation };
-            message = typeof args[1] === "string" ? args[1] : err.message;
-            enriched = [{ err, ...correlation }, ...args.slice(1)];
-          } else if (typeof args[0] === "object" && args[0] !== null) {
-            const first = args[0] as Record<string, unknown>;
-            fields = { ...first, ...correlation };
-            message = typeof args[1] === "string" ? args[1] : "";
-            enriched = [fields, ...args.slice(1)];
-          } else {
-            fields = correlation;
-            message = typeof args[0] === "string" ? args[0] : "";
-            enriched = [correlation, ...args];
+          let enriched: unknown[] = args;
+          try {
+            const sc = current();
+            const correlation = { "service.name": serviceName, ...(sc && trace.isSpanContextValid(sc) ? { trace_id: sc.traceId, span_id: sc.spanId } : {}) };
+            let fields: Record<string, unknown>;
+            let message: string;
+            if (args[0] instanceof Error) {
+              const err = args[0];
+              fields = { err, ...correlation };
+              message = typeof args[1] === "string" ? args[1] : err.message;
+              enriched = [{ err, ...correlation }, ...args.slice(1)];
+            } else if (typeof args[0] === "object" && args[0] !== null) {
+              const first = args[0] as Record<string, unknown>;
+              fields = { ...first, ...correlation };
+              message = typeof args[1] === "string" ? args[1] : "";
+              enriched = [fields, ...args.slice(1)];
+            } else {
+              fields = correlation;
+              message = typeof args[0] === "string" ? args[0] : "";
+              enriched = [correlation, ...args];
+            }
+            emitLog(level, message, fields);
+          } catch {
+            /* SDK log bridge must degrade silently without disrupting host logging */
           }
-          emitLog(level, message, fields);
           if (userHook) (userHook as (...values: unknown[]) => void).call(this, enriched, method, level);
           else method.apply(this, enriched);
         },
@@ -497,11 +502,17 @@ export function init(config: Config): LazyObserve {
           try {
             setImmediate(() => this.emit("logged", info));
             const sc = current();
-            if (sc && trace.isSpanContextValid(sc)) { info.trace_id = sc.traceId; info.span_id = sc.spanId; }
-            info["service.name"] = serviceName;
-            const numeric = parseWinstonLevel(info);
-            emitLog(numeric, String(info.message ?? ""), info);
-            if (config.teeToStdout ?? true) process.stdout.write(`${safeJsonStringify(info)}\n`);
+            const payload: Record<string, unknown> = { ...info };
+            if (sc && trace.isSpanContextValid(sc)) {
+              if (typeof payload.trace_id !== "string") payload.trace_id = sc.traceId;
+              if (typeof payload.span_id !== "string") payload.span_id = sc.spanId;
+            }
+            if (typeof payload["service.name"] !== "string") payload["service.name"] = serviceName;
+            const numeric = parseWinstonLevel(payload);
+            emitLog(numeric, String(payload.message ?? ""), payload);
+            if (config.teeToStdout ?? true) process.stdout.write(`${safeJsonStringify(payload)}\n`);
+          } catch {
+            /* SDK log transport must degrade silently and never throw into host logger */
           } finally {
             callback();
           }
