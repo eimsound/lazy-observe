@@ -236,3 +236,35 @@ test("transport + handleSessionExpiry distinguishes 401 session expiry from 404 
   assert.equal(client.getQueryData(AUTH_QUERY_KEY), null);
   assert.deepEqual(storage.snapshot(), { "lo-language": "zh" });
 });
+
+test("malformed percent-encoding in lo_csrf cookie does not throw URIError and 2xx HTML responses throw ApiError", async () => {
+  stubBrowserGlobals("lo_csrf=raw%ZZtoken");
+  const calls: RecordedFetch[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({ url: String(input), init });
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+
+  const empty = await apiSend<void>("DELETE", "/projects/1/tokens/2");
+  assert.equal(empty, undefined);
+  assert.equal(
+    (calls[0].init?.headers as Record<string, string> | undefined)?.["X-CSRF-Token"],
+    "raw%ZZtoken",
+  );
+
+  // Reverse-proxy / SPA HTML fallback served with 200 OK must not resolve as JSON data.
+  globalThis.fetch = (async () =>
+    new Response("<!doctype html><html><body>SSO Login</body></html>", {
+      status: 200,
+      headers: { "Content-Type": "text/html" },
+    })) as typeof fetch;
+
+  await assert.rejects(
+    apiGet("/audit", { base: API_ROOT }),
+    (err: unknown) => err instanceof ApiError && err.status === 200,
+  );
+  await assert.rejects(
+    apiSend("POST", "/projects", { name: "p", slug: "p" }, { base: API_ROOT }),
+    (err: unknown) => err instanceof ApiError && err.status === 200,
+  );
+});

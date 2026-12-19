@@ -40,7 +40,9 @@ void i18n
 
 // Keep <html lang> in sync with the active language (a11y + correct hyphenation).
 function syncHtmlLang(lng: string) {
-  document.documentElement.setAttribute("lang", lng === "zh" ? "zh-CN" : lng);
+  if (typeof document !== "undefined" && document.documentElement) {
+    document.documentElement.setAttribute("lang", lng === "zh" ? "zh-CN" : lng);
+  }
 }
 syncHtmlLang(i18n.resolvedLanguage ?? "zh");
 i18n.on("languageChanged", syncHtmlLang);

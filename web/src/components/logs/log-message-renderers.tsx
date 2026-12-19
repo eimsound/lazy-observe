@@ -205,16 +205,58 @@ export function renderAnsiMessage(input: string): ReactNode[] {
 const INLINE_MARKDOWN_PATTERN =
   /(`[^`\n]*`|\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|\[[^\]\n]+\]\([^\s)\n]+(?:\s+"[^"\n]*")?\)|\*[^*\n]+\*|_[^_\n]+_)/g;
 
-function safeMarkdownHref(value: string): string | null {
+const SAFE_REL_ORIGIN = "https://lazy-observe.invalid";
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export function safeMarkdownHref(value: string): string | null {
   const href = value.trim();
-  if (
-    /^https?:\/\//i.test(href) ||
-    /^mailto:/i.test(href) ||
-    (href.startsWith("/") && !href.startsWith("//")) ||
-    href.startsWith("#")
-  ) {
+  if (!href || hasControlChar(href)) return null;
+
+  if (href.startsWith("#")) {
     return href;
   }
+
+  if (href.startsWith("/")) {
+    if (href.startsWith("//") || href.startsWith("/\\") || href.includes("\\")) {
+      return null;
+    }
+    try {
+      const parsed = new URL(href, SAFE_REL_ORIGIN);
+      if (
+        parsed.origin !== SAFE_REL_ORIGIN ||
+        !parsed.pathname.startsWith("/") ||
+        parsed.pathname.startsWith("//")
+      ) {
+        return null;
+      }
+      return href;
+    } catch {
+      return null;
+    }
+  }
+
+  if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) {
+    try {
+      const parsed = new URL(href);
+      if (
+        parsed.protocol === "http:" ||
+        parsed.protocol === "https:" ||
+        parsed.protocol === "mailto:"
+      ) {
+        return href;
+      }
+    } catch {
+      return null;
+    }
+  }
+
   return null;
 }
 

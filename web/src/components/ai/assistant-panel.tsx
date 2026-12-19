@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { getAiStatus, type AiSignal, type AssistantAnswer } from "@/lib/api/ai";
 import { RANGE_PRESETS, DEFAULT_RANGE_ID } from "@/lib/api/ranges";
+import { copyToClipboard } from "@/lib/clipboard";
 import { formatRelativeTime } from "@/lib/format";
 import { LevelDot } from "@/components/logs/level-indicator";
 import { TimeSeriesChart } from "@/components/charts/time-series-chart";
@@ -372,9 +373,11 @@ function CopyButton({ value }: { value: string }) {
       size="sm"
       className="h-7 gap-1.5 px-2 text-xs"
       onClick={() => {
-        void navigator.clipboard?.writeText(value);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1200);
+        void copyToClipboard(value).then((ok) => {
+          if (!ok) return;
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1200);
+        });
       }}
     >
       {copied ? <Check className="size-3" /> : <Copy className="size-3" />}

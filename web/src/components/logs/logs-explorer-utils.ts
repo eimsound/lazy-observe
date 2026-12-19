@@ -5,6 +5,7 @@ import {
   useState,
 } from "react";
 import type { LogRow } from "@/lib/api/logs";
+import { copyToClipboard } from "@/lib/clipboard";
 import { formatDateTime } from "@/lib/format";
 import {
   getRowField,
@@ -42,22 +43,9 @@ export function getDisplayValue(row: LogRow, field: string): string {
 }
 
 export async function writeClipboard(text: string): Promise<void> {
-  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-    return;
+  if (!(await copyToClipboard(text))) {
+    throw new Error("Clipboard unavailable");
   }
-  if (typeof document === "undefined") throw new Error("Clipboard unavailable");
-
-  const textarea = document.createElement("textarea");
-  textarea.value = text;
-  textarea.setAttribute("readonly", "");
-  textarea.style.position = "fixed";
-  textarea.style.opacity = "0";
-  document.body.appendChild(textarea);
-  textarea.select();
-  const copied = document.execCommand("copy");
-  textarea.remove();
-  if (!copied) throw new Error("Clipboard unavailable");
 }
 
 export function useCopyFeedback(onCopy?: LogsCopyHandler) {

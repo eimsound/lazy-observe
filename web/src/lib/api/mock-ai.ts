@@ -113,15 +113,25 @@ export async function mockAiSettingsPut(req: AiSettingsUpdate): Promise<AiSettin
   if (req.base_url !== undefined) next.base_url = req.base_url;
   if (req.model !== undefined) next.model = req.model;
   if (req.max_tokens !== undefined) next.max_tokens = req.max_tokens;
+  const newKeyProvided = req.api_key !== undefined && req.api_key.trim() !== "";
+  const destinationChanged =
+    next.provider !== current.provider ||
+    next.base_url.trim().replace(/\/+$/, "") !== current.base_url.trim().replace(/\/+$/, "");
+  if (current.has_api_key && destinationChanged && !newKeyProvided && !req.clear_api_key) {
+    throw new ApiError(
+      "changing AI provider or base_url requires re-entering api_key or setting clear_api_key",
+      400,
+    );
+  }
   if (req.clear_api_key) {
     next.has_api_key = false;
-  } else if (req.api_key !== undefined && req.api_key.trim() !== "") {
+  } else if (newKeyProvided) {
     next.has_api_key = true;
   }
   if (next.enabled && (!next.provider || !next.model)) {
     throw new ApiError("model is required when AI is enabled", 400);
   }
-  if (next.enabled && !next.has_api_key) {
+  if (next.enabled && next.provider !== "ollama" && !next.has_api_key) {
     throw new ApiError("API key is required when AI is enabled", 400);
   }
   writeMockSettings(next);

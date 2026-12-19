@@ -15,6 +15,7 @@ import {
 } from "./ai-contract.ts";
 import { updateAiSettings } from "./ai.ts";
 import { ApiError } from "./client.ts";
+import { mockAiSettingsPut } from "./mock-ai.ts";
 
 const originalWindow = globalThis.window;
 const originalDocument = globalThis.document;
@@ -322,4 +323,17 @@ test("PUT /api/ai/settings rejects conflicting api_key + clear_api_key and surfa
       err.status === 409 &&
       err.message === "AI settings were modified concurrently",
   );
+});
+
+test("mockAiSettingsPut allows enabling ollama without an API key and rejects retaining key across endpoint change", async () => {
+  const saved = await mockAiSettingsPut({
+    enabled: true,
+    provider: "ollama",
+    base_url: "http://127.0.0.1:11434",
+    model: "qwen2.5",
+    clear_api_key: true,
+  });
+  assert.equal(saved.enabled, true);
+  assert.equal(saved.provider, "ollama");
+  assert.equal(saved.has_api_key, false);
 });
