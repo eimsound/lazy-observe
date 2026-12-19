@@ -48,25 +48,29 @@ Place a lightweight internal reverse proxy between the gateway and Grafana or Pe
 ### Nginx example
 
 ```nginx
+upstream lazy_observe {
+    server lazy-observe:3100;
+}
+
 server {
     listen 8080;
 
     # 1. Prometheus and MetricsQL (you can also connect directly to the gateway on :3100)
     location /api/v1/ {
-        proxy_pass http://lazy-observe:3100;
+        proxy_pass http://lazy_observe;
         proxy_set_header Host $host;
     }
 
     # 2. VictoriaLogs and LogsQL: map /select/logsql/<op> to /api/v1/logs/<op>
     location = /select/logsql/tail {
-        proxy_pass http://lazy-observe:3100/api/v1/logs/tail$is_args$args;
+        proxy_pass http://lazy_observe/api/v1/logs/tail$is_args$args;
         proxy_set_header Host $host;
         proxy_http_version 1.1;
         proxy_buffering off;
         proxy_read_timeout 3600s;
     }
     location ~ ^/select/logsql/(query|hits|stats_query_range|query_time_range|field_names|field_values|stream_field_names|stream_field_values)$ {
-        proxy_pass http://lazy-observe:3100/api/v1/logs/$1$is_args$args;
+        proxy_pass http://lazy_observe/api/v1/logs/$1$is_args$args;
         proxy_set_header Host $host;
     }
 
@@ -76,25 +80,27 @@ server {
     #    /api/traces?service=... maps to /api/traces/search?service=...
     #    /api/traces/<traceID> passes through unchanged
     location = /api/services {
-        proxy_pass http://lazy-observe:3100/api/traces/services$is_args$args;
+        proxy_pass http://lazy_observe/api/traces/services$is_args$args;
         proxy_set_header Host $host;
     }
     # Works for standard service.name values without '/' or whitespace.
     # For names with special characters, URL-encode on the client or call the gateway directly.
     location ~ ^/api/services/([^/]+)/operations$ {
-        proxy_pass http://lazy-observe:3100/api/traces/services/$1/operations$is_args$args;
+        proxy_pass http://lazy_observe/api/traces/services/$1/operations$is_args$args;
         proxy_set_header Host $host;
     }
     location = /api/traces {
-        proxy_pass http://lazy-observe:3100/api/traces/search$is_args$args;
+        proxy_pass http://lazy_observe/api/traces/search$is_args$args;
         proxy_set_header Host $host;
     }
     location ~ ^/api/traces/([^/]+)$ {
-        proxy_pass http://lazy-observe:3100/api/traces/$1$is_args$args;
+        proxy_pass http://lazy_observe/api/traces/$1$is_args$args;
         proxy_set_header Host $host;
     }
 }
 ```
+
+Defining an `upstream` block avoids runtime `no resolver defined` 502 errors when `proxy_pass` includes Nginx variables such as `$is_args$args` or `$1`. In Kubernetes or Docker setups using dynamic DNS, you can alternatively configure an Nginx `resolver` directive.
 
 ### Caddy example
 

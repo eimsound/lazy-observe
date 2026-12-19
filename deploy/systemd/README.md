@@ -21,7 +21,7 @@
    sudo install -d -m 0750 -o lazy-observe -g lazy-observe /var/lib/lazy-observe
    ```
 
-   > **关于 `User=lazy-observe` vs `DynamicUser=yes`**：本单元默认使用固定系统用户 `lazy-observe`，确保 `/var/lib/lazy-observe`（SQLite、本地 Blob、嵌入式存储数据）与 `/etc/lazy-observe/secret.key` 在重启、冷备和离线执行 `lazy-observe admin` / `lazy-observe doctor` 时拥有稳定属主。如仅做临时单机测试，可将 `User`/`Group` 替换为 `DynamicUser=yes` 并交由 systemd 管理 `StateDirectory`。
+   > **关于 `User=lazy-observe` 与 `DynamicUser=yes`**：本单元默认使用固定系统用户 `lazy-observe`，确保 `/var/lib/lazy-observe`（SQLite、本地 Blob、嵌入式存储数据）与 `/etc/lazy-observe/secret.key` 在重启、冷备和离线执行 `lazy-observe admin` / `lazy-observe doctor` 时拥有稳定属主。如仅做临时单机测试，可将 `User`/`Group` 替换为 `DynamicUser=yes` 并交由 systemd 管理 `StateDirectory`。
 
 ---
 
@@ -83,15 +83,14 @@ sudo cat /var/lib/lazy-observe/initial-admin-password
   AmbientCapabilities=CAP_NET_BIND_SERVICE
   ```
 - **优雅摘流与有序关停**：
-  - 单元配置了 `KillMode=mixed`、`KillSignal=SIGTERM`、`TimeoutStopSec=45s`：systemd 先只向主进程发 `SIGTERM`，由内置 Supervisor 按「网关 drain（20s）→ 停 `vmagent` → 停嵌入存储（15s）」顺序优雅退出，超时后再清理 cgroup 残留子进程。
+  - 单元配置了 `KillMode=mixed`、`KillSignal=SIGTERM`、`TimeoutStopSec=45s`：systemd 先只向主进程发 `SIGTERM`，由内置 Supervisor 按“网关 drain（20s）→ 停 `vmagent` → 停嵌入存储（15s）”顺序优雅退出，超时后再清理 cgroup 残留子进程。
   - 若前方挂载了负载均衡，可在维护重启前先发送 `SIGUSR1` 让 `/readyz` 立刻返回 `503`，等待摘流完成后再重启：
     ```sh
     sudo systemctl kill -s SIGUSR1 --kill-who=main lazy-observe
     sleep 5
     sudo systemctl restart lazy-observe
     ```
-- **备份、升级、回滚与应急重置**：完整手册见 [docs/operations.md](../../docs/operations.md)。离线运行 `admin` 子命令时请以 `lazy-observe` 用户执行，避免以 `root` 创建出服务无权读取的文件：
+- **备份、升级、回滚与应急重置**：完整手册见[运维手册](../../docs/zh/operations.md)（English：[docs/operations.md](../../docs/operations.md)）。离线运行 `admin` 子命令时请以 `lazy-observe` 用户执行并先加载 `/etc/lazy-observe/lazy-observe.env`，既避免以 `root` 创建出服务无权读取的文件，也确保 Standalone/HA 部署中写在环境文件里的 `LO_META_DB_URL` 与 `LO_REDIS_*` 生效，不会静默连向本地 SQLite（若配置了 `security.admin_password_file` 或重置非 `admin` 账号，需追加 `--password-file <path>`）：
   ```sh
-  sudo -u lazy-observe /usr/local/bin/lazy-observe admin reset-password \
-    --config /etc/lazy-observe/config.yaml
+  sudo -u lazy-observe sh -c 'set -a && . /etc/lazy-observe/lazy-observe.env && set +a && exec /usr/local/bin/lazy-observe admin reset-password --config /etc/lazy-observe/config.yaml'
   ```
