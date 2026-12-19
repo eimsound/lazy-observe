@@ -346,19 +346,32 @@ func (r *Redis) Subscribe(ctx context.Context, onReady func(), onInvalidate func
 		}
 		reconnecting = true
 
-		ch := pubsub.Channel()
+		ch := pubsub.ChannelWithSubscriptions(
+			redis.WithChannelHealthCheckInterval(time.Second),
+			redis.WithChannelReconnectTimeout(authSubscribeRetryMin),
+		)
 		for {
 			select {
 			case <-ctx.Done():
 				_ = pubsub.Close()
 				return ctx.Err()
-			case _, ok := <-ch:
+			case msg, ok := <-ch:
 				if !ok {
 					_ = pubsub.Close()
 					goto reconnect
 				}
-				if onInvalidate != nil {
-					onInvalidate()
+				switch ev := msg.(type) {
+				case *redis.Message:
+					if onInvalidate != nil {
+						onInvalidate()
+					}
+				case *redis.Subscription:
+					// Initial subscription confirmation was consumed by pubsub.Receive(ctx),
+					// so any subsequent "subscribe" frame indicates go-redis reconnected
+					// after a dropped connection and local auth caches must be flushed.
+					if ev.Kind == "subscribe" && onInvalidate != nil {
+						onInvalidate()
+					}
 				}
 			}
 		}
