@@ -166,6 +166,51 @@ func upperASCIIByte(b byte) byte {
 	return b
 }
 
+func isASCIIWordByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+// hasVitalUAToken matches token inside lower with \b word boundaries on both ends.
+func hasVitalUAToken(lower, token string) bool {
+	if token == "" {
+		return false
+	}
+	offset := 0
+	for {
+		idx := strings.Index(lower[offset:], token)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(token)
+		leftOK := start == 0 || !isASCIIWordByte(lower[start-1])
+		rightOK := end == len(lower) || !isASCIIWordByte(lower[end])
+		if leftOK && rightOK {
+			return true
+		}
+		offset = start + 1
+	}
+}
+
+// hasVitalUATokenPrefix matches prefix (e.g. "edge/") with a \b word boundary on the left.
+func hasVitalUATokenPrefix(lower, prefix string) bool {
+	if prefix == "" {
+		return false
+	}
+	offset := 0
+	for {
+		idx := strings.Index(lower[offset:], prefix)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		if start == 0 || !isASCIIWordByte(lower[start-1]) {
+			return true
+		}
+		offset = start + 1
+	}
+}
+
 func detectVitalDeviceTypeFromUA(ua string) string {
 	lower := strings.ToLower(strings.TrimSpace(ua))
 	if lower == "" || strings.Contains(lower, "jsdom") {
@@ -183,9 +228,9 @@ func detectVitalDeviceTypeFromUA(ua string) string {
 		strings.Contains(lower, "iemobile") {
 		return "mobile"
 	}
-	if strings.Contains(lower, "windows nt") || strings.Contains(lower, "macintosh") ||
-		strings.Contains(lower, "mac os x") || strings.Contains(lower, "cros") ||
-		strings.Contains(lower, "x11") || strings.Contains(lower, "linux") {
+	if hasVitalUAToken(lower, "windows nt") || hasVitalUAToken(lower, "macintosh") ||
+		hasVitalUAToken(lower, "mac os x") || hasVitalUAToken(lower, "cros") ||
+		hasVitalUAToken(lower, "x11") || hasVitalUAToken(lower, "linux") {
 		return "desktop"
 	}
 	return vitalDimensionUnknown
@@ -196,22 +241,22 @@ func detectVitalBrowserFamilyFromUA(ua string) string {
 	if lower == "" || strings.Contains(lower, "jsdom") {
 		return vitalDimensionOther
 	}
-	if strings.Contains(lower, "edg/") || strings.Contains(lower, "edga/") ||
-		strings.Contains(lower, "edgios/") || strings.Contains(lower, "edge/") {
+	if hasVitalUATokenPrefix(lower, "edg/") || hasVitalUATokenPrefix(lower, "edga/") ||
+		hasVitalUATokenPrefix(lower, "edgios/") || hasVitalUATokenPrefix(lower, "edge/") {
 		return "edge"
 	}
-	if strings.Contains(lower, "opr/") || strings.Contains(lower, "opios/") ||
-		strings.Contains(lower, "opera/") || strings.Contains(lower, "opera ") {
+	if hasVitalUATokenPrefix(lower, "opr/") || hasVitalUATokenPrefix(lower, "opios/") ||
+		hasVitalUATokenPrefix(lower, "opera/") || hasVitalUAToken(lower, "opera") {
 		return "opera"
 	}
-	if strings.Contains(lower, "firefox/") || strings.Contains(lower, "fxios/") {
+	if hasVitalUATokenPrefix(lower, "firefox/") || hasVitalUATokenPrefix(lower, "fxios/") {
 		return "firefox"
 	}
-	if strings.Contains(lower, "chrome/") || strings.Contains(lower, "crios/") ||
-		strings.Contains(lower, "headlesschrome/") {
+	if hasVitalUATokenPrefix(lower, "chrome/") || hasVitalUATokenPrefix(lower, "crios/") ||
+		hasVitalUATokenPrefix(lower, "headlesschrome/") {
 		return "chrome"
 	}
-	if strings.Contains(lower, "safari/") {
+	if hasVitalUATokenPrefix(lower, "safari/") {
 		return "safari"
 	}
 	return vitalDimensionOther
@@ -222,24 +267,24 @@ func detectVitalOSFamilyFromUA(ua string) string {
 	if lower == "" || strings.Contains(lower, "jsdom") {
 		return vitalDimensionOther
 	}
-	if strings.Contains(lower, "cros") {
+	if hasVitalUAToken(lower, "cros") {
 		return "chromeos"
 	}
-	if strings.Contains(lower, "android") {
+	if hasVitalUAToken(lower, "android") {
 		return "android"
 	}
-	if strings.Contains(lower, "iphone") || strings.Contains(lower, "ipad") ||
-		strings.Contains(lower, "ipod") || strings.Contains(lower, "cpu iphone os") ||
-		strings.Contains(lower, "cpu os") {
+	if hasVitalUAToken(lower, "iphone") || hasVitalUAToken(lower, "ipad") ||
+		hasVitalUAToken(lower, "ipod") || strings.Contains(lower, "cpu iphone os") ||
+		hasVitalUAToken(lower, "cpu os") {
 		return "ios"
 	}
-	if strings.Contains(lower, "windows") {
+	if hasVitalUAToken(lower, "windows") {
 		return "windows"
 	}
-	if strings.Contains(lower, "mac os x") || strings.Contains(lower, "macintosh") {
+	if hasVitalUAToken(lower, "mac os x") || hasVitalUAToken(lower, "macintosh") {
 		return "macos"
 	}
-	if strings.Contains(lower, "linux") || strings.Contains(lower, "x11") {
+	if hasVitalUAToken(lower, "linux") || hasVitalUAToken(lower, "x11") {
 		return "linux"
 	}
 	return vitalDimensionOther
