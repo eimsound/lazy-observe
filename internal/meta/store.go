@@ -474,7 +474,7 @@ func (s *Store) RecordNotificationDelivery(
 		ctx,
 		bind(
 			s.dialect,
-			`INSERT INTO notification_deliveries(channel_id, rule_id, status, error, attempts, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO notification_deliveries(channel_id, rule_id, status, error, attempts, created_at) VALUES (?, (SELECT id FROM alert_rules WHERE id = ?), ?, ?, ?, ?)`,
 		),
 		channelID,
 		ruleID,

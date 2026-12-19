@@ -1135,17 +1135,6 @@ func alertFromRuleState(state meta.AlertRuleState, status string, endsAt time.Ti
 	}
 }
 
-func nativeOutboxEntries(
-	rule *meta.AlertRuleView,
-	p *meta.ProjectInfo,
-	notifications []Notification,
-	now time.Time,
-	repeat time.Duration,
-) []meta.NotificationOutboxEnqueue {
-	ruleID := rule.ID
-	return BuildOutboxEntries(p.ID, &ruleID, rule.EnabledChannelIDs, notifications, now, repeat)
-}
-
 type HTTPRuleQuery struct {
 	Backend SignalBackend
 	Client  *http.Client
