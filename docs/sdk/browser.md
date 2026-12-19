@@ -4,14 +4,23 @@ The browser SDK captures JavaScript errors, Web Vitals, W3C trace context, and p
 
 ## Install
 
-The packages live in the repository pnpm workspace and are not yet published to a package registry. From `sdk/browser`, run:
+```sh
+pnpm add @lazy-observe/browser @lazy-observe/react
+pnpm add -D @lazy-observe/bundler-plugin
+```
+
+Install `@lazy-observe/browser` alone if your application does not use React, and add `rrweb` when you enable session replay.
+
+To build from a local repository checkout, build `@lazy-observe/bundler-plugin` first so `dist/cli.js` exists before workspace bin linking, then install and build the workspace from `sdk/browser`:
 
 ```sh
+mise exec -- pnpm install --frozen-lockfile --filter @lazy-observe/bundler-plugin
+mise exec -- pnpm --filter @lazy-observe/bundler-plugin build
 mise exec -- pnpm install --frozen-lockfile
 mise exec -- pnpm build
 ```
 
-Workspace examples resolve `@lazy-observe/browser`, `@lazy-observe/react`, and `@lazy-observe/bundler-plugin` directly.
+Alternatively, run `mise run sdk-browser` from the repository root.
 
 ## Initialize
 
@@ -32,6 +41,7 @@ Call `await client.close()` when the owning application tears down. A second `in
 | Option | Default | Behavior |
 | --- | --- | --- |
 | `dsn` | required | `<origin>/p/<project>@<token>`. This `lo_...` project API token ships inside the public page, so any visitor can read it. It can only ingest, and read routes reject it with `403 ingest_only_token`. Querying requires a `lou_...` user API token and the `X-LO-Project` header. See the [deployment guide](../deployment.md#query-api-mcp-and-grafana). |
+| `serviceName` | `location.hostname \|\| "browser"` | Service name attached to browser traces and drop diagnostics. |
 | `errors` | `true` | Window error and unhandled rejection capture. |
 | `vitals` | `true` | LCP, CLS, INP, TTFB, and FCP with low-cardinality `device_type`, `browser_family`, and `os_family` dimensions. Object form `{ country: "US" }` attaches an explicit 2-letter ISO country code. |
 | `country` | unset | Optional explicit 2-letter ISO 3166-1 alpha-2 country code attached to Web Vitals. Never inferred from locale or timezone. Update at runtime with `setCountry()`. |
@@ -42,6 +52,13 @@ Call `await client.close()` when the owning application tears down. A second `in
 | `errorLimitPerMinute` | `60` | Per-page storm limit. |
 | `errorBatchSize` | `10` | Event batch size. |
 | `errorFlushIntervalMs` | `5000` | Periodic event flush interval in milliseconds. |
+| `delivery.errorQueueCapacity` | `100` | Maximum queued plus in-flight error events. |
+| `delivery.traceQueueCapacity` | `1000` | Maximum queued plus in-flight browser spans. |
+| `delivery.vitalQueueCapacity` | `50` | Maximum queued plus in-flight Web Vitals measurements. |
+| `delivery.replayQueueCapacity` | `10` | Maximum queued plus in-flight replay segments. |
+| `delivery.diagnosticQueueCapacity` | `20` | Maximum queued plus in-flight drop diagnostic measurements. |
+| `delivery.maxAttempts` | `3` | Total delivery attempts per batch. |
+| `delivery.retryInitialMs`, `delivery.retryMaxMs` | `100`, `2000` | Capped exponential retry delay in milliseconds. |
 
 Disable selected capabilities explicitly:
 
@@ -84,7 +101,7 @@ Before queuing an error event, the built-in `sanitize` pipeline strips URL crede
 
 The reported `signal` is `error`, `trace`, `vitals`, `replay`, or `diagnostic`. A failed diagnostics upload is counted locally and never reported recursively.
 
-Older servers that reject an unknown `signal` or `reason` return `422` for the whole diagnostics batch. Because of that, the server also rejects measurements it does recognize in the same batch, such as `error` with `queue_full`. That batch stays queued and retries within the diagnostic queue's finite delivery budget with backoff. When the budget runs out, the SDK drops the whole batch, increases `droppedTelemetry` by the batch size, and records the loss locally as `diagnostic` with `retry_exhausted` so it cannot recurse. The SDK still degrades silently with one `console.warn` and throws nothing.
+Older servers that reject an unknown `signal` or `reason` return `422` for the whole diagnostics batch, which also rejects recognized measurements in the same batch, such as `error` with `queue_full`. Because HTTP `422` is a non-retryable 4xx server rejection, the SDK drops the whole batch immediately without retrying, increases local `droppedTelemetry` by the batch size, and records the loss locally as `diagnostic` with `server_rejected` so it cannot recurse. The SDK degrades silently with one `console.warn` and throws nothing.
 
 ## Fetch and XHR tracing
 
@@ -108,9 +125,11 @@ const tracedFetch = client.wrapFetch(window.fetch.bind(window));
 
 The wrapper preserves existing `traceparent` fetch headers without creating a duplicate client span. When no `traceparent` header is present, the wrapper generates a sampled W3C context for propagation and error correlation and exports a browser client span to `/v1/traces`.
 
+To group requests and errors under one user action, call `client.startSpan({ name }, callback)` or the module-level `startSpan()`. Child fetch and XHR calls share that trace ID, and errors captured inside the callback attach to that action span. When multiple independent asynchronous `startSpan()` scopes overlap, the SDK omits implicit trace context (including implicit error-to-span attribution) instead of guessing the most recent scope; pass the callback's `span.context` explicitly via `captureException(error, { trace: span.context })` when deterministic attribution is needed.
+
 ## Session replay
 
-Replay defaults to a 10% normal-session sample plus full error look-back. Sampled sessions flush every 10 seconds or 500 KiB. Unsampled sessions keep a 60-second in-memory ring and upload it after an error.
+Replay defaults to a 10% normal-session sample plus full error look-back. Sampled sessions flush every 10 seconds or 500 KB (`500,000` bytes). Unsampled sessions keep a 60-second in-memory ring and upload it after an error.
 
 ```ts
 init({
@@ -177,7 +196,7 @@ Plugin options:
 | `dsn` | unset | Gateway DSN carrying a source map upload token (`los_...`) from a CI secret. When missing or empty, the build prints a warning, uploads nothing, and succeeds. |
 | `release` | seven-character Git SHA | Release key used for upload and symbolication. It is needed only for uploading, so without a DSN a missing `.git` directory does not fail the build. With a DSN, no release, and no Git checkout, `vite build` fails with `unable to infer release from git; set release explicitly`. |
 | `upload` | `true` | Upload emitted `.map` files after build. |
-| `stripSourceMaps` | `false` | Delete local `.map` files after a successful upload, or when upload is skipped without a DSN. Keeps local `.map` files if a configured upload fails. |
+| `stripSourceMaps` | `false` | Delete local `.map` files after a successful upload, when upload is skipped without a DSN, or when `upload: false`. Keeps local `.map` files if a configured upload fails. |
 
 Vite defines `__LAZY_OBSERVE_RELEASE__`. Pass that value to browser initialization:
 
