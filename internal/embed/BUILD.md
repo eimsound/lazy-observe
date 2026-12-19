@@ -1,9 +1,11 @@
 # Embedded release build
 
-`mise run dist` builds the Vite UI, copies `web/dist` into the `internal/webui`
-embed root, prepares the current platform's four managed executables, and then
-builds `bin/lazy-observe` with `CGO_ENABLED=0`. `mise run dist-cross` repeats the
-storage preparation and Go build for linux × amd64/arm64.
+`mise run dist` builds the Vite UI, copies `web/dist` into the
+`internal/webui/dist` embed directory, prepares the current platform's four
+managed executables, and builds `bin/lazy-observe` with `CGO_ENABLED=0`.
+`mise run dist-cross` repeats storage preparation and the Go build for Linux
+amd64 and arm64, then verifies each binary with
+`scripts/check-embedded-artifact.sh`.
 
 The storage release versions and archive SHA-256 values remain locked in
 `scripts/download-storage-bins.sh`. `scripts/prepare-embedded-storage.sh`
@@ -15,8 +17,8 @@ ensure that a release contains one platform, never all supported targets.
 At startup, an empty `--storage-bin-dir` selects the embedded payloads. They
 are expanded atomically into `<data-dir>/bin`, verified against the manifest,
 made executable, and reused only after another size and SHA-256 check. An
-explicit `--storage-bin-dir` remains the higher-priority development/offline
-override and does not extract embedded files.
+explicit `--storage-bin-dir` remains the higher-priority override for
+development and offline runs and does not extract embedded files.
 
 ## Packaging decision and size gate
 
@@ -31,5 +33,5 @@ stale when a managed executable is added or removed.
 Generated web and storage payloads are gitignored. Checked-in `.gitkeep` files
 let ordinary `go test` and non-release development builds compile without
 generated assets; such a build reports that embedded storage is unavailable
-unless `--storage-bin-dir` is supplied. Production/default distribution builds
-must use `mise run dist` or `mise run dist-cross`.
+unless `--storage-bin-dir` is supplied. Production and default distribution
+builds must use `mise run dist` or `mise run dist-cross`.
