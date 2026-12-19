@@ -207,16 +207,18 @@ func (q *StorageQuerier) QueryWithLimit(
 	return body, nil
 }
 
+// sanitizeQueryTransportError drops the upstream URL and address from transport
+// errors while keeping the context cause, which callers map to HTTP statuses.
 func sanitizeQueryTransportError(ctx context.Context, err error) error {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return errors.New("query backend timed out")
+		return fmt.Errorf("query backend timed out: %w", context.DeadlineExceeded)
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-		return errors.New("query backend request canceled")
+		return fmt.Errorf("query backend request canceled: %w", context.Canceled)
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
-		return errors.New("query backend timed out")
+		return fmt.Errorf("query backend timed out: %w", context.DeadlineExceeded)
 	}
 	return errors.New("query backend unavailable")
 }

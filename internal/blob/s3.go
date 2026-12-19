@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -37,19 +38,17 @@ type S3 struct {
 
 const defaultS3OperationTimeout = 30 * time.Second
 
-func newS3HTTPClient() *http.Client {
-	base, ok := http.DefaultTransport.(*http.Transport)
-	var transport *http.Transport
-	if ok {
-		transport = base.Clone()
-	} else {
-		transport = &http.Transport{}
-	}
-	transport.DialContext = (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext
-	transport.TLSHandshakeTimeout = 5 * time.Second
-	transport.ResponseHeaderTimeout = defaultS3OperationTimeout
-	transport.IdleConnTimeout = 90 * time.Second
-	return &http.Client{Transport: transport}
+// newS3HTTPClient tunes the AWS SDK's own client instead of replacing it: the SDK
+// rejects AWS_CA_BUNDLE for any other client type and relies on its redirect policy.
+func newS3HTTPClient() *awshttp.BuildableClient {
+	return awshttp.NewBuildableClient().
+		WithDialerOptions(func(dialer *net.Dialer) {
+			dialer.Timeout = 5 * time.Second
+		}).
+		WithTransportOptions(func(transport *http.Transport) {
+			transport.TLSHandshakeTimeout = 5 * time.Second
+			transport.ResponseHeaderTimeout = defaultS3OperationTimeout
+		})
 }
 
 func withDefaultS3Timeout(ctx context.Context) (context.Context, context.CancelFunc) {
