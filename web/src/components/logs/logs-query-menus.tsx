@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import dayjs, { dayjsLocale } from "@/lib/dayjs";
+import { copyToClipboard } from "@/lib/clipboard";
 import {
   LOGS_QUERY_EXAMPLES,
   type LogsHistoryEntry,
@@ -133,7 +134,7 @@ export function LogsHistoryMenu({
                 </HistoryAction>
                 <HistoryAction
                   label={t("common.copy")}
-                  onClick={() => void navigator.clipboard?.writeText(entry.query)}
+                  onClick={() => void copyToClipboard(entry.query)}
                 >
                   <Copy />
                 </HistoryAction>

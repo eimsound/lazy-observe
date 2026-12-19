@@ -87,7 +87,11 @@ function identityHeaders(projectOverride?: string): Record<string, string> {
 function csrfHeaders(): Record<string, string> {
   const match = document.cookie.match(/(?:^|;\s*)lo_csrf=([^;]+)/);
   if (!match) return {};
-  return { "X-CSRF-Token": decodeURIComponent(match[1]) };
+  try {
+    return { "X-CSRF-Token": decodeURIComponent(match[1]) };
+  } catch {
+    return { "X-CSRF-Token": match[1] };
+  }
 }
 
 function buildUrl(base: string, path: string, params?: RequestOptions["params"]): string {
@@ -107,6 +111,21 @@ async function parse(res: Response): Promise<unknown> {
     return JSON.parse(text);
   } catch {
     return text;
+  }
+}
+
+async function parseStrictJson<T>(res: Response): Promise<T> {
+  if (res.status === 204) {
+    return undefined as T;
+  }
+  const text = await res.text();
+  if (!text.trim()) {
+    return undefined as T;
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new ApiError("Invalid JSON response from server", res.status);
   }
 }
 
@@ -138,9 +157,10 @@ export async function apiGet<T>(path: string, opts: RequestOptions = {}): Promis
     throw new ApiError((e as Error).message || "network error", 0);
   }
 
-  const body = await parse(res);
-  if (!res.ok) handleTransportError(toError(body, res.status), opts.skipSessionExpiry);
-  return body as T;
+  if (!res.ok) {
+    handleTransportError(toError(await parse(res), res.status), opts.skipSessionExpiry);
+  }
+  return parseStrictJson<T>(res);
 }
 
 /**
@@ -203,9 +223,10 @@ export async function apiSend<T>(
     throw new ApiError((e as Error).message || "network error", 0);
   }
 
-  const parsed = await parse(res);
-  if (!res.ok) handleTransportError(toError(parsed, res.status), opts.skipSessionExpiry);
-  return parsed as T;
+  if (!res.ok) {
+    handleTransportError(toError(await parse(res), res.status), opts.skipSessionExpiry);
+  }
+  return parseStrictJson<T>(res);
 }
 
 function encodeFormFields(fields: FormFields | URLSearchParams): URLSearchParams {

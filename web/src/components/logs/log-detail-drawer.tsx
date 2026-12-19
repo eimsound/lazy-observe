@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { Copy, Filter, Waypoints } from "lucide-react";
 import type { LogRow } from "@/lib/api/logs";
+import { copyToClipboard } from "@/lib/clipboard";
 import { formatDateTime } from "@/lib/format";
 import {
   Sheet,
@@ -119,7 +120,7 @@ export function LogDetailDrawer({
                                   title={t("common.copy")}
                                   aria-label={t("common.copy")}
                                   className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-accent-foreground"
-                                  onClick={() => void navigator.clipboard?.writeText(v)}
+                                  onClick={() => void copyToClipboard(v)}
                                 >
                                   <Copy className="size-3.5" />
                                 </button>

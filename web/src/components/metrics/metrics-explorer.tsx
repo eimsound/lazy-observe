@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Check, Copy, Loader2, Plus, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { labelNames, labelValues, metricNames } from "@/lib/api/metrics";
+import { copyToClipboard } from "@/lib/clipboard";
 import { useProject } from "@/lib/project/project-provider";
 import { useProjectQuery } from "@/lib/project/use-project-query";
 import type { ResolvedMetricsRange } from "@/lib/metrics-query";
@@ -146,7 +147,8 @@ export function MetricsExplorer({ open, range, onOpenChange, onInsert }: Metrics
                   size="icon"
                   aria-label={t("common.copy")}
                   onClick={() => {
-                    void navigator.clipboard.writeText(selector).then(() => {
+                    void copyToClipboard(selector).then((ok) => {
+                      if (!ok) return;
                       setCopied(true);
                       window.setTimeout(() => setCopied(false), 1500);
                     });

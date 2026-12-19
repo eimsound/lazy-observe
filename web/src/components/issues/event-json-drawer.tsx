@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Copy } from "lucide-react";
 import type { ErrorEvent } from "@/lib/api/issues";
+import { copyToClipboard } from "@/lib/clipboard";
 import {
   Sheet,
   SheetContent,
@@ -26,7 +27,8 @@ export function EventJsonDrawer({
   const json = event ? JSON.stringify(event, null, 2) : "";
 
   function copy() {
-    void navigator.clipboard?.writeText(json).then(() => {
+    void copyToClipboard(json).then((ok) => {
+      if (!ok) return;
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     });
