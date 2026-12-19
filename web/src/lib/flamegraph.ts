@@ -139,7 +139,12 @@ export function computeLayout(
   query: string,
 ): FlameLayout {
   const focus = focusPath[focusPath.length - 1];
+  if (!focus) {
+    return { nodes: [], depthCount: 1, focusValue: 0 };
+  }
   const isMatch = matcher(query);
+  const subtreeMatches = (node: FlameNode): boolean =>
+    isMatch(node.name) || Boolean(node.children?.some(subtreeMatches));
   const nodes: FlameLayoutNode[] = [];
   let depthCount = 1;
 
@@ -183,15 +188,17 @@ export function computeLayout(
         tiny.push(child);
         continue;
       }
-      emit(child, depth + 1, cursor, cursor + w, node.value, [
+      const nextX1 = Math.min(x1, cursor + w);
+      emit(child, depth + 1, cursor, nextX1, node.value, [
         ...pathFromFocus,
         child,
       ]);
-      cursor += w;
+      cursor = nextX1;
     }
     if (tiny.length > 0) {
       const tinyValue = tiny.reduce((s, c) => s + c.value, 0);
       const w = span * (tinyValue / node.value);
+      const nextX1 = Math.min(x1, cursor + w);
       depthCount = Math.max(depthCount, depth + 2);
       nodes.push({
         key: `${depth + 1}:${cursor.toFixed(6)}:__agg__`,
@@ -199,11 +206,11 @@ export function computeLayout(
         value: tinyValue,
         depth: depth + 1,
         x0: cursor,
-        x1: cursor + w,
+        x1: nextX1,
         parentValue: node.value,
         colorIndex: 0,
         runtime: false,
-        matched: false,
+        matched: tiny.some(subtreeMatches),
         aggregated: true,
         aggregatedCount: tiny.length,
         truncated: false,

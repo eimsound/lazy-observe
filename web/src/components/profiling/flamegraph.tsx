@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronRight, Home } from "lucide-react";
 import type { FlameNode } from "@/lib/api/profiles";
@@ -34,17 +34,22 @@ interface FlamegraphProps {
   className?: string;
 }
 
-interface HoverState {
-  node: FlameLayoutNode;
-  x: number;
-  y: number;
+function positionTooltipElement(el: HTMLDivElement | null, x: number, y: number): void {
+  if (!el || typeof window === "undefined") return;
+  const flipX = x > window.innerWidth - 320;
+  const flipY = y > window.innerHeight - 160;
+  el.style.left = flipX ? "" : `${x + 14}px`;
+  el.style.right = flipX ? `${window.innerWidth - x + 14}px` : "";
+  el.style.top = flipY ? "" : `${y + 14}px`;
+  el.style.bottom = flipY ? `${window.innerHeight - y + 14}px` : "";
 }
 
 export function Flamegraph({ tree, total, query, className }: FlamegraphProps) {
   const { t } = useTranslation();
   const [focusPath, setFocusPath] = useState<FlameNode[]>([tree]);
-  const [hover, setHover] = useState<HoverState | null>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
+  const [hoveredNode, setHoveredNode] = useState<FlameLayoutNode | null>(null);
+  const pointerRef = useRef({ x: 0, y: 0 });
+  const tooltipRef = useRef<HTMLDivElement>(null);
 
   // Re-anchor the focus to the (possibly new) tree on every data refresh,
   // tolerating a stale path by walking child names.
@@ -52,11 +57,31 @@ export function Flamegraph({ tree, total, query, className }: FlamegraphProps) {
   const layout = useMemo(() => computeLayout(safePath, query), [safePath, query]);
   const searchActive = query.trim().length > 0;
 
-  function zoom(node: FlameLayoutNode) {
+  const zoom = useCallback((node: FlameLayoutNode) => {
     if (node.aggregated || node.pathFromFocus.length === 0) return;
-    setFocusPath([...safePath, ...node.pathFromFocus]);
-    setHover(null);
-  }
+    setFocusPath((prev) => {
+      const anchored = resolveFocus(tree, prev);
+      return [...anchored, ...node.pathFromFocus];
+    });
+    setHoveredNode(null);
+  }, [tree]);
+
+  const handleBarEnter = useCallback((node: FlameLayoutNode, x: number, y: number) => {
+    pointerRef.current = { x, y };
+    positionTooltipElement(tooltipRef.current, x, y);
+    setHoveredNode((prev) => (prev?.key === node.key ? prev : node));
+  }, []);
+
+  const handleBarMove = useCallback((x: number, y: number) => {
+    pointerRef.current = { x, y };
+    positionTooltipElement(tooltipRef.current, x, y);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (hoveredNode) {
+      positionTooltipElement(tooltipRef.current, pointerRef.current.x, pointerRef.current.y);
+    }
+  }, [hoveredNode]);
 
   return (
     <div className={cn("overflow-hidden rounded-lg border border-border", className)}>
@@ -96,76 +121,98 @@ export function Flamegraph({ tree, total, query, className }: FlamegraphProps) {
 
       {/* Icicle canvas */}
       <div
-        ref={containerRef}
         className="relative w-full bg-background"
         style={{ height: layout.depthCount * ROW_H }}
-        onMouseLeave={() => setHover(null)}
+        onMouseLeave={() => setHoveredNode(null)}
       >
-        {layout.nodes.map((node) => {
-          const wide = node.x1 - node.x0;
-          const showLabel = wide > 0.02;
-          const dim = searchActive && !node.matched && !node.aggregated;
-          const isHover = hover?.node.key === node.key;
-          const tint = tintFor(node, isHover);
-          const accent =
-            node.aggregated || node.runtime ? "var(--border)" : chartVar(node.colorIndex);
-          return (
-            <div
-              key={node.key}
-              role="button"
-              tabIndex={node.aggregated ? -1 : 0}
-              title={node.aggregated ? undefined : node.name}
-              onClick={() => zoom(node)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") zoom(node);
-              }}
-              onMouseMove={(e) => setHover({ node, x: e.clientX, y: e.clientY })}
-              onMouseEnter={(e) => setHover({ node, x: e.clientX, y: e.clientY })}
-              className={cn(
-                "absolute flex items-center overflow-hidden rounded-[3px] border-l-2 px-1.5 text-[10px] leading-none transition-[filter,opacity]",
-                node.aggregated ? "cursor-default text-muted-foreground italic" : "cursor-pointer text-foreground",
-                node.matched && searchActive && "ring-1 ring-ring ring-inset",
-              )}
-              style={{
-                left: `${node.x0 * 100}%`,
-                width: `${wide * 100}%`,
-                top: node.depth * ROW_H,
-                height: ROW_H - 2,
-                backgroundColor: tint,
-                borderLeftColor: accent,
-                opacity: dim ? 0.32 : 1,
-              }}
-            >
-              {showLabel && (
-                <span className="truncate font-mono">
-                  {node.aggregated ? node.name : shortName(node.name)}
-                </span>
-              )}
-            </div>
-          );
-        })}
+        {layout.nodes.map((node) => (
+          <FlameBar
+            key={node.key}
+            node={node}
+            searchActive={searchActive}
+            isHover={hoveredNode?.key === node.key}
+            onZoom={zoom}
+            onEnter={handleBarEnter}
+            onMove={handleBarMove}
+          />
+        ))}
       </div>
 
-      {hover && <FlameTooltip hover={hover} total={total} />}
+      {hoveredNode && <FlameTooltip tooltipRef={tooltipRef} node={hoveredNode} total={total} />}
     </div>
   );
 }
 
-function FlameTooltip({ hover, total }: { hover: HoverState; total: number }) {
-  const { t } = useTranslation();
-  const { node } = hover;
-  // Position near the cursor, flipping left/up near the viewport edge.
-  const flipX = hover.x > window.innerWidth - 320;
-  const flipY = hover.y > window.innerHeight - 160;
+const FlameBar = memo(function FlameBar({
+  node,
+  searchActive,
+  isHover,
+  onZoom,
+  onEnter,
+  onMove,
+}: {
+  node: FlameLayoutNode;
+  searchActive: boolean;
+  isHover: boolean;
+  onZoom: (node: FlameLayoutNode) => void;
+  onEnter: (node: FlameLayoutNode, x: number, y: number) => void;
+  onMove: (x: number, y: number) => void;
+}) {
+  const wide = node.x1 - node.x0;
+  const showLabel = wide > 0.02;
+  const dim = searchActive && !node.matched;
+  const tint = tintFor(node, isHover);
+  const accent =
+    node.aggregated || node.runtime ? "var(--border)" : chartVar(node.colorIndex);
   return (
     <div
-      className="pointer-events-none fixed z-50 max-w-[320px] rounded-md border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md"
-      style={{
-        left: flipX ? undefined : hover.x + 14,
-        right: flipX ? window.innerWidth - hover.x + 14 : undefined,
-        top: flipY ? undefined : hover.y + 14,
-        bottom: flipY ? window.innerHeight - hover.y + 14 : undefined,
+      role="button"
+      tabIndex={node.aggregated ? -1 : 0}
+      title={node.aggregated ? undefined : node.name}
+      onClick={() => onZoom(node)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") onZoom(node);
       }}
+      onMouseMove={(e) => onMove(e.clientX, e.clientY)}
+      onMouseEnter={(e) => onEnter(node, e.clientX, e.clientY)}
+      className={cn(
+        "absolute flex items-center overflow-hidden rounded-[3px] border-l-2 px-1.5 text-[10px] leading-none transition-[filter,opacity]",
+        node.aggregated ? "cursor-default text-muted-foreground italic" : "cursor-pointer text-foreground",
+        node.matched && searchActive && "ring-1 ring-ring ring-inset",
+      )}
+      style={{
+        left: `${node.x0 * 100}%`,
+        width: `${wide * 100}%`,
+        top: node.depth * ROW_H,
+        height: ROW_H - 2,
+        backgroundColor: tint,
+        borderLeftColor: accent,
+        opacity: dim ? 0.32 : 1,
+      }}
+    >
+      {showLabel && (
+        <span className="truncate font-mono">
+          {node.aggregated ? node.name : shortName(node.name)}
+        </span>
+      )}
+    </div>
+  );
+});
+
+function FlameTooltip({
+  tooltipRef,
+  node,
+  total,
+}: {
+  tooltipRef: React.RefObject<HTMLDivElement | null>;
+  node: FlameLayoutNode;
+  total: number;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div
+      ref={tooltipRef}
+      className="pointer-events-none fixed z-50 max-w-[320px] rounded-md border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md"
     >
       <div className="mb-1 break-all font-mono font-medium">
         {node.aggregated ? t("profiling.aggregatedFrames", { count: node.aggregatedCount }) : node.name}

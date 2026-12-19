@@ -166,22 +166,45 @@ func addInt64Clamped(a, b int64) int64 {
 	return a + b
 }
 
+func roundDivInt64(value, count int64, minOne bool) int64 {
+	if value <= 0 {
+		return 0
+	}
+	q, r := value/count, value%count
+	if r*2 >= count && q < math.MaxInt64 {
+		q++
+	}
+	if minOne && q == 0 {
+		q = 1
+	}
+	return q
+}
+
 func scaleFlameTreeAverage(node *FlameNode, count int64) {
 	if node == nil || count <= 1 {
 		return
 	}
-	if node.Value > 0 {
-		q, r := node.Value/count, node.Value%count
-		if r*2 >= count && q < math.MaxInt64 {
-			q++
-		}
-		if q == 0 {
-			q = 1
-		}
-		node.Value = q
+	var rawChildrenSum int64
+	for _, child := range node.Children {
+		rawChildrenSum = addInt64Clamped(rawChildrenSum, child.Value)
 	}
+	var rawSelf int64
+	if node.Value > rawChildrenSum {
+		rawSelf = node.Value - rawChildrenSum
+	}
+	var scaledChildrenSum int64
 	for _, child := range node.Children {
 		scaleFlameTreeAverage(child, count)
+		scaledChildrenSum = addInt64Clamped(scaledChildrenSum, child.Value)
+	}
+	if node.Value > 0 || scaledChildrenSum > 0 {
+		scaledTotal := roundDivInt64(node.Value, count, true)
+		scaledSelf := roundDivInt64(rawSelf, count, false)
+		minConserved := addInt64Clamped(scaledChildrenSum, scaledSelf)
+		if minConserved > scaledTotal {
+			scaledTotal = minConserved
+		}
+		node.Value = scaledTotal
 	}
 }
 
