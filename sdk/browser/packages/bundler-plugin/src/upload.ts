@@ -7,6 +7,10 @@ const DEFAULT_UPLOAD_TIMEOUT_MS = 30_000;
 const CONTROL_OR_WHITESPACE = /[\u0000-\u001f\u007f\s]/;
 const SOURCE_MAP_TOKEN_PREFIX = "los_";
 const EXPECTED_DSN = "lazy-observe: DSN must match http(s)://<host>/p/<project>@<token>";
+const MAX_RELEASE_SOURCE_MAP_FILES = 200;
+const MAX_SINGLE_SOURCE_MAP_BYTES = 50 * 1024 * 1024;
+const MAX_UPLOAD_BATCH_FILES = 50;
+const MAX_UPLOAD_BATCH_BYTES = 8 * 1024 * 1024;
 
 export interface ParsedUploadDsn {
   origin: string;
@@ -203,23 +207,77 @@ export async function uploadSourceMaps(options: UploadSourceMapsOptions): Promis
     warn(`lazy-observe: no .map files found under ${dir}; nothing to upload`);
     return { uploaded: 0, skipped: "no-source-maps", release };
   }
-  const form = new FormData();
-  for (const file of files) form.append(file.filename, new Blob([await fs.readFile(file.mapPath)], { type: "application/json" }), `${file.filename}.map`);
-  const timeoutMs = options.timeoutMs ?? DEFAULT_UPLOAD_TIMEOUT_MS;
-  let response: Response;
-  try {
-    response = await fetch(`${dsn.origin}/api/releases/${encodeURIComponent(release)}/sourcemaps`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${dsn.token}` },
-      body: form,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-  } catch (error) {
-    // 网络层错误（undici 只报 "fetch failed"，原因在 cause 里）：带上 origin 便于定位，不带 token。
-    const cause = (error as Error).cause;
-    throw new Error(`lazy-observe: source map upload to ${dsn.origin} failed (${cause instanceof Error ? cause.message : (error as Error).message})`);
+  if (files.length > MAX_RELEASE_SOURCE_MAP_FILES) {
+    throw new Error(
+      `lazy-observe: source map upload failed (release contains ${files.length} .map files, exceeding server limit of ${MAX_RELEASE_SOURCE_MAP_FILES})`,
+    );
   }
-  if (!response.ok) throw new Error(`lazy-observe: source map upload failed (${response.status} ${await response.text()})`);
+
+  const sizedFiles = await Promise.all(
+    files.map(async (file) => {
+      const fileStat = await fs.stat(file.mapPath);
+      if (fileStat.size > MAX_SINGLE_SOURCE_MAP_BYTES) {
+        throw new Error(
+          `lazy-observe: source map ${file.filename}.map (${fileStat.size} bytes) exceeds server 50MB limit`,
+        );
+      }
+      return { ...file, size: fileStat.size };
+    }),
+  );
+
+  const batches: Array<typeof sizedFiles> = [];
+  let currentBatch: typeof sizedFiles = [];
+  let currentBytes = 0;
+  for (const file of sizedFiles) {
+    if (
+      currentBatch.length > 0 &&
+      (currentBatch.length >= MAX_UPLOAD_BATCH_FILES ||
+        currentBytes + file.size > MAX_UPLOAD_BATCH_BYTES)
+    ) {
+      batches.push(currentBatch);
+      currentBatch = [];
+      currentBytes = 0;
+    }
+    currentBatch.push(file);
+    currentBytes += file.size;
+  }
+  if (currentBatch.length > 0) batches.push(currentBatch);
+
+  const timeoutMs = options.timeoutMs ?? DEFAULT_UPLOAD_TIMEOUT_MS;
+  const endpoint = `${dsn.origin}/api/releases/${encodeURIComponent(release)}/sourcemaps`;
+  for (const batch of batches) {
+    const form = new FormData();
+    for (const file of batch) {
+      const payload = await fs.readFile(file.mapPath);
+      form.append(
+        file.filename,
+        new Blob([payload], { type: "application/json" }),
+        `${file.filename}.map`,
+      );
+    }
+    let response: Response;
+    try {
+      response = await fetch(endpoint, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${dsn.token}` },
+        body: form,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (error) {
+      // 网络层错误（undici 只报 "fetch failed"，原因在 cause 里）：带上 origin 便于定位，不带 token。
+      const cause = (error as Error).cause;
+      throw new Error(
+        `lazy-observe: source map upload to ${dsn.origin} failed (${cause instanceof Error ? cause.message : (error as Error).message})`,
+      );
+    }
+    if (!response.ok) {
+      throw new Error(
+        `lazy-observe: source map upload failed (${response.status} ${await response.text()})`,
+      );
+    }
+    await response.body?.cancel().catch(() => undefined);
+  }
+
   if (options.stripSourceMaps) await Promise.all(files.map((file) => fs.unlink(file.mapPath)));
   return { uploaded: files.length, release };
 }
