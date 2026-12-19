@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 )
 
 func TestStoreContract(t *testing.T) {
@@ -161,8 +164,14 @@ func TestStoresRejectPathTraversal(t *testing.T) {
 }
 
 type memoryS3 struct {
-	mu      sync.Mutex
-	objects map[string][]byte
+	mu            sync.Mutex
+	objects       map[string][]byte
+	pageSize      int
+	deleteBatches []int
+	deleteError   *types.Error
+	brokenToken   *string
+	forceTrunc    bool
+	listCalls     int
 }
 
 func (m *memoryS3) PutObject(
@@ -189,7 +198,7 @@ func (m *memoryS3) GetObject(
 	defer m.mu.Unlock()
 	b, ok := m.objects[aws.ToString(in.Key)]
 	if !ok {
-		return nil, ErrNotFound
+		return nil, &smithy.GenericAPIError{Code: "NoSuchKey", Message: "The specified key does not exist."}
 	}
 	return &s3.GetObjectOutput{Body: io.NopCloser(bytes.NewReader(bytes.Clone(b)))}, nil
 }
@@ -201,6 +210,10 @@ func (m *memoryS3) ListObjectsV2(
 ) (*s3.ListObjectsV2Output, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.listCalls++
+	if m.listCalls > 20 {
+		return nil, errors.New("runaway ListObjectsV2 loop detected")
+	}
 	keys := make([]string, 0)
 	for key := range m.objects {
 		if strings.HasPrefix(key, aws.ToString(in.Prefix)) {
@@ -208,8 +221,40 @@ func (m *memoryS3) ListObjectsV2(
 		}
 	}
 	sort.Strings(keys)
-	out := &s3.ListObjectsV2Output{IsTruncated: aws.Bool(false)}
-	for _, key := range keys {
+	if m.forceTrunc {
+		out := &s3.ListObjectsV2Output{
+			IsTruncated:           aws.Bool(true),
+			NextContinuationToken: m.brokenToken,
+		}
+		for _, key := range keys {
+			out.Contents = append(
+				out.Contents,
+				types.Object{Key: aws.String(key), Size: aws.Int64(int64(len(m.objects[key])))},
+			)
+		}
+		return out, nil
+	}
+	start := 0
+	if in.ContinuationToken != nil {
+		parsed, err := strconv.Atoi(aws.ToString(in.ContinuationToken))
+		if err != nil {
+			return nil, err
+		}
+		start = parsed
+	}
+	end := len(keys)
+	var nextToken *string
+	truncated := false
+	if m.pageSize > 0 && start+m.pageSize < len(keys) {
+		end = start + m.pageSize
+		truncated = true
+		nextToken = aws.String(strconv.Itoa(end))
+	}
+	out := &s3.ListObjectsV2Output{
+		IsTruncated:           aws.Bool(truncated),
+		NextContinuationToken: nextToken,
+	}
+	for _, key := range keys[start:end] {
 		size := int64(len(m.objects[key]))
 		out.Contents = append(out.Contents, types.Object{Key: aws.String(key), Size: aws.Int64(size)})
 	}
@@ -234,8 +279,74 @@ func (m *memoryS3) DeleteObjects(
 ) (*s3.DeleteObjectsOutput, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.deleteBatches = append(m.deleteBatches, len(in.Delete.Objects))
+	if m.deleteError != nil {
+		return &s3.DeleteObjectsOutput{Errors: []types.Error{*m.deleteError}}, nil
+	}
 	for _, obj := range in.Delete.Objects {
 		delete(m.objects, aws.ToString(obj.Key))
 	}
 	return &s3.DeleteObjectsOutput{}, nil
+}
+
+func TestS3PaginationBatchDeleteValidationAndBrokenContinuationGuard(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. NewS3 config validation.
+	if _, err := NewS3(S3Config{}); err == nil {
+		t.Fatal("expected empty bucket to fail")
+	}
+	if _, err := NewS3(S3Config{Bucket: "b", AccessKey: "ak"}); err == nil {
+		t.Fatal("expected asymmetric credentials to fail")
+	}
+	if store, err := NewS3(
+		S3Config{Bucket: "b", Endpoint: "http://127.0.0.1:9000", AccessKey: "ak", SecretKey: "sk"},
+	); err != nil ||
+		store == nil {
+		t.Fatalf("NewS3 valid config err=%v", err)
+	}
+
+	// 2. Multi-page List + >1000 keys DeletePrefix chunking + partial error reporting.
+	objs := make(map[string][]byte, 1205)
+	for i := range 1205 {
+		objs[fmt.Sprintf("replay/proj/%04d.json.gz", i)] = []byte("x")
+	}
+	fake := &memoryS3{objects: objs, pageSize: 500}
+	s := NewS3WithClient(fake, "b")
+	listed, err := s.List(ctx, "replay/proj/")
+	if err != nil || len(listed) != 1205 || fake.listCalls != 3 {
+		t.Fatalf("List len=%d calls=%d err=%v", len(listed), fake.listCalls, err)
+	}
+
+	fake.listCalls = 0
+	fake.deleteError = &types.Error{Code: aws.String("AccessDenied")}
+	if err := s.DeletePrefix(ctx, "replay/proj/"); err == nil || !strings.Contains(err.Error(), "AccessDenied") {
+		t.Fatalf("expected partial delete error AccessDenied, got %v", err)
+	}
+
+	fake.listCalls = 0
+	fake.deleteBatches = nil
+	fake.deleteError = nil
+	if err := s.DeletePrefix(ctx, "replay/proj/"); err != nil {
+		t.Fatalf("DeletePrefix err=%v", err)
+	}
+	if len(fake.deleteBatches) != 2 || fake.deleteBatches[0] != 1000 || fake.deleteBatches[1] != 205 {
+		t.Fatalf("deleteBatches=%v want [1000 205]", fake.deleteBatches)
+	}
+
+	// 3. Broken S3 compatible servers returning IsTruncated=true with empty or repeating NextContinuationToken must abort immediately on page 1/2 instead of looping until OOM.
+	emptyTokFake := &memoryS3{objects: map[string][]byte{"a/1": []byte("x")}, forceTrunc: true, brokenToken: nil}
+	if _, err := NewS3WithClient(emptyTokFake, "b").List(ctx, "a/"); err == nil || emptyTokFake.listCalls != 1 {
+		t.Fatalf("empty NextContinuationToken calls=%d err=%v, want 1 call and error", emptyTokFake.listCalls, err)
+	}
+
+	repeatTok := aws.String("stuck-token")
+	repeatTokFake := &memoryS3{objects: map[string][]byte{"a/1": []byte("x")}, forceTrunc: true, brokenToken: repeatTok}
+	if _, err := NewS3WithClient(repeatTokFake, "b").List(ctx, "a/"); err == nil || repeatTokFake.listCalls != 2 {
+		t.Fatalf(
+			"repeating NextContinuationToken calls=%d err=%v, want 2 calls and error",
+			repeatTokFake.listCalls,
+			err,
+		)
+	}
 }

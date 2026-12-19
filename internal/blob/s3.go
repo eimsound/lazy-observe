@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -32,6 +35,30 @@ type S3 struct {
 	bucket string
 }
 
+const defaultS3OperationTimeout = 30 * time.Second
+
+func newS3HTTPClient() *http.Client {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	var transport *http.Transport
+	if ok {
+		transport = base.Clone()
+	} else {
+		transport = &http.Transport{}
+	}
+	transport.DialContext = (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	transport.TLSHandshakeTimeout = 5 * time.Second
+	transport.ResponseHeaderTimeout = defaultS3OperationTimeout
+	transport.IdleConnTimeout = 90 * time.Second
+	return &http.Client{Transport: transport}
+}
+
+func withDefaultS3Timeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, defaultS3OperationTimeout)
+}
+
 func NewS3(cfg S3Config) (*S3, error) {
 	if cfg.Bucket == "" {
 		return nil, errors.New("S3 bucket is required")
@@ -42,7 +69,10 @@ func NewS3(cfg S3Config) (*S3, error) {
 	if cfg.Region == "" {
 		cfg.Region = "us-east-1"
 	}
-	loadOptions := []func(*awsconfig.LoadOptions) error{awsconfig.WithRegion(cfg.Region)}
+	loadOptions := []func(*awsconfig.LoadOptions) error{
+		awsconfig.WithRegion(cfg.Region),
+		awsconfig.WithHTTPClient(newS3HTTPClient()),
+	}
 	if cfg.AccessKey != "" || cfg.SecretKey != "" {
 		loadOptions = append(
 			loadOptions,
@@ -70,7 +100,9 @@ func (s *S3) Put(ctx context.Context, key string, r io.Reader) error {
 	if err := validateKey(key, false); err != nil {
 		return err
 	}
-	_, err := s.client.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key), Body: r})
+	opCtx, cancel := withDefaultS3Timeout(ctx)
+	defer cancel()
+	_, err := s.client.PutObject(opCtx, &s3.PutObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key), Body: r})
 	if err != nil {
 		return fmt.Errorf("put S3 blob: %w", err)
 	}
@@ -99,14 +131,16 @@ func (s *S3) List(ctx context.Context, prefix string) ([]Object, error) {
 	var result []Object
 	var token *string
 	for {
+		pageCtx, cancel := withDefaultS3Timeout(ctx)
 		out, err := s.client.ListObjectsV2(
-			ctx,
+			pageCtx,
 			&s3.ListObjectsV2Input{
 				Bucket:            aws.String(s.bucket),
 				Prefix:            aws.String(normalized),
 				ContinuationToken: token,
 			},
 		)
+		cancel()
 		if err != nil {
 			return nil, fmt.Errorf("list S3 blobs: %w", err)
 		}
@@ -120,7 +154,11 @@ func (s *S3) List(ctx context.Context, prefix string) ([]Object, error) {
 		if !aws.ToBool(out.IsTruncated) {
 			break
 		}
-		token = out.NextContinuationToken
+		next := aws.ToString(out.NextContinuationToken)
+		if next == "" || (token != nil && next == *token) {
+			return nil, errors.New("list S3 blobs: truncated response missing advancing continuation token")
+		}
+		token = aws.String(next)
 	}
 	return result, nil
 }
@@ -129,7 +167,9 @@ func (s *S3) Delete(ctx context.Context, key string) error {
 	if err := validateKey(key, false); err != nil {
 		return err
 	}
-	_, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)})
+	opCtx, cancel := withDefaultS3Timeout(ctx)
+	defer cancel()
+	_, err := s.client.DeleteObject(opCtx, &s3.DeleteObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)})
 	if err != nil {
 		return fmt.Errorf("delete S3 blob: %w", err)
 	}
@@ -147,13 +187,15 @@ func (s *S3) DeletePrefix(ctx context.Context, prefix string) error {
 		for _, obj := range objects[start:end] {
 			ids = append(ids, types.ObjectIdentifier{Key: aws.String(obj.Key)})
 		}
+		batchCtx, cancel := withDefaultS3Timeout(ctx)
 		out, err := s.client.DeleteObjects(
-			ctx,
+			batchCtx,
 			&s3.DeleteObjectsInput{
 				Bucket: aws.String(s.bucket),
 				Delete: &types.Delete{Objects: ids, Quiet: aws.Bool(true)},
 			},
 		)
+		cancel()
 		if err != nil {
 			return fmt.Errorf("delete S3 blob prefix: %w", err)
 		}
