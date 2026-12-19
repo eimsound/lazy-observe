@@ -502,12 +502,12 @@ export function init(config: Config): LazyObserve {
           try {
             setImmediate(() => this.emit("logged", info));
             const sc = current();
-            const payload: Record<string, unknown> = { ...info };
-            if (sc && trace.isSpanContextValid(sc)) {
-              if (typeof payload.trace_id !== "string") payload.trace_id = sc.traceId;
-              if (typeof payload.span_id !== "string") payload.span_id = sc.spanId;
-            }
-            if (typeof payload["service.name"] !== "string") payload["service.name"] = serviceName;
+            // logger.error(err) passes the Error itself, whose message and stack are not enumerable.
+            const payload: Record<string, unknown> = info instanceof Error
+              ? { ...info, message: info.message, stack: info.stack }
+              : { ...info };
+            if (sc && trace.isSpanContextValid(sc)) { payload.trace_id = sc.traceId; payload.span_id = sc.spanId; }
+            payload["service.name"] = serviceName;
             const numeric = parseWinstonLevel(payload);
             emitLog(numeric, String(payload.message ?? ""), payload);
             if (config.teeToStdout ?? true) process.stdout.write(`${safeJsonStringify(payload)}\n`);

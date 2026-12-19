@@ -59,8 +59,9 @@ function parseLine(line: string, origin?: string): StackFrame | undefined {
     if (!body) return undefined;
     let matchedParen = false;
     if (body.endsWith(")")) {
-      const firstParen = body.indexOf("(");
-      if (firstParen > 0 && /\s/.test(body[firstParen - 1]!)) {
+      // The location opens at the first parenthesis preceded by whitespace; names may contain their own.
+      const firstParen = body.search(/\s\(/) + 1;
+      if (firstParen > 0) {
         let fnEnd = firstParen - 1;
         while (fnEnd > 0 && /\s/.test(body[fnEnd - 1]!)) fnEnd--;
         if (fnEnd > 0) {

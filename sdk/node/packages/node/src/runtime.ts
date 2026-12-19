@@ -21,10 +21,9 @@ export function startRuntimeMetrics(meter: Meter, intervalMs: number): Dispose {
   const activeHandlesGauge = meter.createObservableGauge("process.runtime.nodejs.active_handles", { unit: "{handle}" });
   const batchCallback = (result: { observe: (instrument: ReturnType<Meter["createObservableGauge"]>, value: number) => void }) => {
     const memory = process.memoryUsage();
+    // getActiveResourcesInfo() would also count timers and pending requests, not just handles.
     const activeCount =
-      typeof process.getActiveResourcesInfo === "function"
-        ? process.getActiveResourcesInfo().length
-        : ((process as unknown as { _getActiveHandles?: () => unknown[] })._getActiveHandles?.() ?? []).length;
+      ((process as unknown as { _getActiveHandles?: () => unknown[] })._getActiveHandles?.() ?? []).length;
     result.observe(lagGauge, lastLagSeconds);
     result.observe(heapUsedGauge, memory.heapUsed);
     result.observe(heapTotalGauge, memory.heapTotal);

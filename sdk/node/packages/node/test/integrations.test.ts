@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import express from "express";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import winston from "winston";
 import { init, parseWinstonLevel, resolveExpressRoute } from "../src/sdk.js";
 
 afterEach(() => {
@@ -230,5 +231,34 @@ describe("Node SDK integrations & unhandled errors", () => {
     await sdk.shutdown({ timeoutMs: 500 });
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(bodyCanceled).toBe(true);
+  });
+
+  it("winston keeps the message of a bare Error and overrides correlation fields", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 204 })));
+    const sdk = init({
+      dsn: "https://observe.example/p/winston-error@lo_tok",
+      serviceName: "checkout-svc",
+      metrics: false,
+      logs: false,
+      traces: false,
+      profiling: false,
+      teeToStdout: true,
+    });
+    const lines: string[] = [];
+    const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      lines.push(String(chunk));
+      return true;
+    });
+    const logger = winston.createLogger({ transports: [sdk.winston()] });
+    logger.error(new Error("payment declined"));
+    logger.info("plain", { "service.name": "spoofed" });
+    stdoutSpy.mockRestore();
+
+    const records = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(records).toHaveLength(2);
+    expect(records[0]).toMatchObject({ level: "error", message: "payment declined", "service.name": "checkout-svc" });
+    expect(String(records[0]!.stack)).toContain("payment declined");
+    expect(records[1]).toMatchObject({ message: "plain", "service.name": "checkout-svc" });
+    await sdk.shutdown({ timeoutMs: 500 });
   });
 });

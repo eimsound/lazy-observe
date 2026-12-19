@@ -382,3 +382,35 @@ def test_async_non_streaming_read_timeout_and_oversized_stream(client):
             assert dict(large_span.attributes).get("gen_ai.usage.missing") is True
 
     asyncio.run(_run())
+
+
+def test_async_cancellation_while_reading_body_is_not_deferred(client):
+    """Cancelling mid-body must cancel the call, even for callers that never read the response."""
+
+    class _StalledStream(httpx.AsyncByteStream):
+        def __init__(self) -> None:
+            self.started = asyncio.Event()
+
+        async def __aiter__(self):
+            yield b'{"model":'
+            self.started.set()
+            await asyncio.sleep(60)
+
+    async def _run():
+        stalled = _StalledStream()
+
+        async def handler(req):
+            return httpx.Response(200, headers={"content-type": "application/json"}, stream=stalled)
+
+        async with httpx.AsyncClient(
+            transport=client.llm_transport(base=httpx.MockTransport(handler), client_kind="async")
+        ) as http:
+            request = http.build_request("POST", "http://llm.example/v1/chat/completions", json={"model": "gpt-4o"})
+            task = asyncio.create_task(http.send(request, stream=True))
+            await stalled.started.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(_run())
+    assert last_span(client).status.status_code == StatusCode.ERROR

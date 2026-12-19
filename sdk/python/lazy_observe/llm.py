@@ -543,14 +543,13 @@ class LLMTransport(httpx.BaseTransport):
             response = self._base.handle_request(request)
             if response.status_code >= 400:
                 span.set_status(otel_trace.StatusCode.ERROR, f"HTTP {response.status_code}")
-            extensions = response.extensions if self.preserve_extensions else None
             if _is_streaming_response(response, streaming):
                 acc = _LLMStreamAccumulator(system, span, self._capture_content)
                 wrapped = httpx.Response(
                     status_code=response.status_code,
                     headers=response.headers,
                     stream=_LLMByteStream(response.stream, acc),
-                    extensions=extensions,
+                    extensions=response.extensions if self.preserve_extensions else None,
                 )
                 span_owned_by_stream = True
                 return wrapped
@@ -566,9 +565,8 @@ class LLMTransport(httpx.BaseTransport):
                         if total_raw > LLM_BODY_INSPECTION_LIMIT:
                             exceeded_limit = True
                             break
-            except BaseException as read_exc:
-                if isinstance(read_exc, Exception):
-                    span.record_exception(read_exc)
+            except Exception as read_exc:  # noqa: BLE001 - replayed when the caller reads the body
+                span.record_exception(read_exc)
                 span.set_status(otel_trace.StatusCode.ERROR, str(read_exc))
                 return httpx.Response(
                     status_code=response.status_code,
@@ -576,7 +574,7 @@ class LLMTransport(httpx.BaseTransport):
                     stream=_ReplaySyncByteStream(
                         prefix_chunks, None, response.stream, deferred_exc=read_exc
                     ),
-                    extensions=extensions,
+                    extensions=response.extensions,
                 )
             if exceeded_limit:
                 span.set_attribute("gen_ai.usage.missing", True)
@@ -584,7 +582,7 @@ class LLMTransport(httpx.BaseTransport):
                     status_code=response.status_code,
                     headers=response.headers,
                     stream=_ReplaySyncByteStream(prefix_chunks, stream_iter, response.stream),
-                    extensions=extensions,
+                    extensions=response.extensions,
                 )
             raw_body = b"".join(prefix_chunks)
             response.stream.close()
@@ -600,7 +598,7 @@ class LLMTransport(httpx.BaseTransport):
                 status_code=response.status_code,
                 headers=response.headers,
                 stream=httpx.ByteStream(raw_body),
-                extensions=extensions,
+                extensions=response.extensions,
             )
         except BaseException as exc:
             if isinstance(exc, Exception):
@@ -675,9 +673,8 @@ class AsyncLLMTransport(httpx.AsyncBaseTransport):
                         if total_raw > LLM_BODY_INSPECTION_LIMIT:
                             exceeded_limit = True
                             break
-            except BaseException as read_exc:
-                if isinstance(read_exc, Exception):
-                    span.record_exception(read_exc)
+            except Exception as read_exc:  # noqa: BLE001 - replayed when the caller reads the body
+                span.record_exception(read_exc)
                 span.set_status(otel_trace.StatusCode.ERROR, str(read_exc))
                 return httpx.Response(
                     status_code=response.status_code,
