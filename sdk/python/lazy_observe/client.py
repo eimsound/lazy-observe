@@ -210,7 +210,8 @@ class Client:
 
     def diagnostics(self) -> Diagnostics:
         result = Diagnostics()
-        result.dropped_telemetry = self._dropped_telemetry
+        with self._drop_lock:
+            result.dropped_telemetry = self._dropped_telemetry
         return result
 
     def record_telemetry_drop(self, signal: str, reason: str, count: int) -> None:
@@ -672,12 +673,15 @@ def noop_logger(config: Any) -> logging.Logger:
 
 
 def degraded_client(config: Any, err: BaseException) -> Client:
+    from .config import Config
+
+    safe_config = config if isinstance(config, Config) else Config()
     return Client(
-        config=config,
+        config=safe_config,
         meter=_otel_metrics.NoOpMeterProvider(),
         tracer_provider=_otel_trace.NoOpTracerProvider(),
         logger_provider=None,
-        logger=noop_logger(config),
+        logger=noop_logger(safe_config),
         init_err=err,
     )
 
