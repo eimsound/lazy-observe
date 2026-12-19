@@ -4,14 +4,18 @@ The Node SDK instruments Express, Pino, Winston, runtime metrics, and platform e
 
 ## Install
 
-The package lives in the repository pnpm workspace and is not yet published to a package registry. From `sdk/node`, run:
+`@lazy-observe/node` requires Node.js `>=22.15`.
+
+```sh
+pnpm add @lazy-observe/node
+```
+
+To build from a local repository checkout, run from `sdk/node`:
 
 ```sh
 mise exec -- pnpm install --frozen-lockfile
 mise exec -- pnpm build
 ```
-
-Workspace examples resolve `@lazy-observe/node` directly. Add a registry installation command only after publishing the package.
 
 ## Express setup
 
@@ -58,9 +62,15 @@ await lo.shutdown();
 | `exportIntervalMs` | `5000` | Metrics and log export interval in milliseconds. |
 | `runtimeMetricsIntervalMs` | `1000` | Event loop, heap, and active-handle collection interval in milliseconds. |
 | `captureUnhandledErrors` | `false` | Report unhandled rejections and observe uncaught exceptions. |
+| `captureLLMContent` | `false` | Capture `gen_ai.prompt` and `gen_ai.completion` span attributes, truncated to 4 KiB each. |
 | `profiling` | `true` | Collect and upload V8 CPU and sampled-heap pprof profiles. |
 | `profilingInterval` | `60000` | Cycle interval in milliseconds. Each cycle includes a 10-second CPU window. |
 | `release`, `environment`, `tags` | unset | Fields copied to error events. |
+| `delivery.errorQueueCapacity` | `100` | Maximum queued plus in-flight custom error events. |
+| `delivery.profileQueueCapacity` | `6` | Maximum queued plus in-flight profiles. |
+| `delivery.maxAttempts` | `3` | Total attempts for each custom delivery batch. |
+| `delivery.retryInitialMs`, `delivery.retryMaxMs` | `100`, `2000` | Capped exponential retry delay in milliseconds. |
+| `shutdownTimeoutMs` | `10000` | Default shutdown budget in milliseconds when `shutdown()` omits `timeoutMs`. |
 
 The Express middleware extracts W3C `traceparent` explicitly and records request count, duration, and active requests. Runtime collection uses `perf_hooks` and an unreferenced timer.
 
@@ -98,6 +108,19 @@ try {
 Before queuing an error event, the built-in `sanitize` pipeline strips URL credentials, query strings (`?...`), and fragments (`#...`) by default. It also caps long messages, tags, and stack frames, and trims each event to fit the 200 KiB gateway budget. The bounded `DeliveryQueue` splits batches by byte budget, drops permanent 4xx rejections immediately as `server_rejected`, and retries transient failures (`408`, `429`, `5xx`, timeouts, and network errors) using `Retry-After` or Full Jitter exponential backoff.
 
 Setting `captureUnhandledErrors: true` installs an `uncaughtExceptionMonitor` listener. It observes both `uncaughtException` and unhandled promise rejections under Node's default throw behavior without suppressing Node's normal fatal exit semantics. Prefer explicit error handling when possible.
+
+## LLM calls
+
+`lo.wrapLLMFetch(baseFetch?)` explicitly wraps a Fetch implementation for OpenAI-compatible `/chat/completions`, Anthropic `/v1/messages`, and Ollama `/api/chat` calls without patching global `fetch` or provider SDKs. Pass the returned function to the official OpenAI client's `fetch` option or call it directly:
+
+```ts
+const tracedFetch = lo.wrapLLMFetch();
+const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY, fetch: tracedFetch });
+```
+
+By default, spans record `gen_ai.operation.name`, `gen_ai.provider.name`, deprecated `gen_ai.system` for compatibility, request and response models, and input and output token counts, including usage from final SSE chunks. OpenAI streaming usage is recorded only when the server returns it, for example with `stream_options.include_usage`. Otherwise the SDK records `gen_ai.usage.missing=true` without guessing token counts.
+
+Enable `captureLLMContent: true` only after reviewing your privacy requirements. It records `gen_ai.prompt` and `gen_ai.completion`, truncated to 4 KiB each. The application must redact secrets, personal data, and other sensitive content before it reaches the SDK.
 
 ## Continuous profiling and replay
 

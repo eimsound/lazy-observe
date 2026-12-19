@@ -4,14 +4,23 @@ Browser SDK 负责采集 JavaScript 错误、Web Vitals、W3C 链路上下文以
 
 ## 安装
 
-相关包目前位于仓库的 pnpm workspace 中，尚未发布到包注册表。在 `sdk/browser` 目录下执行：
+```sh
+pnpm add @lazy-observe/browser @lazy-observe/react
+pnpm add -D @lazy-observe/bundler-plugin
+```
+
+不使用 React 的项目只安装 `@lazy-observe/browser` 即可；启用会话回放时请同时安装 `rrweb`。
+
+如需从本地代码仓库构建，在 `sdk/browser` 目录下先安装并构建 `@lazy-observe/bundler-plugin`（确保 workspace 链接可执行文件前已生成 `dist/cli.js`），再安装并构建整个 workspace：
 
 ```sh
+mise exec -- pnpm install --frozen-lockfile --filter @lazy-observe/bundler-plugin
+mise exec -- pnpm --filter @lazy-observe/bundler-plugin build
 mise exec -- pnpm install --frozen-lockfile
 mise exec -- pnpm build
 ```
 
-workspace 内的示例会直接解析 `@lazy-observe/browser`、`@lazy-observe/react` 和 `@lazy-observe/bundler-plugin`。
+也可以在仓库根目录直接运行 `mise run sdk-browser`。
 
 ## 初始化
 
@@ -31,7 +40,8 @@ const client = init({
 
 | 选项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `dsn` | 必填 | `<origin>/p/<project>@<token>`。该 Token 为嵌入公开页面的 `lo_...` 项目 API Token，任何访客都可见。它仅能用于摄取，读取路由会返回 `403 ingest_only_token`。查询需使用 `lou_...` 用户 API Token 并携带 `X-LO-Project` 请求头，见[部署指南](../deployment.md)。 |
+| `dsn` | 必填 | `<origin>/p/<project>@<token>`。该 Token 为嵌入公开页面的 `lo_...` 项目 API Token，任何访客都可见。它仅能用于摄取，读取路由会返回 `403 ingest_only_token`。查询需使用 `lou_...` 用户 API Token 并携带 `X-LO-Project` 请求头，见[部署指南（查询 API、MCP 与 Grafana）](../deployment.md)。 |
+| `serviceName` | `location.hostname \|\| "browser"` | 附加到浏览器链路与丢弃诊断的服务名。 |
 | `errors` | `true` | 采集窗口错误与未处理的 Promise 拒绝。 |
 | `vitals` | `true` | 采集 LCP、CLS、INP、TTFB、FCP，并附带低基数的 `device_type`、`browser_family` 和 `os_family` 维度；传入对象形式 `{ country: "US" }` 可显式附加两位 ISO 国家/地区代码。 |
 | `country` | 未设置 | 可选的显式两位 ISO 3166-1 alpha-2 国家/地区代码，附加到 Web Vitals。不会从浏览器语言或时区推断，可在运行时调用 `setCountry()` 更新。 |
@@ -42,6 +52,13 @@ const client = init({
 | `errorLimitPerMinute` | `60` | 单页每分钟错误风暴上限。 |
 | `errorBatchSize` | `10` | 单批发送的错误事件条数。 |
 | `errorFlushIntervalMs` | `5000` | 错误事件的周期性刷新间隔（毫秒）。 |
+| `delivery.errorQueueCapacity` | `100` | 错误事件的队列与发送中总量上限。 |
+| `delivery.traceQueueCapacity` | `1000` | 浏览器 Span 的队列与发送中总量上限。 |
+| `delivery.vitalQueueCapacity` | `50` | Web Vitals 指标的队列与发送中总量上限。 |
+| `delivery.replayQueueCapacity` | `10` | 会话回放分段的队列与发送中总量上限。 |
+| `delivery.diagnosticQueueCapacity` | `20` | 丢弃诊断记录的队列与发送中总量上限。 |
+| `delivery.maxAttempts` | `3` | 单批投递的最大尝试次数。 |
+| `delivery.retryInitialMs`、`delivery.retryMaxMs` | `100`、`2000` | 带上限的指数退避重试延迟（毫秒）。 |
 
 显式关闭部分能力的示例：
 
@@ -84,7 +101,7 @@ const eventId = client.captureException(error, {
 
 上报的 `signal` 取值为 `error`、`trace`、`vitals`、`replay` 或 `diagnostic`。诊断上报自身失败时仅在本地计数，不会递归上报。
 
-如果旧版服务端遇到不认识的 `signal` 或 `reason`，会对整批诊断请求返回 `422`，同批中服务端本已识别的计数（例如 `error` / `queue_full`）也会一起被拒。该批次会留在队列中，在诊断队列的有限投递预算内退避重试；预算耗尽后，SDK 丢弃整批数据，按批次条数增加 `droppedTelemetry`，并仅在本地记为 `diagnostic` / `retry_exhausted`，防止递归。SDK 依然静默降级，仅输出一次 `console.warn`，不抛出异常。
+如果旧版服务端遇到不认识的 `signal` 或 `reason`，会对整批诊断请求返回 `422`，同批中服务端本已识别的计数（例如 `error` / `queue_full`）也会一起被拒。由于 HTTP `422` 属于不可重试的 4xx 服务端拒绝，SDK 会立即丢弃整批数据而不再重试，按批次条数递增本地 `droppedTelemetry`，并仅在本地记为 `diagnostic` / `server_rejected` 以防递归。SDK 仍静默降级，仅输出一次 `console.warn`，不抛出异常。
 
 ## Fetch 与 XHR 链路追踪
 
@@ -108,9 +125,11 @@ const tracedFetch = client.wrapFetch(window.fetch.bind(window));
 
 请求头中若已存在 `traceparent`，包装器会原样保留，不再重复创建客户端 Span。若不存在 `traceparent`，包装器会生成已采样的 W3C 上下文用于链路传播和错误关联，并向 `/v1/traces` 导出浏览器客户端 Span。
 
+如需将同一次用户操作下的多次请求与错误关联在一起，可调用 `client.startSpan({ name }, callback)` 或模块级 `startSpan()`。回调内发起的 `fetch`/`XHR` 请求会共用该 Trace ID，捕获的错误也会绑定到该操作 Span。
+
 ## 会话回放
 
-会话回放默认采用 10% 普通会话采样加上全量错误回溯。已采样的会话每 10 秒或每 500 KiB 刷新一次；未采样的会话在内存中保留 60 秒环形缓冲区，发生错误时将其上传。
+会话回放默认采用 10% 普通会话采样加上全量错误回溯。已采样的会话每 10 秒或每 500 KB（500,000 字节）刷新一次；未采样的会话在内存中保留 60 秒环形缓冲区，发生错误时将其上传。
 
 ```ts
 init({
@@ -149,9 +168,9 @@ function RoutePage({ pathname }: { pathname: string }) {
 
 ## Source Map
 
-上传 Source Map 必须使用 **Source Map 上传 Token（`los_...`）**，不能使用浏览器端使用的项目 API Token。`@lazy-observe/bundler-plugin` 会在上传前于本地校验 `los_` 前缀，直接拒绝 `lo_...` 和 `lou_...` Token（且不在报错中回显 Token）；服务端上传端点也会对项目 API Token 返回 `403 source_map_upload_token_required`。上传 Token 只能向所属项目上传 Source Map，不能摄取或读取任何数据。
+上传 Source Map 必须使用 Source Map 上传 Token（`los_...`），不能使用浏览器端使用的项目 API Token。`@lazy-observe/bundler-plugin` 会在上传前于本地校验 `los_` 前缀，直接拒绝 `lo_...` 和 `lou_...` Token（且不在报错中回显 Token）；服务端上传端点也会对项目 API Token 返回 `403 source_map_upload_token_required`。上传 Token 只能向所属项目上传 Source Map，不能摄取或读取任何数据。
 
-1. 具备管理员权限的成员（与管理项目 API Token 的全局角色相同）打开侧栏 **系统**，依次进入 **项目**、**管理令牌**、Source map upload tokens，创建 Token 并复制仅展示一次的 DSN（`<origin>/p/<project>@los_...`）。
+1. 具备管理员权限的成员（与管理项目 API Token 的全局角色相同）打开侧栏“系统”，依次进入“项目”、“管理令牌”、“Source Map 上传 Token”，创建 Token 并复制仅展示一次的 DSN（`<origin>/p/<project>@los_...`）。
 2. 将该 DSN 存入 CI 密钥（例如 `LO_DSN`），只向构建任务开放。不要将其写入页面、打包产物或提交到代码仓库。若发生泄漏，在同一弹窗中吊销即可。
 3. 浏览器端的 `init({ dsn })` 继续使用普通项目 DSN（`lo_...`）。
 
@@ -177,7 +196,7 @@ export default defineConfig({
 | `dsn` | 未设置 | 携带 Source Map 上传 Token（`los_...`）的网关 DSN，通常来自 CI 密钥。缺失或为空时，构建会打印警告、跳过上传并正常通过。 |
 | `release` | 7 位 Git SHA | 上传和堆栈还原使用的版本标识。仅在上传时需要：未配置 DSN 时，缺少 `.git` 目录不会导致构建失败；配置了 DSN 且未指定 `release` 又没有 Git 仓库时，`vite build` 会报错 `unable to infer release from git; set release explicitly`。 |
 | `upload` | `true` | 构建完成后上传产出的 `.map` 文件。 |
-| `stripSourceMaps` | `false` | 上传成功后，或未配置 DSN 跳过上传时，删除本地 `.map` 文件；已配置上传但失败时保留本地 `.map` 文件。 |
+| `stripSourceMaps` | `false` | 上传成功后、未配置 DSN 跳过上传时，或设置 `upload: false` 时，删除本地 `.map` 文件；已配置上传但失败时保留本地 `.map` 文件。 |
 
 Vite 插件会注入 `__LAZY_OBSERVE_RELEASE__`，将其传入浏览器端初始化配置即可：
 

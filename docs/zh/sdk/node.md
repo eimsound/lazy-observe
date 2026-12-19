@@ -4,14 +4,18 @@ Node SDK 为 Express、Pino、Winston、运行时指标和平台错误事件提�
 
 ## 安装
 
-该包目前位于仓库的 pnpm workspace 中，尚未发布到包注册表。在 `sdk/node` 目录下执行：
+`@lazy-observe/node` 要求 Node.js `>= 22.15`。
+
+```sh
+pnpm add @lazy-observe/node
+```
+
+如需从本地代码仓库构建，请在 `sdk/node` 目录下执行：
 
 ```sh
 mise exec -- pnpm install --frozen-lockfile
 mise exec -- pnpm build
 ```
-
-workspace 内的示例会直接解析 `@lazy-observe/node`。待包正式发布后，再提供注册表安装命令。
 
 ## Express 接入
 
@@ -48,7 +52,7 @@ await lo.shutdown();
 
 | 选项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `dsn` | 必填 | `<origin>/p/<project>@<token>`。该 Token 为 `lo_...` 项目 API Token，仅能用于摄取；读取路由会返回 `403 ingest_only_token`。查询需使用 `lou_...` 用户 API Token 并携带 `X-LO-Project` 请求头，见[部署指南](../deployment.md)。 |
+| `dsn` | 必填 | `<origin>/p/<project>@<token>`。该 Token 为 `lo_...` 项目 API Token，仅能用于摄取；读取路由会返回 `403 ingest_only_token`。查询需使用 `lou_...` 用户 API Token 并携带 `X-LO-Project` 请求头，见[部署指南（查询 API、MCP 与 Grafana）](../deployment.md)。 |
 | `serviceName` | `process.title` | OpenTelemetry 服务名与日志字段。 |
 | `serviceVersion` | 未设置 | OpenTelemetry 服务版本。 |
 | `metrics`、`logs`、`traces` | 各自默认 `true` | 独立控制各信号的开关。 |
@@ -58,9 +62,15 @@ await lo.shutdown();
 | `exportIntervalMs` | `5000` | 指标与日志的导出间隔（毫秒）。 |
 | `runtimeMetricsIntervalMs` | `1000` | 事件循环、堆内存与活跃句柄的采集间隔（毫秒）。 |
 | `captureUnhandledErrors` | `false` | 上报未处理的 Promise 拒绝并观察未捕获异常。 |
+| `captureLLMContent` | `false` | 采集 `gen_ai.prompt` 和 `gen_ai.completion` Span 属性，各自截断至 4 KiB。 |
 | `profiling` | `true` | 采集并上传 V8 CPU 和采样堆 pprof 剖析文件。 |
 | `profilingInterval` | `60000` | 剖析周期间隔（毫秒），每个周期包含 10 秒 CPU 采样窗口。 |
 | `release`、`environment`、`tags` | 未设置 | 复制到错误事件的附加字段。 |
+| `delivery.errorQueueCapacity` | `100` | 自定义错误事件的队列与发送中总量上限。 |
+| `delivery.profileQueueCapacity` | `6` | 剖析文件的队列与发送中总量上限。 |
+| `delivery.maxAttempts` | `3` | 每个自定义投递批次的最大尝试次数。 |
+| `delivery.retryInitialMs`、`delivery.retryMaxMs` | `100`、`2000` | 带上限的指数退避重试延迟（毫秒）。 |
+| `shutdownTimeoutMs` | `10000` | 调用 `shutdown()` 未传入 `timeoutMs` 时的默认关闭超时预算（毫秒）。 |
 
 Express 中间件会显式提取 W3C `traceparent`，并记录请求数、耗时与活跃请求数。运行时指标通过 `perf_hooks` 和 unref 定时器采集。
 
@@ -98,6 +108,19 @@ try {
 错误事件入队前会经过内置的 `sanitize` 流水线：默认剥离 URL 凭据、查询参数（`?...`）和片段（`#...`），截断过长的消息、标签和堆栈帧，并将单条事件控制在网关 200 KiB 预算内。有界 `DeliveryQueue` 按字节预算拆分批次，遇到永久性 4xx 拒绝时立即以 `server_rejected` 丢弃，遇到临时故障（`408`、`429`、`5xx`、超时、网络错误）时按 `Retry-After` 或 Full Jitter 指数退避重试。
 
 设置 `captureUnhandledErrors: true` 会注册 `uncaughtExceptionMonitor` 监听器。在 Node 默认抛出行为下，它会同时观察 `uncaughtException` 和未处理的 Promise 拒绝，且不抑制 Node 正常的致命退出语义。建议优先显式处理错误。
+
+## LLM 调用
+
+`lo.wrapLLMFetch(baseFetch?)` 显式包装 Fetch 实现，用于追踪 OpenAI 兼容的 `/chat/completions`、Anthropic 的 `/v1/messages` 和 Ollama 的 `/api/chat` 请求，不会修改全局 `fetch` 或各厂商 SDK。返回的函数可直接调用，或传给官方 OpenAI 客户端的 `fetch` 选项：
+
+```ts
+const tracedFetch = lo.wrapLLMFetch();
+const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY, fetch: tracedFetch });
+```
+
+默认情况下，Span 仅记录 `gen_ai.operation.name`、`gen_ai.provider.name`、用于兼容旧消费方的 `gen_ai.system`、请求与响应模型以及输入和输出 Token 数（包含流式响应最后一个 SSE 分片里的用量）。OpenAI 流式用量只在服务端返回时记录（例如开启 `stream_options.include_usage`）；否则会记录 `gen_ai.usage.missing=true`，不会估算用量。
+
+仅在评估隐私要求后再开启 `captureLLMContent: true`。开启后会记录 `gen_ai.prompt` 和 `gen_ai.completion`，各自截断至 4 KiB。应用需在数据进入 SDK 之前自行脱敏密钥、个人信息和其他敏感内容。
 
 ## 持续性能剖析与会话回放
 
