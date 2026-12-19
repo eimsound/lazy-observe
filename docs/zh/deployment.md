@@ -578,7 +578,7 @@ Helm Chart 内置的 `startupProbe` 上限为 150 秒（`periodSeconds: 5`、`fa
 
 PR CI 采用增量执行：`changes` 任务按 diff 分类，只跑受影响的任务。`ci-ok` 汇总所有任务（跳过计为通过），是 `main` 分支规则集里唯一的必过检查。在 Markdown 文件中，`docs/**` 会触发 Zensical `docs` 任务，`DESIGN.md` 会触发 `design-lint`，`web/THIRD_PARTY_LICENSES.md` 会触发 `web`；其他 Markdown 文件与仓库元数据改动不触发业务任务。服务端改动会加跑 `e2e-ha`，`internal/**` 或 `cmd/**` 改动会触发单副本 `e2e` 与 `e2e-restart`。分类器的全量回退规则由 `mise run ci-changes-test` 验证。
 
-全部工作流运行在 GitHub 托管 Runner（`ubuntu-24.04` 与原生 `ubuntu-24.04-arm`）上。仓库刻意不注册自托管 Runner，防止 Fork PR 在维护者硬件上执行代码。发布流程使用工作流内置的 `GITHUB_TOKEN`（权限含 `contents: write`、`packages: write`、`id-token: write` 与 `attestations: write`），不需要个人访问令牌。四端 SDK 在同一仓库内以带前缀的标签发版：`sdk/go/vX.Y.Z`（Go 嵌套模块约定）、`sdk-node-vX.Y.Z`、`sdk-browser-vX.Y.Z` 和 `sdk-python-vX.Y.Z`。
+全部工作流运行在 GitHub 托管 Runner（`ubuntu-24.04` 与原生 `ubuntu-24.04-arm`）上。仓库刻意不注册自托管 Runner，防止 Fork PR 在维护者硬件上执行代码。发布流程使用工作流内置的 `GITHUB_TOKEN`（权限含 `contents: write`、`packages: write`、`id-token: write`、`attestations: write` 与 `artifact-metadata: write`），不需要个人访问令牌。四端 SDK 在同一仓库内以带前缀的标签发版：`sdk/go/vX.Y.Z`（Go 嵌套模块约定）、`sdk-node-vX.Y.Z`、`sdk-browser-vX.Y.Z` 和 `sdk-python-vX.Y.Z`。
 
 ## 网络与安全说明
 
