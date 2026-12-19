@@ -5,7 +5,7 @@ site_url = "https://eimsound.github.io/lazy-observe/zh/"
 repo_url = "https://github.com/eimsound/lazy-observe"
 repo_name = "eimsound/lazy-observe"
 docs_dir = "zh"
-# Zensical 0.1.1 requires site_dir to stay within the config directory (docs/);
+# Zensical 0.1.x requires site_dir to stay within the config directory (docs/);
 # `mise run docs-build` stages docs/site (including zh/) to repo-root site/.
 site_dir = "site/zh"
 

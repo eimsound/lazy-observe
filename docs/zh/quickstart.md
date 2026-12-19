@@ -1,8 +1,34 @@
 # 五分钟快速上手
 
-当前尚未发布 `v0.1.0` 正式 tag，因此可以先从源码构建单二进制，或在本地构建镜像后用 Docker Compose 启动。待 `v0.1.0` 发布后，GitHub Releases 静态归档、`scripts/install.sh` 以及 `ghcr.io/eimsound/lazy-observe` 签名多架构镜像都可以直接运行，无需本地构建。
+在 Linux `amd64` 或 `arm64` 上，可以通过安装预编译静态二进制、使用 Docker Compose 运行多架构容器镜像，或从源码构建来启动 lazy-observe。
 
 ## 1. 启动 lazy-observe
+
+### 安装预编译 Linux 二进制
+
+安装脚本会从 GitHub Releases 下载 `lazy-observe_linux_{amd64,arm64}.tar.gz` 与 `checksums.txt`，校验 SHA-256 摘要，并将 `lazy-observe` 安装到 `/usr/local/bin`（可设置 `PREFIX` 修改安装目录，或设置 `VERSION=v0.1.0` 指定版本）：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/eimsound/lazy-observe/main/scripts/install.sh | sh
+lazy-observe server
+```
+
+也可以从 [GitHub Releases](https://github.com/eimsound/lazy-observe/releases) 手动下载 `lazy-observe_linux_amd64.tar.gz` 或 `lazy-observe_linux_arm64.tar.gz`，对照 `checksums.txt` 校验并解压后执行 `./lazy-observe server`。
+
+### 使用 Docker Compose 启动
+
+复制示例环境变量文件 [`deploy/compose/.env.example`](https://github.com/eimsound/lazy-observe/blob/main/deploy/compose/.env.example)（默认使用 `ghcr.io/eimsound/lazy-observe:latest`）并启动服务：
+
+```sh
+git clone https://github.com/eimsound/lazy-observe.git
+cd lazy-observe/deploy/compose
+cp .env.example .env
+docker compose up -d
+```
+
+如需在本地构建镜像而不从 GHCR 拉取，可在仓库根目录执行 `docker build -t lazy-observe:local .`，并将 `deploy/compose/.env` 中的 `LO_IMAGE` 改为 `lazy-observe:local`，再执行 `docker compose up -d`。
+
+外置存储参考栈（`--profile standalone`，包含 PostgreSQL、Valkey、SeaweedFS 与外部 Victoria 服务）见 [Docker Compose 指南](https://github.com/eimsound/lazy-observe/blob/main/deploy/compose/README.md)，Linux 物理机或虚拟机部署见 [systemd 指南](https://github.com/eimsound/lazy-observe/blob/main/deploy/systemd/README.md)。
 
 ### 从源码构建并运行单二进制
 
@@ -17,21 +43,6 @@ mise run dist
 ```
 
 `mise run dist` 会编译 Web UI、下载并校验四个 Victoria 存储二进制的 SHA-256，并将两者嵌入 `bin/lazy-observe`。
-
-### 使用 Docker Compose 启动
-
-先在本地构建镜像，再用 POSIX `sed` 基于 [`deploy/compose/.env.example`](https://github.com/eimsound/lazy-observe/blob/main/deploy/compose/.env.example) 生成 `.env` 并启动服务：
-
-```sh
-git clone https://github.com/eimsound/lazy-observe.git
-cd lazy-observe
-docker build -t lazy-observe:local .
-cd deploy/compose
-sed 's|^LO_IMAGE=.*|LO_IMAGE=lazy-observe:local|' .env.example > .env
-docker compose up -d
-```
-
-外置存储参考栈（`--profile standalone`，包含 PostgreSQL、Valkey、SeaweedFS 与外部 Victoria 服务）见 [Docker Compose 指南](https://github.com/eimsound/lazy-observe/blob/main/deploy/compose/README.md)，Linux 物理机或虚拟机部署见 [systemd 指南](https://github.com/eimsound/lazy-observe/blob/main/deploy/systemd/README.md)。
 
 ## 2. 登录并修改初始管理员密码
 
@@ -53,14 +64,14 @@ docker run --rm --user 65532:65532 \
   debian:trixie-slim cat /data/initial-admin-password
 ```
 
-打开 <http://localhost:3100> 并以 `admin` 登录。首次登录必须先替换这个随机密码，改密完成前其他路由都不可访问；改密后网关会自动删除 `initial-admin-password`。如果希望自行指定初始密码而不强制改密，可配置 `security.admin_password_file`（`LO_SECURITY_ADMIN_PASSWORD_FILE`），详见[部署指南](deployment.md)。
+打开 <http://localhost:3100> 并以 `admin` 登录。首次登录必须先替换这个随机密码，改密完成前其他路由都不可访问；改密后网关会自动删除 `initial-admin-password`。如果希望自行指定初始密码而不强制改密，可配置 `security.admin_password_file`（`LO_SECURITY_ADMIN_PASSWORD_FILE`），详见[部署指南（首次管理员密码）](deployment.md)。
 
 ## 3. 获取项目摄取 Token
 
 你可以直接使用首次启动日志中打印的 `default` 项目 `lo_...` Token，或在 Web UI 侧栏 **系统** 下打开 **项目** 新建项目并生成项目 API Token。
 
 - `lo_...` 令牌仅限数据摄取，访问任何读接口都会返回 `403 ingest_only_token`。
-- 接入 Grafana、Perses、MCP 或查询 API 时，请在右上角用户菜单的 **账户设置**（`/account`）→ **个人 API Token** 创建个人 API Token（`lou_...`），并在请求头附带 `X-LO-Project: <slug>`，配置方式见[部署指南](deployment.md)。
+- 接入 Grafana、Perses、MCP 或查询 API 时，请在右上角用户菜单的 **账户设置**（`/account`）→ **个人 API Token** 创建个人 API Token（`lou_...`），并在请求头附带 `X-LO-Project: <slug>`，配置方式见[部署指南（查询 API、MCP 与 Grafana）](deployment.md)。
 
 ## 4. 发送遥测数据并在 Web UI 查看
 
