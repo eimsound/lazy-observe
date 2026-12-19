@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -33,6 +34,7 @@ const (
 const (
 	DefaultMaxResponseBytes int64 = 8 << 20
 	DefaultBodyDrainLimit   int64 = 64 << 10
+	DefaultQueryTimeout           = 30 * time.Second
 	MaxTraceIDLength              = 32
 )
 
@@ -74,6 +76,7 @@ type StorageQuerier struct {
 	isolateMetrics  MetricsIsolator
 	defaultMaxBytes int64
 	bodyDrainLimit  int64
+	defaultTimeout  time.Duration
 }
 
 // StorageQuerierConfig wires a StorageQuerier.
@@ -83,6 +86,7 @@ type StorageQuerierConfig struct {
 	IsolateMetrics  MetricsIsolator
 	DefaultMaxBytes int64
 	BodyDrainLimit  int64
+	DefaultTimeout  time.Duration
 }
 
 // NewStorageQuerier builds a fail-closed ProjectQuerier backed by storage.
@@ -95,9 +99,13 @@ func NewStorageQuerier(cfg StorageQuerierConfig) *StorageQuerier {
 	if drainLimit <= 0 {
 		drainLimit = DefaultBodyDrainLimit
 	}
+	defaultTimeout := cfg.DefaultTimeout
+	if defaultTimeout <= 0 {
+		defaultTimeout = DefaultQueryTimeout
+	}
 	client := cfg.Client
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = &http.Client{Timeout: defaultTimeout}
 	}
 	return &StorageQuerier{
 		backend:         cfg.Backend,
@@ -105,6 +113,7 @@ func NewStorageQuerier(cfg StorageQuerierConfig) *StorageQuerier {
 		isolateMetrics:  cfg.IsolateMetrics,
 		defaultMaxBytes: maxBytes,
 		bodyDrainLimit:  drainLimit,
+		defaultTimeout:  defaultTimeout,
 	}
 }
 
@@ -159,9 +168,14 @@ func (q *StorageQuerier) QueryWithLimit(
 	if encoded := cloned.Encode(); encoded != "" {
 		target += "?" + encoded
 	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline && q.defaultTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, q.defaultTimeout)
+		defer cancel()
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("build query request failed")
 	}
 	if signal == SignalLogs || signal == SignalTraces {
 		if err := q.backend.ApplyTenantHeaders(req.Header, project.ID); err != nil {
@@ -170,7 +184,7 @@ func (q *StorageQuerier) QueryWithLimit(
 	}
 	resp, err := q.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeQueryTransportError(ctx, err)
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, q.bodyDrainLimit))
@@ -178,7 +192,7 @@ func (q *StorageQuerier) QueryWithLimit(
 	}()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return nil, err
+		return nil, sanitizeQueryTransportError(ctx, err)
 	}
 	if int64(len(body)) > maxBytes {
 		return nil, fmt.Errorf("%w (%d MiB)", ErrResponseTooLarge, maxBytes>>20)
@@ -191,6 +205,20 @@ func (q *StorageQuerier) QueryWithLimit(
 		)
 	}
 	return body, nil
+}
+
+func sanitizeQueryTransportError(ctx context.Context, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return errors.New("query backend timed out")
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+		return errors.New("query backend request canceled")
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return errors.New("query backend timed out")
+	}
+	return errors.New("query backend unavailable")
 }
 
 func (q *StorageQuerier) MetricsStringList(

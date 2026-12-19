@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/eimsound/lazy-observe/internal/meta"
 	"github.com/eimsound/lazy-observe/internal/storage"
@@ -202,5 +203,64 @@ func TestValidateTraceIDAndIssueEventsLogsQL(t *testing.T) {
 	})
 	if err != nil || len(lines) != 2 {
 		t.Fatalf("ReadVLogsLines lines=%v err=%v", lines, err)
+	}
+}
+
+func TestStorageQuerierSanitizesTransportErrorsAndEnforcesDefaultTimeout(t *testing.T) {
+	stalled := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer stalled.Close()
+
+	// Closed server triggers *url.Error + dial tcp connection refused containing internal host:port.
+	closedSrv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	closedURL := closedSrv.URL
+	closedSrv.Close()
+
+	backend, err := storage.New(closedURL, closedURL, closedURL, closedURL, &http.Client{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := NewStorageQuerier(StorageQuerierConfig{
+		Backend:        backend,
+		Client:         &http.Client{}, // Timeout == 0, matching gateway's shared transport client
+		DefaultTimeout: 80 * time.Millisecond,
+	})
+	_, err = q.Query(
+		context.Background(),
+		meta.ProjectInfo{ID: 7, Slug: "alpha"},
+		SignalLogs,
+		"/select/logsql/query",
+		url.Values{"query": {"*"}},
+	)
+	if err == nil {
+		t.Fatal("expected error against closed upstream")
+	}
+	if strings.Contains(err.Error(), closedURL) || strings.Contains(err.Error(), "127.0.0.1") ||
+		strings.Contains(err.Error(), "/select/logsql/query") {
+		t.Fatalf("transport error leaked internal upstream URL/IP: %v", err)
+	}
+
+	stalledBackend, err := storage.New(stalled.URL, stalled.URL, stalled.URL, stalled.URL, &http.Client{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stalledQ := NewStorageQuerier(StorageQuerierConfig{
+		Backend:        stalledBackend,
+		Client:         &http.Client{}, // Timeout == 0
+		DefaultTimeout: 80 * time.Millisecond,
+	})
+	_, err = stalledQ.Query(
+		context.Background(), // no deadline, matching Fiber c.Context()
+		meta.ProjectInfo{ID: 7, Slug: "alpha"},
+		SignalLogs,
+		"/select/logsql/query",
+		url.Values{"query": {"*"}},
+	)
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("expected default timeout error, got %v", err)
+	}
+	if strings.Contains(err.Error(), stalled.URL) || strings.Contains(err.Error(), "127.0.0.1") {
+		t.Fatalf("timeout error leaked internal upstream URL/IP: %v", err)
 	}
 }
