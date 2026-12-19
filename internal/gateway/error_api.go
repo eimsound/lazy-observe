@@ -861,7 +861,9 @@ func (g *Gateway) queryIssueEvents(c fiber.Ctx, fingerprint, eventID string, lim
 		"query": []string{query},
 		"limit": []string{strconv.Itoa(limit)},
 	}.Encode()
-	req, err := http.NewRequestWithContext(c.Context(), http.MethodGet, target, nil)
+	queryCtx, cancel := context.WithTimeout(c.Context(), 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(queryCtx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1033,9 +1035,11 @@ func (g *Gateway) queryIssueTrends(
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
+	defer func() {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		_ = resp.Body.Close()
+	}()
+	if resp.StatusCode/100 != 2 {
 		return nil, fmt.Errorf("VLogs stats_query_range status %d", resp.StatusCode)
 	}
 	var payload issueTrendRangeResponse

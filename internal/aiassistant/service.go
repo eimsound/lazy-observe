@@ -3,7 +3,6 @@
 package aiassistant
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -264,17 +263,25 @@ func (s *Service) logsSchema(ctx context.Context, project meta.ProjectInfo) (Sch
 		"/select/logsql/query",
 		url.Values{"query": {"*"}, "limit": {"100"}},
 	)
+	if errors.Is(err, query.ErrResponseTooLarge) {
+		body, err = s.querier.QueryWithLimit(
+			ctx,
+			project,
+			query.SignalLogs,
+			"/select/logsql/query",
+			url.Values{"query": {"*"}, "limit": {"5"}},
+			32<<20,
+		)
+	}
 	if err != nil {
 		return Schema{}, fmt.Errorf("sample log fields: %w", err)
 	}
 	fields := make([]string, 0)
 	seen := make(map[string]struct{})
-	scanner := bufio.NewScanner(bytes.NewReader(body))
-	scanner.Buffer(make([]byte, 4096), 1<<20)
-	for scanner.Scan() {
+	if err := query.ReadVLogsLines(bytes.NewReader(body), 4<<20, func(line []byte) {
 		var row map[string]any
-		if json.Unmarshal(scanner.Bytes(), &row) != nil {
-			continue
+		if json.Unmarshal(line, &row) != nil {
+			return
 		}
 		for name := range row {
 			if _, ok := seen[name]; !ok {
@@ -282,8 +289,7 @@ func (s *Service) logsSchema(ctx context.Context, project meta.ProjectInfo) (Sch
 				fields = append(fields, name)
 			}
 		}
-	}
-	if err := scanner.Err(); err != nil {
+	}); err != nil {
 		return Schema{}, err
 	}
 	return Schema{Fields: sortedUnique(fields, 200)}, nil
@@ -372,17 +378,23 @@ func (s *Service) ExecuteQuery(
 		return result, nil
 	}
 	rows := make([]any, 0)
-	scanner := bufio.NewScanner(bytes.NewReader(body))
-	scanner.Buffer(make([]byte, 4096), 1<<20)
-	for scanner.Scan() {
+	var decodeErr error
+	readErr := query.ReadVLogsLines(bytes.NewReader(body), 4<<20, func(line []byte) {
+		if decodeErr != nil {
+			return
+		}
 		var row any
-		if err := json.Unmarshal(scanner.Bytes(), &row); err != nil {
-			return nil, fmt.Errorf("decode log result: %w", err)
+		if err := json.Unmarshal(line, &row); err != nil {
+			decodeErr = fmt.Errorf("decode log result: %w", err)
+			return
 		}
 		rows = append(rows, row)
+	})
+	if decodeErr != nil {
+		return nil, decodeErr
 	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
+	if readErr != nil {
+		return nil, readErr
 	}
 	truncated := len(rows) > LogsLimit
 	if truncated {

@@ -156,6 +156,29 @@ func TestServiceSchemaCacheExecuteAndExplain(t *testing.T) {
 		t.Fatalf("logsRes=%#v", res)
 	}
 
+	// Large symbolicated error event lines (> 1 MiB, up to 4 MiB) must not fail with bufio.Scanner token too long.
+	largePayload := strings.Repeat("x", (2<<20)+128)
+	q.queryBody = []byte(
+		`{"_time":"2026-07-17T12:00:00Z","event_type":"error","symbolicated_event":"` + largePayload + `"}` + "\n",
+	)
+	logsSchema, err := svc.Schema(context.Background(), project, "logs")
+	if err != nil || len(logsSchema.Fields) < 3 {
+		t.Fatalf("large line logsSchema=%#v err=%v", logsSchema, err)
+	}
+	largeExec, err := svc.ExecuteQuery(
+		context.Background(),
+		project,
+		GeneratedQuery{Signal: "logs", Query: "*", Explanation: "large error logs"},
+		"2026-07-17T11:00:00Z",
+		"2026-07-17T12:00:00Z",
+	)
+	if err != nil {
+		t.Fatalf("large line ExecuteQuery err=%v", err)
+	}
+	if gotLarge, ok := largeExec.(LogsResult); !ok || gotLarge.Count != 1 {
+		t.Fatalf("largeExec=%#v", largeExec)
+	}
+
 	client := &stubAIClient{
 		responses: []ai.ChatResponse{
 			{Content: "Shows request rate.", Usage: ai.Usage{InputTokens: 20, OutputTokens: 7}},

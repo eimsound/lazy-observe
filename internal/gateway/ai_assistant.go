@@ -10,6 +10,7 @@ import (
 
 	"github.com/eimsound/lazy-observe/internal/aiassistant"
 	"github.com/eimsound/lazy-observe/internal/meta"
+	"github.com/eimsound/lazy-observe/internal/outbound"
 	"github.com/eimsound/lazy-observe/internal/query"
 	"github.com/gofiber/fiber/v3"
 )
@@ -113,7 +114,7 @@ func (g *Gateway) aiAssistantQuery(c fiber.Ctx) error {
 	result, executionErr := g.executeAssistantQuery(c.Context(), project, generated, start, end)
 	response := fiber.Map{"signal": generated.Signal, "query": generated.Query, "explanation": generated.Explanation}
 	if executionErr != nil {
-		response["execution_error"] = executionErr.Error()
+		response["execution_error"] = outbound.SanitizeText(executionErr.Error())
 	} else {
 		response["result"] = result
 	}
