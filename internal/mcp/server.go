@@ -999,6 +999,7 @@ func flamegraphSummary(v any, top int) map[string]any {
 	}
 	total := int64(numberValue(root["value"]))
 	values := map[string]int64{}
+	activeAncestors := map[string]int{}
 	sourceTruncated := false
 	var walk func(any)
 	walk = func(raw any) {
@@ -1007,14 +1008,22 @@ func flamegraphSummary(v any, top int) map[string]any {
 			return
 		}
 		name := stringValue(n["name"])
+		counted := false
 		if name != "" && name != "root" {
-			values[name] += int64(numberValue(n["value"]))
+			if activeAncestors[name] == 0 {
+				values[name] += int64(numberValue(n["value"]))
+			}
+			activeAncestors[name]++
+			counted = true
 		}
 		if b, _ := n["truncated"].(bool); b {
 			sourceTruncated = true
 		}
 		for _, child := range anySlice(n["children"]) {
 			walk(child)
+		}
+		if counted {
+			activeAncestors[name]--
 		}
 	}
 	walk(root)

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -133,5 +134,77 @@ func TestAPIClientDefaultsToBoundedTimeoutAndHandlesNilHTTP(t *testing.T) {
 	bare := &APIClient{BaseURL: server.URL, Token: "lou_reader"}
 	if _, err := bare.json(t.Context(), "/api/v1/issues", nil); err != nil {
 		t.Fatalf("bare APIClient.json with nil HTTP failed: %v", err)
+	}
+}
+
+func TestParseDSNRejectsCredentialsQueryFragmentExtraSlashesAndControlChars(t *testing.T) {
+	badDSNs := []string{
+		"https://user:secret_pw@observe.example/p/default@lou_secret_tok",
+		"https://observe.example/p/default@lou_secret_tok?debug=1",
+		"https://observe.example/p/default@lou_secret_tok#frag",
+		"https://observe.example/p/default@lou_secret_tok/extra/path",
+		"https://observe.example/p/default@lou_secret_tok@extra",
+		"https://observe.example/p/default@lou_secret%0Atok",
+		"ftp://observe.example/p/default@lou_secret_tok",
+	}
+	for _, raw := range badDSNs {
+		_, err := ParseDSN(raw)
+		if err == nil {
+			t.Fatalf("expected ParseDSN(%q) to fail", raw)
+		}
+		if strings.Contains(err.Error(), "lou_secret") || strings.Contains(err.Error(), "secret_pw") {
+			t.Fatalf("ParseDSN error leaked credential: %v", err)
+		}
+	}
+}
+
+func TestLogsSupportsLargeSymbolicatedErrorEventLinesAndFlamegraphIndirectRecursion(t *testing.T) {
+	largeLine := `{"_time":"2026-07-17T12:00:00Z","symbolicated_event":"` + strings.Repeat(
+		"x",
+		(2<<20)+64,
+	) + `"}` + "\n"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(largeLine))
+	}))
+	defer upstream.Close()
+	api, err := NewAPIClient(upstream.URL, "lou_secret", upstream.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := api.logs(context.Background(), url.Values{"query": {"*"}}, 10)
+	if err != nil || got["count"] != 1 {
+		t.Fatalf("large log row got=%#v err=%v", got, err)
+	}
+
+	// Indirect recursion root(100) -> A(100) -> B(80) -> A(60) must report A inclusive = 100 (100%), not 160 (160%).
+	tree := map[string]any{
+		"name":  "root",
+		"value": float64(100),
+		"children": []any{
+			map[string]any{
+				"name":  "pkg.A",
+				"value": float64(100),
+				"children": []any{
+					map[string]any{
+						"name":  "pkg.B",
+						"value": float64(80),
+						"children": []any{
+							map[string]any{
+								"name":  "pkg.A",
+								"value": float64(60),
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	summary := flamegraphSummary(tree, 10)
+	hotspots, _ := summary["hotspots"].([]hotspot)
+	if len(hotspots) != 2 {
+		t.Fatalf("hotspots=%#v", hotspots)
+	}
+	if hotspots[0].Name != "pkg.A" || hotspots[0].Value != 100 || hotspots[0].Percent > 100.0 {
+		t.Fatalf("indirect recursion double-counted pkg.A: %#v", hotspots[0])
 	}
 }

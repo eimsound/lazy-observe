@@ -70,29 +70,48 @@ func NewAPIClient(baseURL, token string, client *http.Client) (*APIClient, error
 	return &APIClient{BaseURL: baseURL, Token: token, HTTP: client}, nil
 }
 
+func hasControlOrSpace(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] <= 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 func ParseDSN(raw string) (*APIClient, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+		u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return nil, errors.New("DSN must be http(s)://host[:port]/p/<slug>@<token>")
 	}
 	const prefix = "/p/"
-	if !strings.HasPrefix(u.EscapedPath(), prefix) {
+	escapedPath := u.EscapedPath()
+	if !strings.HasPrefix(escapedPath, prefix) {
 		return nil, errors.New("DSN path must be /p/<slug>@<token>")
 	}
-	projectAndToken, err := url.PathUnescape(strings.TrimPrefix(u.EscapedPath(), prefix))
-	if err != nil {
-		return nil, errors.New("invalid DSN path escaping")
-	}
-	separator := strings.IndexByte(projectAndToken, '@')
-	if separator <= 0 || separator == len(projectAndToken)-1 || strings.Contains(projectAndToken[:separator], "/") {
+	rest := strings.TrimPrefix(escapedPath, prefix)
+	if strings.Contains(rest, "/") {
 		return nil, errors.New("DSN path must be /p/<slug>@<token>")
 	}
-	u.Path, u.RawPath, u.RawQuery, u.Fragment, u.User = "", "", "", "", nil
-	api, err := NewAPIClient(strings.TrimRight(u.String(), "/"), projectAndToken[separator+1:], nil)
+	slugRaw, tokenRaw, ok := strings.Cut(rest, "@")
+	if !ok || slugRaw == "" || tokenRaw == "" || strings.Contains(tokenRaw, "@") {
+		return nil, errors.New("DSN path must be /p/<slug>@<token>")
+	}
+	slug, err := url.PathUnescape(slugRaw)
+	if err != nil || slug == "" || strings.Contains(slug, "/") || hasControlOrSpace(slug) {
+		return nil, errors.New("invalid DSN project slug")
+	}
+	token, err := url.PathUnescape(tokenRaw)
+	if err != nil || token == "" || strings.Contains(token, "/") || strings.Contains(token, "@") ||
+		hasControlOrSpace(token) {
+		return nil, errors.New("invalid DSN token")
+	}
+	api, err := NewAPIClient(u.Scheme+"://"+u.Host, token, nil)
 	if err != nil {
 		return nil, err
 	}
-	api.Project = projectAndToken[:separator]
+	api.Project = slug
 	return api, nil
 }
 
@@ -225,10 +244,14 @@ func (c *APIClient) logs(ctx context.Context, query url.Values, requested int) (
 	}
 	rows := make([]any, 0, limit+1)
 	scanner := bufio.NewScanner(bytes.NewReader(body))
-	scanner.Buffer(make([]byte, 4096), 1<<20)
+	scanner.Buffer(make([]byte, 64<<10), 4<<20)
 	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
 		var row any
-		if err := json.Unmarshal(scanner.Bytes(), &row); err != nil {
+		if err := json.Unmarshal(line, &row); err != nil {
 			return nil, fmt.Errorf("decode log row: %w", err)
 		}
 		rows = append(rows, row)
