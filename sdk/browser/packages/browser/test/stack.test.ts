@@ -100,4 +100,12 @@ onError@https://app.example/handler.js:18:5`, origin);
     ]);
     expect(elapsedMs).toBeLessThan(50);
   });
+
+  it("keeps frames whose function name itself contains parentheses", () => {
+    const frames = parseStack(`Error: boom
+    at Object.run(job) (https://app.example/app.js:3:4)`, origin);
+    expect(frames).toEqual([
+      { function: "Object.run(job)", filename: "https://app.example/app.js", lineno: 3, colno: 4, in_app: true }
+    ]);
+  });
 });
