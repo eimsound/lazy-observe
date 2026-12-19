@@ -84,4 +84,20 @@ onError@https://app.example/handler.js:18:5`, origin);
       { function: "submit", filename: "https://app.example/form.js", lineno: 42, colno: undefined, in_app: true },
     ]);
   });
+
+  it("parses adversarial multi-line error stacks in linear time without ReDoS backtracking", () => {
+    const adversarialLine = `    at ${" ".repeat(1_800)}unterminated`;
+    const hugeLine = `    at ${" ".repeat(50_000)}unterminated`;
+    const stack = [
+      `Error: bad input\n${adversarialLine}\n${hugeLine}`,
+      "    at save (https://app.example/assets/app.js:22:9)",
+    ].join("\n");
+    const started = performance.now();
+    const frames = parseStack(stack, origin);
+    const elapsedMs = performance.now() - started;
+    expect(frames).toEqual([
+      { function: "save", filename: "https://app.example/assets/app.js", lineno: 22, colno: 9, in_app: true },
+    ]);
+    expect(elapsedMs).toBeLessThan(50);
+  });
 });
