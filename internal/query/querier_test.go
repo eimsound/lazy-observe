@@ -260,6 +260,9 @@ func TestStorageQuerierSanitizesTransportErrorsAndEnforcesDefaultTimeout(t *test
 	if err == nil || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("expected default timeout error, got %v", err)
 	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timeout error must keep its context cause for 504 mapping, got %v", err)
+	}
 	if strings.Contains(err.Error(), stalled.URL) || strings.Contains(err.Error(), "127.0.0.1") {
 		t.Fatalf("timeout error leaked internal upstream URL/IP: %v", err)
 	}
