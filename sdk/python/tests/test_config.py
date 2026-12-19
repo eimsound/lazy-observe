@@ -523,3 +523,19 @@ def test_compression_wire_encoding_for_all_signals(monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_init_with_invalid_non_config_type_returns_safe_degraded_client():
+    import logging
+
+    lo = lazy_observe.init("http://127.0.0.1:3100/p/app@lo_secret_tok")  # type: ignore[arg-type]
+    assert lo.degraded is True
+    assert lo.err() is not None
+    assert isinstance(lo.config, Config)
+    assert "lo_secret_tok" not in repr(lo)
+    assert "lo_secret_tok" not in str(lo.err())
+
+    handler = lazy_observe.LazyObserveLogHandler(client=lo)
+    record = logging.LogRecord("app", logging.ERROR, __file__, 10, "boom", (), None)
+    handler.emit(record)
+    lo.shutdown(timeout=1.0)

@@ -28,13 +28,20 @@ def init(config: "Config | dict | None" = None, **kwargs) -> Client:
     registry-bound integrations (``lazy_observe.DjangoMiddleware``,
     ``lazy_observe.drf.exception_handler``, ``LazyObserveLogHandler``) resolve it.
     """
-    if isinstance(config, dict):
-        merged = {**config, **kwargs} if kwargs else config
-        config = config_from_mapping(merged, source="lazy_observe.init")
-    elif kwargs:
-        config = config_from_mapping(kwargs, source="lazy_observe.init")
-    if config is None:
-        config = Config()
+    try:
+        if isinstance(config, dict):
+            merged = {**config, **kwargs} if kwargs else config
+            config = config_from_mapping(merged, source="lazy_observe.init")
+        elif kwargs:
+            config = config_from_mapping(kwargs, source="lazy_observe.init")
+        if config is None:
+            config = Config()
+    except Exception as exc:  # noqa: BLE001
+        from .client import degraded_client
+
+        client = degraded_client(Config(), exc)
+        _set_active(client)
+        return client
     client = init_client(config)
     _set_active(client)
     return client

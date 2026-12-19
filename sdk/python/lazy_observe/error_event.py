@@ -6,14 +6,17 @@ errortrack.Event wire format exactly.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
+import re
 import sys
 import sysconfig
 import uuid
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit, urlunsplit
 
 from opentelemetry import trace as otel_trace
 
@@ -36,6 +39,56 @@ _MAX_EXCEPTION_VALUE_BYTES = 16 << 10
 _MAX_TAG_VALUE_BYTES = 1024
 _MAX_URL_BYTES = 2048
 _MAX_FRAMES = 200
+_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
+
+
+def _strip_fallback_url(raw: str) -> str:
+    without_qf = re.split(r"[?#]", raw, maxsplit=1)[0]
+    scheme_idx = without_qf.find("://")
+    if scheme_idx < 0:
+        return without_qf
+    after_scheme = without_qf[scheme_idx + 3 :]
+    slash_idx = after_scheme.find("/")
+    if slash_idx >= 0:
+        authority = after_scheme[:slash_idx]
+        path_part = after_scheme[slash_idx:]
+    else:
+        authority = after_scheme
+        path_part = ""
+    at_idx = authority.rfind("@")
+    clean_authority = authority[at_idx + 1 :] if at_idx >= 0 else authority
+    return without_qf[: scheme_idx + 3] + clean_authority + path_part
+
+
+def sanitize_url(value: Optional[str]) -> Optional[str]:
+    """Strip userinfo credentials, query string, and fragment from URLs or paths."""
+    if value is None:
+        return None
+    trimmed = value.strip()
+    if not trimmed:
+        return None
+    if _SCHEME_RE.match(trimmed):
+        try:
+            parts = urlsplit(trimmed)
+            host = parts.hostname
+            if not host:
+                cleaned = _strip_fallback_url(trimmed)
+                return cleaned or None
+            netloc = f"[{host}]" if ":" in host else host
+            port = parts.port
+            if port is not None:
+                default_port = (parts.scheme.lower() == "http" and port == 80) or (
+                    parts.scheme.lower() == "https" and port == 443
+                )
+                if not default_port:
+                    netloc = f"{netloc}:{port}"
+            cleaned = urlunsplit((parts.scheme.lower(), netloc, parts.path or "", "", ""))
+            return cleaned or None
+        except ValueError:
+            cleaned = _strip_fallback_url(trimmed)
+            return cleaned or None
+    cleaned = re.split(r"[?#]", trimmed, maxsplit=1)[0]
+    return cleaned or None
 
 _NON_APP_MODULE_PREFIXES = (
     "lazy_observe",
@@ -127,11 +180,12 @@ class ErrorEvent:
                 "stacktrace": {"frames": [_frame_json(f) for f in self.frames]},
             },
         }
+        sanitized_url = sanitize_url(self.url)
         for name, value in (
             ("release", self.release),
             ("environment", self.environment),
             ("message", self.message),
-            ("url", self.url),
+            ("url", sanitized_url),
         ):
             if value:
                 payload[name] = value
@@ -200,6 +254,7 @@ def _is_non_app_path(filename: str) -> bool:
     return False
 
 
+@functools.lru_cache(maxsize=2048)
 def _in_app(module: str, filename: str) -> bool:
     if module:
         if _matches_module_prefix(module, _NON_APP_MODULE_PREFIXES):
@@ -272,11 +327,12 @@ def fit_event_to_size_limit(
 
     Returns ``None`` if the event still exceeds ``limit`` after progressive trimming.
     """
+    sanitized_url = sanitize_url(event.url)
     candidate = replace(
         event,
         message=_truncate_utf8(event.message, _MAX_MESSAGE_BYTES),
         exception_value=_truncate_utf8(event.exception_value, _MAX_EXCEPTION_VALUE_BYTES),
-        url=_truncate_utf8(event.url, _MAX_URL_BYTES),
+        url=_truncate_utf8(sanitized_url, _MAX_URL_BYTES),
         tags=_trim_tags(event.tags, _MAX_TAG_VALUE_BYTES),
         frames=_trim_frames(event.frames, _MAX_FRAMES),
     )
@@ -384,6 +440,7 @@ class ErrorTransport:
         )
 
     def enqueue(self, event: ErrorEvent) -> bool:
+        item: Any = event
         if isinstance(event, ErrorEvent):
             fitted = fit_event_to_size_limit(event)
             if fitted is None:
@@ -393,8 +450,8 @@ class ErrorTransport:
                     1,
                 )
                 return False
-            event = fitted
-        return self.delivery.enqueue(event)
+            item = _PreFittedPayload(fitted.to_json())
+        return self.delivery.enqueue(item)
 
     def close(self, timeout: Optional[float] = None) -> Optional[BaseException]:
         err = self.delivery.close(timeout)
@@ -408,10 +465,13 @@ class ErrorTransport:
     def dropped(self) -> int:
         return self.delivery.dropped()
 
-    def _send(self, batch: List[ErrorEvent], _timeout: Optional[float]) -> None:
+    def _send(self, batch: List[Any], _timeout: Optional[float]) -> None:
         valid_payloads: List[Dict[str, Any]] = []
         oversized = 0
         for event in batch:
+            if isinstance(event, _PreFittedPayload):
+                valid_payloads.append(event.payload)
+                continue
             fitted = fit_event_to_size_limit(event) if isinstance(event, ErrorEvent) else event
             if fitted is None:
                 oversized += 1
@@ -442,7 +502,12 @@ class ErrorTransport:
             return
 
 
-OnDrop = Callable[[str, Optional[BaseException], int], None]
+class _PreFittedPayload:
+    __slots__ = ("payload",)
+
+    def __init__(self, payload: Dict[str, Any]) -> None:
+        self.payload = payload
+
 
 __all__ = [
     "ErrorEvent",
@@ -451,5 +516,6 @@ __all__ = [
     "collect_frames",
     "exception_type_name",
     "new_event_id",
+    "sanitize_url",
     "trace_context_from_current",
 ]

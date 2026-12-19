@@ -473,3 +473,49 @@ def test_transport_ignores_global_opener_and_refuses_redirects():
         redirect_srv.server_close()
         target_srv.shutdown()
         target_srv.server_close()
+
+
+def test_capture_exception_and_fit_event_strip_url_credentials_query_and_fragment(capture_server):
+    import lazy_observe
+
+    port = capture_server.server_address[1]
+    lo = lazy_observe.init(
+        {
+            "dsn": f"http://127.0.0.1:{port}/p/proj@lo_tok",
+            "service_name": "url-sanitize-svc",
+            "metrics": False,
+            "logs": False,
+            "traces": True,
+        }
+    )
+    try:
+        try:
+            raise ValueError("payment failed")
+        except ValueError as exc:
+            lo.capture_exception(
+                exc,
+                url="https://alice:super_secret_pw@api.example/pay?api_key=sk_live_123&code=oauth_xyz#step2",
+            )
+    finally:
+        lo.shutdown(timeout=3.0)
+
+    assert len(_CaptureHandler.captured) == 1
+    _, _, body = _CaptureHandler.captured[0]
+    sent_event = body["events"][0]
+    assert sent_event["url"] == "https://api.example/pay"
+    serialized = json.dumps(sent_event)
+    assert "super_secret_pw" not in serialized
+    assert "sk_live_123" not in serialized
+    assert "oauth_xyz" not in serialized
+    assert "step2" not in serialized
+
+    rel = fit_event_to_size_limit(
+        ErrorEvent(
+            event_id="2" * 32,
+            timestamp="2024-01-01T00:00:00.000000Z",
+            platform="python",
+            url="/checkout?token=secret_tok#frag",
+        )
+    )
+    assert rel is not None
+    assert rel.url == "/checkout"
