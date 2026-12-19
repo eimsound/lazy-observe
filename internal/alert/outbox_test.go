@@ -933,3 +933,51 @@ func TestUpdateChannelRejectsPreservingRedactedSecretsAcrossDestinationChange(t 
 		t.Fatalf("SMTP port change with redacted password err=%v want ErrInvalidChannelConfig", err)
 	}
 }
+
+func TestRecordNotificationDeliverySurvivesConcurrentAlertRuleDeletion(t *testing.T) {
+	store := openOutboxTestStore(t)
+	ctx := context.Background()
+	proj, err := store.CreateProject(ctx, "DelRule", "del-rule")
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer endpoint.Close()
+
+	svc := NewService(Config{
+		Store:  store,
+		Sender: &Sender{Client: endpoint.Client(), Outbound: outbound.Policy{AllowPrivate: true}},
+	})
+	defer svc.Close()
+
+	ch, err := svc.CreateChannel(ctx, proj.Slug, ChannelInput{
+		Type:   "webhook",
+		Name:   "hook",
+		Config: map[string]any{"url": endpoint.URL},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule, err := svc.CreateRule(ctx, RuleInput{
+		Project:    proj.Slug,
+		Name:       "TransientRule",
+		Expr:       "up == 0",
+		ChannelIDs: []int{ch.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate an outbox item claimed with rule.ID in memory, then the rule is deleted before delivery finishes.
+	if err := svc.DeleteRule(ctx, proj.Slug, rule.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordNotificationDelivery(ctx, ch.ID, rule.ID, "sent", "", 1); err != nil {
+		t.Fatalf("RecordNotificationDelivery after rule deletion failed with FK error: %v", err)
+	}
+	if n, err := store.DeleteExpiredNotificationDeliveries(ctx, time.Now().UTC().Add(time.Hour)); err != nil || n != 1 {
+		t.Fatalf("expected 1 persisted delivery row with NULL rule_id, got n=%d err=%v", n, err)
+	}
+}

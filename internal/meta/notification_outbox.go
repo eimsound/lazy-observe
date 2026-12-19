@@ -522,7 +522,8 @@ func (s *Store) NotificationOutboxDepth(ctx context.Context) (NotificationOutbox
 		COALESCE(SUM(CASE WHEN status = 'processing' THEN 1 ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN status = 'dead' THEN 1 ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN ` + notificationOutboxClaimable + ` THEN 1 ELSE 0 END), 0)
-		FROM notification_outbox AS item`
+		FROM notification_outbox AS item
+		WHERE item.status IN ('pending', 'processing', 'dead')`
 	if err := s.db.QueryRowContext(ctx, bind(s.dialect, query)).
 		Scan(&depth.Pending, &depth.Processing, &depth.Dead, &depth.Due); err != nil {
 		return NotificationOutboxDepth{}, fmt.Errorf("query notification outbox depth: %w", err)

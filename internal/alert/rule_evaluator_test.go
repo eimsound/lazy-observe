@@ -1088,13 +1088,13 @@ func TestNativeEvaluatorRefreshesRuleAfterLeaseAcquisition(t *testing.T) {
 				for _, state := range resolved {
 					alerts = append(alerts, alertFromRuleState(state, "resolved", resolvedAt))
 				}
-				ruleView := rule
-				ruleView.EnabledChannelIDs = enabledChannelIDs
-				return nativeOutboxEntries(
-					&ruleView,
-					&rule.Project,
+				return BuildRuleOutboxEntries(
+					rule.Project.ID,
+					rule.ID,
+					enabledChannelIDs,
 					[]Notification{{Project: project.Slug, Rule: rule.Name, Status: "resolved", Alerts: alerts}},
 					resolvedAt,
+					time.Hour,
 					time.Hour,
 				), nil
 			},
