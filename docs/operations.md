@@ -155,7 +155,8 @@ In HA mode, each replica's `<data_dir>` is an ephemeral scratch directory used t
    sudo install -d -m 0750 -o lazy-observe -g lazy-observe /var/lib/lazy-observe
    sudo tar -xzf /var/backups/lazy-observe/<TS>/data.tar.gz -C /var/lib/lazy-observe
    sudo chown -R lazy-observe:lazy-observe /var/lib/lazy-observe
-   sudo chmod 0600 /var/lib/lazy-observe/secret.key
+   # Applies when using the default <data_dir>/secret.key (skipped if security.secret_key_file points elsewhere)
+   if sudo test -f /var/lib/lazy-observe/secret.key; then sudo chmod 0600 /var/lib/lazy-observe/secret.key; fi
    ```
 
    > In container deployments (`deploy/compose`), the process runs as `65532:65532` (distroless `nonroot`). Set the host directory or volume owner to `65532:65532`.
@@ -190,9 +191,9 @@ In HA mode, each replica's `<data_dir>` is an ephemeral scratch directory used t
    | --- | --- |
    | `standalone` | `standalone: true` or `topology: ha` is enabled |
    | `redis` | `redis.enabled: true` and `PING` succeeds |
-   | `metadata-postgres` | Read-only PostgreSQL connection confirms tables and checksum match the binary's metadata baseline |
-   | `secret-key` | Reads `security.secret_key_file`, checks key format, and confirms its fingerprint matches `platform_key_fingerprints` |
-   | `admin-password` | When no `admin` account exists in metadata, requires a valid `security.admin_password_file` (at least 8 characters); optional once `admin` exists |
+   | `metadata-postgres` | Read-only PostgreSQL connection confirms tables and checksum match the binary's metadata baseline; also passes against a fresh empty database before initial bootstrap |
+   | `secret-key` | Reads `security.secret_key_file`, checks key format, and confirms its fingerprint matches `platform_key_fingerprints` (skips fingerprint comparison on a fresh empty database until first bootstrap) |
+   | `admin-password` | When the database is empty or no `admin` account exists in metadata, requires a valid `security.admin_password_file` (at least 8 characters); optional once `admin` exists |
    | `blob-s3` | Confirms `blob.backend: s3`, non-empty `blob.s3.bucket`, and a read-only `List` on the `doctor/` prefix |
    | `storage-metrics` / `storage-metrics-ingest` | Probes metrics query and ingest health endpoints |
    | `storage-logs` (and split `storage-logs-ingest`) | Probes logs query and ingest health endpoints |

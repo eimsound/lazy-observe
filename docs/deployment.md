@@ -98,7 +98,7 @@ The example configuration lists canonical path-shaped environment variable names
 | `storage.metrics.cluster` | `false` | Use VictoriaMetrics cluster `vmselect`/`vminsert` paths; requires standalone mode |
 | `storage.metrics.tenant_account_id` | empty | Platform-level unsigned 32-bit VictoriaMetrics account ID; required when cluster mode is enabled |
 | `storage.metrics.query_url` | empty | Required in standalone mode; VictoriaMetrics query base URL or `vmselect` root |
-| `storage.metrics.ingest_url` | empty | Optional standalone VictoriaMetrics write base URL or `vminsert` root; accepts Prometheus remote-write 1.0 (`/api/v1/write`), OTLP, and Web Vitals; enables `vmagent` |
+| `storage.metrics.ingest_url` | empty | VictoriaMetrics write base URL or `vminsert` root; optional in non-cluster standalone mode, required when `storage.metrics.cluster` is `true` or `topology` is `ha`; accepts Prometheus remote-write 1.0 (`/api/v1/write`), OTLP, and Web Vitals, and enables `vmagent` unless `scrape.mode` is `disabled` |
 | `storage.logs.url` | empty | Required standalone VictoriaLogs base URL unless both split URLs are set |
 | `storage.logs.query_url` | empty | Optional `vlselect` query override; falls back to `storage.logs.url` |
 | `storage.logs.ingest_url` | empty | Optional `vlinsert` ingest override; falls back to `storage.logs.url` |
@@ -138,20 +138,22 @@ The example configuration lists canonical path-shaped environment variable names
 | `blob.s3.secret_key` | empty | Optional static credential; must be paired with `blob.s3.access_key` |
 | `alert.storm_threshold` | `10` | Alerts in a group before storm handling triggers |
 | `alert.group_wait` | `30s` | Initial group collection delay for native alert rules; platform alerts (`new_issue`, `regression`, `error_rate_spike`) enqueue on their durable transition without it |
-| `alert.repeat_interval` | `1h` | Default interval before a still-firing native alert rule notifies again, and the bucket size for alert-storm summaries; each native rule may override it with its own [`repeat_interval`](version-matrix.md) (`1m`–`7d`). Repeats are checked on each evaluation, so a rule never repeats faster than its evaluation interval |
+| `alert.repeat_interval` | `1h` | Default interval before a still-firing native alert rule notifies again, and the bucket size for alert-storm summaries; each native rule may override it with its own [`repeat_interval`](version-matrix.md) (`1m` to `7d`). Repeats are checked on each evaluation, so a rule never repeats faster than its evaluation interval |
 | `scrape.mode` | `auto` | Embedded `vmagent` scraping mode: `auto` (active on single node, PostgreSQL leader-elected in HA) or `disabled` |
 | `error_inbox.max_items` | `100000` | Durable error-inbox item capacity before rejecting with `503` and `Retry-After` |
 | `error_inbox.max_bytes` | `1073741824` | Durable error-inbox byte capacity (1 GiB) before rejecting with `503` and `Retry-After` |
 | `error_inbox.readiness_items` | `80000` | Error-inbox item threshold where readiness degrades |
 | `error_inbox.readiness_bytes` | `838860800` | Error-inbox byte threshold (800 MiB) where readiness degrades |
-| `error_inbox.receipt_retention` | empty (inherits `retention.logs`) | How long completed error receipts are kept to deduplicate at-least-once redelivery; must be positive when set. In standalone/HA mode, set it to the external VictoriaLogs retention |
+| `error_inbox.receipt_retention` | unset (inherits `retention.logs`) | How long completed error receipts are kept to deduplicate at-least-once redelivery; accepts a positive duration, or omit the key / set `0` (`0s`) to inherit `retention.logs` (negative values and empty strings are rejected). In standalone/HA mode, set it to the external VictoriaLogs retention |
 | `process.startup_timeout` | `20s` | Per-child health deadline |
 | `process.shutdown_timeout` | `15s` | Supervised shutdown deadline |
 | `process.restart_initial` | `1s` | Initial managed-child restart delay before equal jitter |
 | `process.restart_max` | `1m` | Maximum managed-child restart delay |
 | `process.drain_timeout` | `20s` | Gateway in-flight request and Issue-batch drain deadline |
 | `process.component_port_offset` | `0` | Managed child port offset for local isolation tests; leave `0` in normal deployments |
+| `security.csrf` | `true` | Enforce double-submit CSRF token checks on session-authenticated mutating requests (`LO_SECURITY_CSRF`, `--security-csrf`) |
 | `security.session_secure_cookie` | `false` | Mark session and CSRF cookies `Secure` when TLS terminates in front of the gateway |
+| `security.audit_retention` | `90d` | Management audit-event cleanup age (`LO_SECURITY_AUDIT_RETENTION`, `--audit-retention`) |
 | `security.tls_cert` | empty | Native TLS 1.2+ certificate path; pair with `security.tls_key` |
 | `security.tls_key` | empty | Native TLS 1.2+ private key path; pair with `security.tls_cert` |
 | `security.trusted_proxies` | `[]` | Reverse proxy IPs or CIDRs trusted for `X-Forwarded-For` client IP rate limiting |
@@ -226,6 +228,7 @@ A fingerprint mismatch means the configured key differs from the key this deploy
                - name: LO_META_DB_URL
                  valueFrom:
                    secretKeyRef:
+                     # Substitute secret.existingSecret if using an operator-managed Secret.
                      name: <release>-lazy-observe
                      key: postgres-url
              volumeMounts:
@@ -254,9 +257,9 @@ A fingerprint mismatch means the configured key differs from the key this deploy
 
    `kubectl run` with the same `--env` and `--overrides` volume mounts works as well, provided the pod can reach the metadata database and read the key file.
 
-Key rotation does not re-encrypt existing ciphertext, so values sealed with the previous key remain unreadable. Re-enter the AI provider API key in **System > AI settings** to seal it under the new key. A new key also derives a new self-monitoring project token on the next startup, and that startup automatically revokes the `self-monitoring` token derived from the previous key, so the old credential stops authenticating ingest immediately.
+Key rotation does not re-encrypt existing ciphertext, so values sealed with the previous key remain unreadable. Re-enter the AI provider API key in **System > AI settings** to seal it under the new key. A new key also derives new self-monitoring project tokens (`self-monitoring` and, when `self_monitoring.web` is enabled, `self-monitoring-web`) on the next startup, and startup bootstrap automatically revokes the previous `self-monitoring` and `self-monitoring-web` tokens derived from the old key so those credentials stop authenticating ingest immediately.
 
-Back up the key with the same care as the metadata database, because losing it makes sealed values unrecoverable. Because the `platform_key_fingerprints` table is part of the metadata baseline, a SQLite or PostgreSQL database created by an earlier commit refuses to start with `metadata migration 1 checksum mismatch` before the fingerprint check runs. During public preview, recreate the development database (see [Operations](operations.md)) while keeping the same key file so the first startup records the matching fingerprint.
+Back up the key with the same care as the metadata database, because losing it makes sealed values unrecoverable. Because the `platform_key_fingerprints` table is part of the metadata baseline, a SQLite or PostgreSQL database created by an older preview baseline refuses to start with `metadata migration 1 checksum mismatch` before the fingerprint check runs. During public preview, recreate the development database (see [Operations](operations.md)) while keeping the same key file so the first startup records the matching fingerprint.
 
 ### Optional AI access layer
 
@@ -270,21 +273,21 @@ Set `external_url` (`LO_EXTERNAL_URL` or `--external-url`; Helm value `externalU
 
 Link targets by notification type:
 
-- **Issue alerts** (`new_issue`, `regression`): `<external_url>/issues/<id>?project=<slug>`
-- **Rule alerts**: `<external_url>/alerts?fingerprint=<fp>&project=<slug>`, or `<external_url>/alerts?project=<slug>&rule=<rule>` for grouped multi-alert notifications
-- **Alert storm**: `<external_url>/alerts?project=<slug>&status=firing`
-- **Error rate spike**: `<external_url>/issues?project=<slug>`
-- **Channel test**: `<external_url>/alerts/channels?project=<slug>` (or `<external_url>/alerts/channels` when the project slug is unavailable)
+- **Issue alerts (`new_issue`, `regression`).** `<external_url>/issues/<id>?project=<slug>`
+- **Rule alerts.** `<external_url>/alerts?fingerprint=<fp>&project=<slug>`, or `<external_url>/alerts?project=<slug>&rule=<rule>` for grouped multi-alert notifications
+- **Alert storm.** `<external_url>/alerts?project=<slug>&status=firing`
+- **Error rate spike.** `<external_url>/issues?project=<slug>`
+- **Channel test.** `<external_url>/alerts/channels?project=<slug>` (or `<external_url>/alerts/channels` when the project slug is unavailable)
 
 Per-channel rendering:
 
-- **Feishu**: primary card action button (`View in lazy-observe`).
-- **DingTalk & WeCom**: markdown link `[View in lazy-observe](...)`.
-- **Slack**: `mrkdwn` link `<url|View in lazy-observe>`.
-- **Email (`smtp`)**: `View in lazy-observe: <url>` on the first line of the message body, followed by the JSON payload.
-- **Webhook**: optional `url` and `alerts[].url` JSON fields.
+- **Feishu.** Primary card action button (`View in lazy-observe`).
+- **DingTalk and WeCom.** Markdown link `[View in lazy-observe](...)`.
+- **Slack.** `mrkdwn` link `<url|View in lazy-observe>`.
+- **Email (`smtp`).** `View in lazy-observe: <url>` on the first line of the message body, followed by the JSON payload.
+- **Webhook.** Optional `url` and `alerts[].url` JSON fields.
 
-IM messages (Feishu, DingTalk, WeCom, Slack) stay short. A grouped notification shows one representative alert plus `(+N more)`. The representative is the highest severity (`critical`/`fatal` > `error` > `warning` > `info`), then the longest-running alert, then the smallest fingerprint; the console link lists the rest.
+IM messages (Feishu, DingTalk, WeCom, Slack) stay short. A grouped notification shows one representative alert plus `(+N more)`. The representative is chosen by severity in descending order (`critical` or `fatal`, then `error`, then `warning`, then `info`), followed by the longest-running alert, and then the smallest fingerprint. The console link lists the rest.
 
 - When the rule sets `annotations.summary`, the rendered summary is the title, for example `[FIRING][CRITICAL] prod / node-1 disk usage 95% (+11 more)` or `[RESOLVED] prod / node-1 disk usage 95%`, and the body lists no labels.
 - Without a summary, the title falls back to the rule name, for example `[FIRING][WARNING] prod / DiskFull (+11 more)`, followed by one `k=v` line of the representative alert's labels. Labels already shown in the title (`alertname`, `project`, `project_id`, `source`, `kind`, and the severity) are omitted.
@@ -345,7 +348,13 @@ Reads accept one of two user credentials:
 - The browser session cookie (`lss_...`).
 - A user API token (`lou_...`) sent in `Authorization: Bearer ...`, with the project chosen by `X-LO-Project: <slug>`. Without that header, project-scoped routes target the `default` project.
 
-Global account roles are `admin` and `user`. Every project (including `default` and `lazy-observe`) is visible to `user` accounts only through explicit per-project `member` or `viewer` memberships (`403 project_forbidden` if unassigned, `404 project_not_found` if nonexistent), while `GET /api/system/info` stays readable for any authenticated user. Create a user API token in **Account settings > Personal API tokens** (top-right user menu, `/account`); the secret displays once. The HTTP equivalent is `POST /api/auth/tokens` with a session cookie and `X-CSRF-Token`, optionally passing `project_scope: "selected_projects"` and `project_ids` to restrict the token to a subset of projects the caller can access (effective access is always the intersection, failing closed to zero projects if all bound projects are deleted). A user API token inherits the issuing user's global role and target project's effective role, except that `selected_projects` `lou_` tokens are denied (`403 project_forbidden`) on instance-wide admin endpoints (`/api/users*`, `/api/audit`, `/api/ai/settings`, `POST /api/ai/test`, `POST /api/projects`, `/api/system/error-inbox`, and `/metrics`), even when issued by a global `admin`. Project notification channels (`/api/channels*`) are project-scoped and manageable by project `member` and `admin` roles; any private network endpoints allowed for channel delivery or test sends are still governed globally by `security.outbound_allowlist` (loopback, private, link-local, and cloud metadata destinations remain blocked by default).
+Global account roles are `admin` and `user`. Every project (including `default` and `lazy-observe`) is visible to `user` accounts only through explicit per-project `member` or `viewer` memberships (`403 project_forbidden` if unassigned, `404 project_not_found` if nonexistent). `GET /api/system/info` stays readable for any authenticated user.
+
+Create a user API token in **Account settings > Personal API tokens** (top-right user menu, `/account`); the secret displays once. The HTTP equivalent is `POST /api/auth/tokens` with a session cookie and `X-CSRF-Token`:
+
+- Pass `project_scope: "selected_projects"` and `project_ids` to restrict a token to a subset of projects the caller can access. Effective access is always the intersection, failing closed to zero projects if all bound projects are deleted.
+- A user API token inherits the issuing user's global role and target project's effective role. Tokens scoped to `selected_projects` are denied (`403 project_forbidden`) on instance-wide admin endpoints (`/api/users*`, `/api/audit`, `/api/ai/settings`, `POST /api/ai/test`, `POST /api/projects`, `/api/system/error-inbox`, and `/metrics`), even when issued by a global `admin`.
+- Project notification channels (`/api/channels*`) are project-scoped and manageable by project `member` and global `admin` roles. Any private network endpoints allowed for channel delivery or test sends are governed globally by `security.outbound_allowlist`; loopback, private, link-local, and cloud metadata destinations remain blocked by default.
 
 ### Prometheus-compatible queries
 
@@ -375,17 +384,21 @@ Add a Prometheus data source pointing at the gateway root URL, such as `http://l
 - `Authorization: Bearer lou_...`
 - `X-LO-Project: <slug>`
 
-For file provisioning, store header names under `jsonData.httpHeaderNameN` and values under `secureJsonData.httpHeaderValueN`, following [Grafana provisioning](https://grafana.com/docs/grafana/latest/administration/provisioning/), so tokens stay out of plain-text config files. Each data source fixes one `X-LO-Project` value and queries one project. Grafana panels calling other Prometheus endpoints, such as metadata, exemplars, and rules, hit unregistered routes and return `404`. Only the five endpoints in the table above are supported.
+For file provisioning, store header names under `jsonData.httpHeaderNameN` and values under `secureJsonData.httpHeaderValueN`, following [Grafana provisioning](https://grafana.com/docs/grafana/latest/administration/provisioning/), so tokens stay out of plain-text config files. Each data source fixes one `X-LO-Project` value and queries one project. Grafana panels calling other Prometheus endpoints, such as metadata, exemplars, and rules, hit unregistered routes and return `404`. Only the five standard Prometheus query endpoints in the table above and `GET /api/v1/prettify-query` are supported.
 
-See [Grafana and Perses](grafana-perses.md), [`deploy/integrations/grafana/datasources.yaml`](https://github.com/eimsound/lazy-observe/blob/main/deploy/integrations/grafana/datasources.yaml), and [`deploy/integrations/perses/datasources.yaml`](https://github.com/eimsound/lazy-observe/blob/main/deploy/integrations/perses/datasources.yaml) for provisioning examples covering metrics, logs, and traces, including the path-rewrite proxy and the built-in diagnostic UI vs. external dashboard boundaries.
+See [Grafana and Perses](grafana-perses.md), [`deploy/integrations/grafana/datasources.yaml`](https://github.com/eimsound/lazy-observe/blob/main/deploy/integrations/grafana/datasources.yaml), and [`deploy/integrations/perses/datasources.yaml`](https://github.com/eimsound/lazy-observe/blob/main/deploy/integrations/perses/datasources.yaml) for provisioning examples covering metrics, logs, and traces, including the path-rewrite proxy and the built-in diagnostic UI versus external dashboard boundaries.
 
 ### MCP
 
-`lazy-observe mcp` runs a project-scoped stdio proxy for MCP clients:
+`lazy-observe mcp` runs a project-scoped stdio proxy for MCP clients. Supply the DSN through `LO_MCP_DSN` or `--dsn-file` (use `-` to read from stdin):
 
 ```sh
-lazy-observe mcp --dsn 'http://localhost:3100/p/default@lou_...'
+LO_MCP_DSN='http://localhost:3100/p/default@lou_...' lazy-observe mcp
+# Or read the DSN from a file or stdin:
+lazy-observe mcp --dsn-file /run/secrets/lazy-observe-mcp.dsn
 ```
+
+Avoid passing `--dsn` on the command line: it exposes the `lou_...` token in process listings and writes a warning to stderr.
 
 The DSN uses the SDK shape (`/p/<slug>@<token>`) with two differences. First, `<token>` must be a user API token (`lou_...`), which the CLI validates at startup instead of waiting for the first tool call. Second, `<slug>` is sent in the `X-LO-Project` header. Startup validation checks only the prefix, so a revoked `lou_...` token still starts the proxy and fails when a tool runs. `/mcp` rejects `lo_...` tokens with `403 ingest_only_token`. Exposed tools are read-only and include bounded Replay metadata; raw Replay events and URL queries are excluded.
 
@@ -407,11 +420,13 @@ helm upgrade --install lazy-observe deploy/helm/lazy-observe \
   --set external.redis.addr=redis:6379 \
   --set external.s3.bucket=lazy-observe \
   --set external.s3.endpoint=https://s3.example.com \
-  --set external.metrics.queryURL=http://vmselect:8481 \
-  --set external.metrics.ingestURL=http://vminsert:8480 \
+  --set external.metrics.queryURL=http://victoria-metrics:8428 \
+  --set external.metrics.ingestURL=http://victoria-metrics:8428 \
   --set external.logs.url=http://victoria-logs:9428 \
   --set external.traces.url=http://victoria-traces:10428
 ```
+
+This example targets single-node VictoriaMetrics because `external.metrics.cluster` defaults to `false`. When pointing `queryURL` and `ingestURL` at VictoriaMetrics cluster `vmselect` and `vminsert`, also pass `--set external.metrics.cluster=true --set external.metrics.tenantAccountID=0` (or start from the cluster profile below).
 
 For the three-replica cluster topology, start from the checked-in cluster profile and override its example endpoints and Secret references:
 
@@ -445,7 +460,7 @@ helm upgrade --install lazy-observe deploy/helm/lazy-observe \
   --set image.digest=sha256:...
 ```
 
-Avoid copying digests by hand. Every server release attaches `helm-values-lazy-observe-<version>.yaml` to its GitHub Release, generated from the digest that `docker/build-push-action` returns after pushing the multi-architecture image to `ghcr.io/eimsound/lazy-observe`:
+Avoid copying digests by hand. Every server release builds local per-architecture immutable OCI archives with `docker/build-push-action` (`push: false`), merges and pushes the multi-architecture index to `ghcr.io/eimsound/lazy-observe` with `crane push --index`, signs it with Cosign, attaches SLSA provenance and SPDX SBOM attestations, and attaches `helm-values-lazy-observe-<version>.yaml` rendered from that pushed index digest to the GitHub Release:
 
 ```sh
 gh release download v0.1.0 --pattern 'helm-values-lazy-observe-*.yaml'
@@ -476,9 +491,13 @@ mise run helm-template-test
 
 Pull request CI runs both Helm checks in the `go` job whenever a diff modifies server, chart, or script files. `.github/workflows/ci.yml` selects jobs using `scripts/ci-changes.sh`.
 
-The multi-replica HA gate runs in a separate `e2e-ha` job triggered by the `ha` flag in `scripts/ci-changes.sh`. That flag covers server code (`cmd/**`, `internal/**`, `go.mod`, `go.sum`, `sdk/go/**`), the HA gate script and its compiled helpers, `scripts/download-storage-bins.sh`, `bench/performance-gates.json`, the Ent generation chain (`entc.*`, `tools/entgen/**`, `scripts/generate-ent.sh`), and full-run paths (`.github/**`, `mise.toml`, `scripts/ci-*`, `Dockerfile*`). Chart-only edits under `deploy/**` do not set `ha`, so run `mise run e2e-ha` locally when chart changes affect multi-replica behavior. The gate runs against real components, including a replicated VictoriaMetrics cluster (with a `vmstorage` loss), split VictoriaLogs and VictoriaTraces roles with bidirectional tenant isolation, an Apache-2.0 SeaweedFS S3 endpoint for cross-replica Replay access, shared PostgreSQL alert state and notification Outbox, Redis sessions and rate limits, fenced alert ownership, readiness, and drain. Docker is required; missing Docker prerequisites exit with `77` (`SKIP`), which CI treats as a failure.
+The multi-replica HA gate runs in a separate `e2e-ha` job triggered by the `ha` flag in `scripts/ci-changes.sh`:
 
-The primary chart value groups are `mode`, `replicaCount`, `image.{repository,tag,digest,pullPolicy}`, `externalURL`, `external.{postgres,redis,s3,metrics,logs,traces}`, `secret.*`, `resources`, `hpa.*`, `podDisruptionBudget.*`, `persistence.*`, `ingress.*`, `process.*`, `encryptionKey.*` (backing `security.secret_key_file`), and `adminPassword.*` (backing `security.admin_password_file`).
+- **Triggered paths.** Server code (`cmd/**`, `internal/**`, `go.mod`, `go.sum`, `sdk/go/**`), the HA gate script and its compiled helpers, `scripts/download-storage-bins.sh`, `bench/performance-gates.json`, the Ent generation chain (`entc.*`, `tools/entgen/**`, `scripts/generate-ent.sh`), and full-run paths (`.github/**`, `mise.toml`, `scripts/ci-*`, `Dockerfile*`). Chart-only edits under `deploy/**` do not set `ha`, so run `mise run e2e-ha` locally when chart changes affect multi-replica behavior.
+- **Real-component coverage.** A replicated VictoriaMetrics cluster (with a `vmstorage` loss), split VictoriaLogs and VictoriaTraces roles with bidirectional tenant isolation, an Apache-2.0 SeaweedFS S3 endpoint for cross-replica Replay access, shared PostgreSQL alert state and notification Outbox, Redis sessions and rate limits, fenced alert ownership, readiness, and drain.
+- **Runtime requirement.** Docker is required; missing Docker prerequisites exit with `77` (`SKIP`), which CI treats as a failure.
+
+The primary chart value groups are `mode`, `replicaCount`, `image.{repository,tag,digest,pullPolicy}`, `meta.*`, `externalURL`, `errorInbox.*`, `external.{postgres,redis,s3,metrics,logs,traces}`, `secret.*`, `security.*`, `resources`, `hpa.*`, `podDisruptionBudget.*`, `persistence.*`, `ingress.*`, `process.*`, `podAntiAffinity`, `topologySpreadConstraints`, `encryptionKey.*` (backing `security.secret_key_file`), and `adminPassword.*` (backing `security.admin_password_file`).
 
 ## PostgreSQL metadata
 
@@ -496,7 +515,7 @@ Startup coordinates schema initialization using a PostgreSQL advisory lock, boun
 
 After migration coordination finishes, a second PostgreSQL advisory lock serializes first-run `admin`, `default` project, and self-monitoring bootstrap. Multiple replicas can therefore start together against an empty database without racing seed records or credentials.
 
-Before the first supported release, SQLite and PostgreSQL each maintain one mutable `001_baseline.sql`. Recreate the development database after an incompatible schema change; databases created by earlier commits are not a supported upgrade source. See [Operations](operations.md) for backup and reset steps.
+Before the first supported release, SQLite and PostgreSQL each maintain one mutable `001_baseline.sql`. Recreate the development database after an incompatible schema change; databases created by older preview builds are not a supported upgrade source. See [Operations](operations.md) for backup and reset steps.
 
 ## S3-compatible blob storage
 
@@ -541,7 +560,7 @@ Back up external state separately. Use PostgreSQL-native backups for metadata, S
 
 For PostgreSQL, create a fresh database after a baseline change. Database-native backups remain useful for forensics, but newer preview builds are not guaranteed to upgrade them. The first supported release will introduce an append-only migration contract before user upgrades are supported.
 
-Size the Helm startup probe longer than `meta.migration_lock_timeout` plus expected schema creation time. Initializing replicas remain unready, and the startup probe holds off liveness checks until initialization completes.
+The Helm chart sets a built-in `startupProbe` ceiling of 150 seconds (`periodSeconds: 5`, `failureThreshold: 30`). Keep `meta.migrationLockTimeout` plus expected schema creation time well below 150 seconds, or customize the chart template if initialization needs longer. Initializing replicas remain unready, and the startup probe holds off liveness checks until initialization completes.
 
 ## Maintainer release workflow
 
@@ -553,18 +572,18 @@ The release and performance validation entry points are:
 | `mise run perf-ha` | Enforce exact medium-corpus query P95 and capacity-controlled per-replica weak-scaling budgets against a validating sink, with real-storage mirrored readback |
 | `mise run performance-gates` | Run all required performance tasks sequentially |
 
-`mise run snapshot` runs `perf-release` before producing local archives without publishing. `mise run release` runs migration validation and `perf-release` before GoReleaser, and proceeds only when `HEAD` carries an exact `v*` tag. The embedded-payload and zero-configuration smoke check is mandatory in both packaging paths.
+`mise run snapshot` runs `goreleaser release --snapshot --clean`, whose `before.hooks` execute `mise run dist-cross` and `mise run gate-release-artifacts` before producing local archives without publishing. `mise run release` additionally runs `scripts/check-release-prerequisites.sh`, `mise run ent-generate-check`, `mise run license-check`, and database baseline migration validation before calling GoReleaser, and proceeds only when `HEAD` carries an exact `v*` tag. The embedded-payload and zero-configuration smoke check is mandatory in both packaging paths.
 
-Pushing a `v*` tag triggers `.github/workflows/release.yml`, which builds Linux `amd64` and `arm64` archives and checksums on GitHub Releases and pushes the multi-architecture container image to `ghcr.io/eimsound/lazy-observe`. After the image push, the workflow attaches `helm-values-lazy-observe-<version>.yaml`, rendered by `scripts/render-helm-release-values.sh` from the published digest, so Helm users can pin the image without copying digests manually. Before building archives, the workflow requires passing dual-architecture container smoke tests (including Trivy scans of the container image and embedded Victoria binaries) and the full performance gates (`bench`, `perf-release`, `perf-ha`, `perf-results-check`). Maintainers can also trigger the workflow manually to rerun gates without publishing. Pull request CI skips the performance gates because shared runners add noise; they run on manual `bench.yml` dispatch, on its weekly schedule, and during releases.
+Pushing a `v*` tag triggers `.github/workflows/release.yml`, which builds Linux `amd64` and `arm64` archives and checksums on GitHub Releases and pushes the multi-architecture container image to `ghcr.io/eimsound/lazy-observe` with `crane push --index`, Cosign signing, and SLSA provenance and SPDX SBOM attestations. After the image push, the workflow attaches `helm-values-lazy-observe-<version>.yaml`, rendered by `scripts/render-helm-release-values.sh` from the pushed index digest, so Helm users can pin the image without copying digests manually. Before building archives, the workflow requires passing dual-architecture container smoke tests and Trivy image scans, `storage-bin-scan` (warn-only for upstream Victoria binary CVEs, failing only on scanner or integrity failure), and the full performance gates (`bench`, `perf-release`, `perf-ha`, `perf-results-check`). Maintainers can also trigger the workflow manually (`workflow_dispatch`) to rerun gates and upload `release-snapshot` archives without publishing. Pull request CI skips the performance gates because shared runners add noise; they run on manual `bench.yml` dispatch, on its weekly schedule, and during releases.
 
-Pull request CI runs incrementally. A `changes` job classifies modified paths and runs only the matching jobs. `ci-ok` aggregates all jobs, treats skipped jobs as passed, and is the single required check on `main`. Pure documentation and repository metadata changes run no business jobs. Server changes also run `e2e-ha`, and `internal/**` or `cmd/**` changes run the single-replica `e2e` and `e2e-restart` jobs. `mise run ci-changes-test` tests the classifier's full-run fallback rules.
+Pull request CI runs incrementally. A `changes` job classifies modified paths and runs only the matching jobs. `ci-ok` aggregates all jobs, treats skipped jobs as passed, and is the single required check on `main`. Among Markdown files, `docs/**` triggers the Zensical `docs` job, `DESIGN.md` triggers `design-lint`, and `web/THIRD_PARTY_LICENSES.md` triggers `web`; other Markdown files and repository metadata changes run no business jobs. Server changes also run `e2e-ha`, and `internal/**` or `cmd/**` changes run the single-replica `e2e` and `e2e-restart` jobs. `mise run ci-changes-test` tests the classifier's full-run fallback rules.
 
-All workflows run on GitHub-hosted runners (`ubuntu-24.04` and native `ubuntu-24.04-arm`). The repository registers no self-hosted runners so fork pull requests cannot run code on maintainer hardware. Release publication uses the workflow's built-in `GITHUB_TOKEN` with `contents: write` and `packages: write`; no personal access token is needed. Client SDKs release from the same repository using prefixed tags: `sdk/go/vX.Y.Z`, `sdk-node-vX.Y.Z`, `sdk-browser-vX.Y.Z`, and `sdk-python-vX.Y.Z`.
+All workflows run on GitHub-hosted runners (`ubuntu-24.04` and native `ubuntu-24.04-arm`). The repository registers no self-hosted runners so fork pull requests cannot run code on maintainer hardware. Release publication uses the workflow's built-in `GITHUB_TOKEN` with `contents: write`, `packages: write`, `id-token: write`, and `attestations: write`; no personal access token is needed. Client SDKs release from the same repository using prefixed tags: `sdk/go/vX.Y.Z`, `sdk-node-vX.Y.Z`, `sdk-browser-vX.Y.Z`, and `sdk-python-vX.Y.Z`.
 
 ## Network and security notes
 
 - Expose only the HTTP gateway port `:3100` by default; it also serves the embedded UI. The optional native OTLP/gRPC port (`:4317`) is disabled by default (`otlp_grpc.enabled: false`). Never expose the internal loopback child ports (`18428`, `19428`, `20428`, `22428`).
-- Set both `security.tls_cert` and `security.tls_key` (or `--tls-cert` and `--tls-key`) for native TLS 1.2+ termination. In Kubernetes, terminate TLS at a trusted reverse proxy and enable `security.session_secure_cookie: true` with `security.trusted_proxies`.
+- Set both `security.tls_cert` and `security.tls_key` (or `--tls-cert` and `--tls-key`) for native TLS 1.2+ termination. In Kubernetes, terminate TLS at a trusted reverse proxy and enable `security.session_secure_cookie: true` (Helm value `security.sessionSecureCookie`). To trust `X-Forwarded-For` for client IP rate limiting, configure `security.trusted_proxies` via gateway YAML or `LO_SECURITY_TRUSTED_PROXIES`; because the Helm chart generates its ConfigMap from templates and does not expose `trustedProxies` or `extraEnv`, setting `security.trusted_proxies` in Kubernetes requires customizing the chart template or using a Helm post-renderer.
 - Treat all credentials as secrets: project ingest tokens (`lo_...`), source map upload tokens (`los_...`), user API tokens (`lou_...`), and session cookies (`lss_...`). Project-token DSNs are configuration values and must never be logged or committed.
 - Run separate lazy-observe instances for unrelated security tenants.
 - Use `standalone-ha` with shared PostgreSQL, Redis, S3, and signal backends for multi-replica Kubernetes deployments.
