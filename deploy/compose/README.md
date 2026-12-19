@@ -41,6 +41,8 @@ docker run --rm --user 65532:65532 \
 
 `lazy-observe-standalone` 默认以 `LO_TOPOLOGY=ha` 启动，启动前需要准备好共享的平台加密密钥文件与初始管理员密码文件（两者均以只读方式挂载进容器，绝不通过环境变量传递明文）：
 
+> `LO_PORT` 与 `LO_STANDALONE_PORT` 在 `.env.example` 中默认均为 `3100`。若需同时运行两种配置，请先停止 `lazy-observe`，或在 `.env` 中修改 `LO_STANDALONE_PORT` 避免端口冲突。
+
 ```sh
 cd deploy/compose
 cp .env.example .env
@@ -91,12 +93,21 @@ docker compose --profile standalone up -d lazy-observe-standalone
 
 ## 4. 备份、升级与应急维护
 
-- 完整备份、恢复、升级回滚及 `admin reset-key-fingerprint` / `admin reset-password` 应急流程见 [docs/operations.md](../../docs/operations.md)。
+- 完整备份、恢复、升级回滚及 `admin reset-key-fingerprint` / `admin reset-password` 应急流程见[运维手册](../../docs/zh/operations.md)（English：[docs/operations.md](../../docs/operations.md)）。
 - 在 Compose 环境中执行离线 CLI 维护（例如重置密码）：
 
 ```sh
+# All-in-One（未配置 LO_SECURITY_ADMIN_PASSWORD_FILE 时自动生成随机密码写入 /data/initial-admin-password）
 docker compose run --rm --entrypoint /usr/local/bin/lazy-observe \
   lazy-observe admin reset-password
+
+# Standalone / HA（已配置 LO_SECURITY_ADMIN_PASSWORD_FILE，必须挂载 --password-file，且文件对 UID 65532 可读）
+docker compose --profile standalone run --rm \
+  -v ./secrets/new-password:/run/new-password:ro \
+  --entrypoint /usr/local/bin/lazy-observe \
+  lazy-observe-standalone admin reset-password --password-file /run/new-password
 ```
 
-- 接入 Grafana / Perses 仪表盘见 [docs/grafana-perses.md](../../docs/grafana-perses.md)。
+> All-in-One 单进程模式未启用 Redis，登录失败锁定计数保存在网关内存中；若账号正处于锁定状态，重置密码后请重启 `lazy-observe`（`docker compose restart lazy-observe`）。
+
+- 接入 Grafana / Perses 仪表盘见 [Grafana 与 Perses 对接指南](../../docs/zh/grafana-perses.md)（English：[docs/grafana-perses.md](../../docs/grafana-perses.md)）。

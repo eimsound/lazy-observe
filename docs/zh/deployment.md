@@ -98,7 +98,7 @@ cp config.example.yaml config.yaml
 | `storage.metrics.cluster` | `false` | 使用 VictoriaMetrics 集群的 `vmselect`/`vminsert` 路径；需处于 standalone 模式 |
 | `storage.metrics.tenant_account_id` | 空 | 平台级无符号 32 位 VictoriaMetrics 账号 ID；开启集群模式时必填 |
 | `storage.metrics.query_url` | 空 | standalone 模式必填；VictoriaMetrics 查询根地址或 `vmselect` 根地址 |
-| `storage.metrics.ingest_url` | 空 | standalone 可选写入地址或 `vminsert` 根地址；接收 Prometheus remote-write 1.0（`/api/v1/write`）、OTLP 与 Web Vitals；配置后启用 `vmagent` |
+| `storage.metrics.ingest_url` | 空 | VictoriaMetrics 写入根地址或 `vminsert` 根地址；非集群 standalone 模式下可选，当 `storage.metrics.cluster` 为 `true` 或 `topology` 为 `ha` 时必填；接收 Prometheus remote-write 1.0（`/api/v1/write`）、OTLP 与 Web Vitals，除非 `scrape.mode` 为 `disabled`，否则配置后启用 `vmagent` |
 | `storage.logs.url` | 空 | standalone 模式下 VictoriaLogs 根地址（未同时配置分拆读写地址时必填） |
 | `storage.logs.query_url` | 空 | 可选 `vlselect` 查询地址覆写；留空回退至 `storage.logs.url` |
 | `storage.logs.ingest_url` | 空 | 可选 `vlinsert` 写入地址覆写；留空回退至 `storage.logs.url` |
@@ -138,20 +138,22 @@ cp config.example.yaml config.yaml
 | `blob.s3.secret_key` | 空 | 可选静态凭据，须与 `blob.s3.access_key` 成对配置 |
 | `alert.storm_threshold` | `10` | 同一告警分组触发风暴抑制前的告警数量阈值 |
 | `alert.group_wait` | `30s` | 原生告警规则的分组首次聚合等待时长；平台告警（`new_issue`、`regression`、`error_rate_spike`）在持久状态跃迁时直接入队，不受其影响 |
-| `alert.repeat_interval` | `1h` | 原生告警规则持续触发时再次通知的默认间隔，也是告警风暴汇总的分桶时长；每条原生规则可用自己的 [`repeat_interval`](version-matrix.md) 覆盖（`1m`–`7d`）。重复通知在每次评估时判断，实际间隔不会短于规则的评估间隔 |
+| `alert.repeat_interval` | `1h` | 原生告警规则持续触发时再次通知的默认间隔，也是告警风暴汇总的分桶时长；每条原生规则可用自己的 [`repeat_interval`](version-matrix.md) 覆盖（`1m` 至 `7d`）。重复通知在每次评估时判断，实际间隔不会短于规则的评估间隔 |
 | `scrape.mode` | `auto` | 内嵌 `vmagent` 抓取模式：`auto`（单节点直接运行，HA 模式通过 PostgreSQL 选主）或 `disabled` |
 | `error_inbox.max_items` | `100000` | 持久化错误 Inbox 条目上限，超出后返回 `503` 与 `Retry-After` |
 | `error_inbox.max_bytes` | `1073741824` | 持久化错误 Inbox 字节上限（1 GiB），超出后返回 `503` 与 `Retry-After` |
 | `error_inbox.readiness_items` | `80000` | 触发就绪探针降级的错误 Inbox 条目阈值 |
 | `error_inbox.readiness_bytes` | `838860800` | 触发就绪探针降级的错误 Inbox 字节阈值（800 MiB） |
-| `error_inbox.receipt_retention` | 空（继承 `retention.logs`） | 已完成错误回执的保留时长，用于对至少一次重投做去重；显式设置时必须为正。Standalone/HA 模式下应与外部 VictoriaLogs 保留期一致 |
+| `error_inbox.receipt_retention` | 空（继承 `retention.logs`） | 已完成错误回执的保留时长，用于对至少一次重投做去重；接受正时长，或填 `0`/留空以继承 `retention.logs`（仅拒绝负值）。Standalone/HA 模式下应与外部 VictoriaLogs 保留期一致 |
 | `process.startup_timeout` | `20s` | 单个受管子进程启动健康检查超时 |
 | `process.shutdown_timeout` | `15s` | 受管子进程关停超时 |
 | `process.restart_initial` | `1s` | 受管子进程重启退避初始间隔（抖动前） |
 | `process.restart_max` | `1m` | 受管子进程重启退避最大间隔 |
 | `process.drain_timeout` | `20s` | 网关在途请求与 Issue 批处理排空超时 |
 | `process.component_port_offset` | `0` | 本地多实例隔离测试使用的受管子进程端口偏移；正常部署保持 `0` |
+| `security.csrf` | `true` | 为会话鉴权的写操作强制校验双重提交 CSRF Token（`LO_SECURITY_CSRF`、`--security-csrf`） |
 | `security.session_secure_cookie` | `false` | 网关前置 TLS 终止时为会话与 CSRF Cookie 添加 `Secure` 属性 |
+| `security.audit_retention` | `90d` | 管理审计事件清理期限（`LO_SECURITY_AUDIT_RETENTION`、`--audit-retention`） |
 | `security.tls_cert` | 空 | 原生 TLS 1.2+ 证书文件路径，须与 `security.tls_key` 成对配置 |
 | `security.tls_key` | 空 | 原生 TLS 1.2+ 私钥文件路径，须与 `security.tls_cert` 成对配置 |
 | `security.trusted_proxies` | `[]` | 可信反向代理 IP 或 CIDR 列表，用于读取 `X-Forwarded-For` 计算客户端限流 IP |
@@ -226,6 +228,7 @@ Helm Chart 会将单一 Secret 以只读方式挂载到 `/etc/lazy-observe-key/s
                - name: LO_META_DB_URL
                  valueFrom:
                    secretKeyRef:
+                     # 若使用运维自管 Secret，替换为 secret.existingSecret 指定的名称。
                      name: <release>-lazy-observe
                      key: postgres-url
              volumeMounts:
@@ -254,9 +257,9 @@ Helm Chart 会将单一 Secret 以只读方式挂载到 `/etc/lazy-observe-key/s
 
    使用 `kubectl run` 配合相同的 `--env` 与 `--overrides` 卷挂载同样可行，只要该 Pod 能访问元数据数据库并读取密钥文件。
 
-轮换不是透明重加密，旧密文不会被重新封装，原有加密数据保持不可读。实操中需重新进入 **系统 → AI 设置** 输入并保存 AI Provider API Key，用新密钥重新加密入库。换用新密钥后，下次启动也会派生新的自监控项目 Token，并由启动引导自动吊销旧密钥派生的 `self-monitoring` Token，旧凭据随即无法再用于上报。
+轮换不是透明重加密，旧密文不会被重新封装，原有加密数据保持不可读。实操中需重新进入 **系统 → AI 设置** 输入并保存 AI Provider API Key，用新密钥重新加密入库。换用新密钥后，下次启动也会派生新的自监控项目 Token（`self-monitoring`，以及启用 `self_monitoring.web` 时的 `self-monitoring-web`），并由启动引导自动吊销旧密钥派生的 `self-monitoring` 与 `self-monitoring-web` Token，旧凭据随即无法再用于上报。
 
-请像备份数据库一样妥善备份该密钥，密钥丢失后旧密文不可找回。`platform_key_fingerprints` 表已并入元数据基线，若元数据数据库（SQLite 文件或 PostgreSQL 库）由更早提交创建，启动会在指纹校验之前先因 `metadata migration 1 checksum mismatch` 失败。公开预览期间请按[运维指南](operations.md)重建该开发库并保留原密钥文件，首次启动即会记下当前密钥指纹。
+请像备份数据库一样妥善备份该密钥，密钥丢失后旧密文不可找回。`platform_key_fingerprints` 表已并入元数据基线，若元数据数据库（SQLite 文件或 PostgreSQL 库）由较早预览版基线创建，启动会在指纹校验之前先因 `metadata migration 1 checksum mismatch` 失败。公开预览期间请按[运维手册](operations.md)重建该开发库并保留原密钥文件，首次启动即会记下当前密钥指纹。
 
 ### 可选 AI 访问层
 
@@ -284,7 +287,7 @@ AI 功能默认关闭，仅管理员可在 **系统 → AI 设置** 中配置 Pr
 - **邮件（`smtp`）**：正文首行显示 `View in lazy-observe: <url>`，随后附 JSON 载荷。
 - **Webhook**：JSON 载荷附带可选字段 `url` 与 `alerts[].url`。
 
-IM 消息（飞书、钉钉、企业微信、Slack）保持精简。聚合通知只展示 1 条代表告警并附 `(+N more)`。代表告警按级别（`critical`/`fatal` > `error` > `warning` > `info`）、持续时间最久、指纹最小依次选出；其余告警通过控制台链接查看。
+IM 消息（飞书、钉钉、企业微信、Slack）保持精简。聚合通知只展示 1 条代表告警并附 `(+N more)`。代表告警按级别从高到低（`critical`/`fatal`、`error`、`warning`、`info`）、持续时间最久、指纹最小依次选出；其余告警通过控制台链接查看。
 
 - 规则配置了 `annotations.summary` 时，渲染后的摘要直接作为标题，如 `[FIRING][CRITICAL] prod / node-1 磁盘使用率 95% (+11 more)` 或 `[RESOLVED] prod / node-1 磁盘使用率 95%`，正文不再列出标签。
 - 未配置摘要时，标题回退为规则名，如 `[FIRING][WARNING] prod / DiskFull (+11 more)`，正文为代表告警的一行 `k=v` 标签；已体现在标题里的标签（`alertname`、`project`、`project_id`、`source`、`kind` 与级别）不再重复。
@@ -345,7 +348,13 @@ Standalone 模式下，指标、日志与链路的保留周期由外部存储自
 - 浏览器会话 Cookie（`lss_...`）；
 - 用户 API Token（`lou_...`），通过 `Authorization: Bearer ...` 传递，并配合 `X-LO-Project: <slug>` 指定目标项目。未传该请求头时项目作用域接口默认目标为 `default` 项目。
 
-全局账号角色只有 `admin` 与 `user` 两档。所有项目（包含 `default` 与 `lazy-observe`）对普通 `user` 均采用显式授权（通过项目成员分配 `member` 或 `viewer`；未授权返回 `403 project_forbidden`，项目不存在返回 `404 project_not_found`），而 `GET /api/system/info` 在任意已登录账号无项目权限时仍可读。在 **账户设置 → 个人 API Token**（右上角用户菜单，`/account`）中创建用户 API Token，明文仅展示一次。对应的 HTTP 接口为 `POST /api/auth/tokens`（需携带会话 Cookie 与 `X-CSRF-Token` 双重提交头），并可选传入 `project_scope: "selected_projects"` 与 `project_ids` 将 Token 限制到当前可访问的项目子集（生效范围始终取用户当前可访问项目与 `project_ids` 的交集，所绑项目全部删除时严格降为 0 个项目，fail-closed）。用户 API Token 继承签发用户的全局角色及目标项目中的有效角色；但 `selected_projects` 作用域的 `lou_` Token 即使由全局 `admin` 签发，在全局管理员端点（`/api/users*`、`/api/audit`、`/api/ai/settings`、`POST /api/ai/test`、`POST /api/projects`、`/api/system/error-inbox` 与 `/metrics`）上也会被拒绝（返回 `403 project_forbidden`）。通知渠道（`/api/channels*`）按项目隔离并允许项目内 `member` 与全局 `admin` 管理及测试；若需允许渠道或测试发送触达内网地址，仍须由实例级 `security.outbound_allowlist` 显式放行（默认拦截回环、内网、链路本地与云元数据地址）。
+全局账号角色分为 `admin` 与 `user` 两档。所有项目（包括 `default` 与 `lazy-observe`）对普通 `user` 均采用显式授权，通过项目成员分配 `member` 或 `viewer`（未授权返回 `403 project_forbidden`，项目不存在返回 `404 project_not_found`）；`GET /api/system/info` 在任意已登录账号无项目权限时仍可读。
+
+可在 **账户设置 → 个人 API Token**（右上角用户菜单，`/account`）中创建用户 API Token，明文仅展示一次；对应的 HTTP 接口为 `POST /api/auth/tokens`（需携带会话 Cookie 与 `X-CSRF-Token` 双重提交头）：
+
+- 可选传入 `project_scope: "selected_projects"` 与 `project_ids`，将 Token 限制到当前可访问的项目子集。生效范围始终取用户当前可访问项目与 `project_ids` 的交集，所绑项目全部删除时严格降为 0 个项目（fail-closed）。
+- 用户 API Token 继承签发用户的全局角色及目标项目中的有效角色。但 `selected_projects` 作用域的 `lou_` Token 即使由全局 `admin` 签发，在全局管理员端点（`/api/users*`、`/api/audit`、`/api/ai/settings`、`POST /api/ai/test`、`POST /api/projects`、`/api/system/error-inbox` 与 `/metrics`）上也会被拒绝（返回 `403 project_forbidden`）。
+- 通知渠道（`/api/channels*`）按项目隔离，允许项目内 `member` 与全局 `admin` 管理及测试。若需允许渠道或测试发送触达内网地址，仍须由实例级 `security.outbound_allowlist` 显式放行，回环、内网、链路本地与云元数据地址默认拦截。
 
 ### Prometheus 兼容查询
 
@@ -375,17 +384,21 @@ LogsQL、链路、会话回放、Issue、告警与性能读取路由位于 `/api
 - `Authorization: Bearer lou_...`
 - `X-LO-Project: <slug>`
 
-使用文件预置（Provisioning）时，按 [Grafana Provisioning 文档](https://grafana.com/docs/grafana/latest/administration/provisioning/)的约定，把 Header 名称写在 `jsonData.httpHeaderNameN`，对应值写在 `secureJsonData.httpHeaderValueN`，避免 Token 以明文出现在配置文件中。每个数据源固定一个 `X-LO-Project`，因此一个数据源对应一个项目。Grafana 中会调用其他 Prometheus 端点（如 metadata、exemplars、rules）的功能在网关无对应路由，会返回 `404`；上表列出的五个端点即为完整支持范围。
+使用文件预置（Provisioning）时，按 [Grafana Provisioning 文档](https://grafana.com/docs/grafana/latest/administration/provisioning/)的约定，把 Header 名称写在 `jsonData.httpHeaderNameN`，对应值写在 `secureJsonData.httpHeaderValueN`，避免 Token 以明文出现在配置文件中。每个数据源固定一个 `X-LO-Project`，因此一个数据源对应一个项目。Grafana 中会调用其他 Prometheus 端点（如 metadata、exemplars、rules）的功能在网关无对应路由，会返回 `404`；网关仅支持上表列出的五个标准 Prometheus 查询端点以及 `GET /api/v1/prettify-query`。
 
 如需覆盖指标、日志与链路的 Grafana / Perses 完整预置示例（含 LogsQL 与 Jaeger 路径重写代理及内置诊断界面与外部看板的职责边界说明），请参见 [Grafana 与 Perses 对接指南](grafana-perses.md)、[`deploy/integrations/grafana/datasources.yaml`](https://github.com/eimsound/lazy-observe/blob/main/deploy/integrations/grafana/datasources.yaml) 以及 [`deploy/integrations/perses/datasources.yaml`](https://github.com/eimsound/lazy-observe/blob/main/deploy/integrations/perses/datasources.yaml)。
 
 ### MCP
 
-`lazy-observe mcp` 为 MCP 客户端提供项目作用域的 stdio 代理：
+`lazy-observe mcp` 为 MCP 客户端提供项目作用域的 stdio 代理。推荐通过环境变量 `LO_MCP_DSN` 或 `--dsn-file`（传入 `-` 可从标准输入读取）提供 DSN：
 
 ```sh
-lazy-observe mcp --dsn 'http://localhost:3100/p/default@lou_...'
+LO_MCP_DSN='http://localhost:3100/p/default@lou_...' lazy-observe mcp
+# 或从文件 / 标准输入读取 DSN：
+lazy-observe mcp --dsn-file /run/secrets/lazy-observe-mcp.dsn
 ```
+
+避免在命令行直接使用 `--dsn`：它会在进程列表中暴露 `lou_...` Token，并向标准错误输出警告。
 
 该 DSN 沿用 SDK 格式（`/p/<slug>@<token>`），有两处差异：`<token>` 必须为用户 API Token（`lou_...`），CLI 在启动时即做检查，无需等到首次调用工具才报错；`<slug>` 会作为 `X-LO-Project` 请求头发出。启动校验只检查前缀，已吊销的 `lou_...` 仍能启动代理，并在后续调用工具时失败。`/mcp` 端点本身会以 `403 ingest_only_token` 拒绝 `lo_...`。暴露的 MCP 工具均为只读，包含有界的会话回放元数据，不暴露原始回放事件和 URL 查询参数。
 
@@ -407,11 +420,13 @@ helm upgrade --install lazy-observe deploy/helm/lazy-observe \
   --set external.redis.addr=redis:6379 \
   --set external.s3.bucket=lazy-observe \
   --set external.s3.endpoint=https://s3.example.com \
-  --set external.metrics.queryURL=http://vmselect:8481 \
-  --set external.metrics.ingestURL=http://vminsert:8480 \
+  --set external.metrics.queryURL=http://victoria-metrics:8428 \
+  --set external.metrics.ingestURL=http://victoria-metrics:8428 \
   --set external.logs.url=http://victoria-logs:9428 \
   --set external.traces.url=http://victoria-traces:10428
 ```
+
+以上示例面向单节点 VictoriaMetrics（`external.metrics.cluster` 默认为 `false`）。若将 `queryURL` 和 `ingestURL` 分别指向集群版 `vmselect` 与 `vminsert`，须同时传入 `--set external.metrics.cluster=true --set external.metrics.tenantAccountID=0`（或直接基于下文集群配置起步）。
 
 生产级三副本集群拓扑可直接基于仓库内置的集群配置起步，覆盖其中的示例地址与 Secret 引用即可：
 
@@ -445,7 +460,7 @@ helm upgrade --install lazy-observe deploy/helm/lazy-observe \
   --set image.digest=sha256:...
 ```
 
-尽量避免手工复制 digest。每次服务端发版都会在 GitHub Release 附带 `helm-values-lazy-observe-<version>.yaml`，内容由 `docker/build-push-action` 将多架构镜像推送到 `ghcr.io/eimsound/lazy-observe` 后返回的 digest 生成，与该次发布的镜像字节完全对应：
+尽量避免手工复制 digest。每次服务端发版都会先通过 `docker/build-push-action`（`push: false`）按架构构建本地不可变 OCI 归档，再通过 `crane push --index` 合并并推送多架构索引到 `ghcr.io/eimsound/lazy-observe`，完成 Cosign 签名以及 SLSA provenance 与 SPDX SBOM 证明后，按刚推送的多架构索引 digest 生成 `helm-values-lazy-observe-<version>.yaml` 并附到同一 GitHub Release 下：
 
 ```sh
 gh release download v0.1.0 --pattern 'helm-values-lazy-observe-*.yaml'
@@ -476,9 +491,13 @@ mise run helm-template-test
 
 PR CI 的 `go` 任务会在改动涉及服务端、Chart 或脚本时自动执行这两项 Helm 校验（`.github/workflows/ci.yml` 通过 `scripts/ci-changes.sh` 计算改动范围）。
 
-多副本高可用门禁在独立的 `e2e-ha` 任务中执行，由同一分类脚本的 `ha` 标记触发。该标记覆盖服务端代码（`cmd/**`、`internal/**`、`go.mod`、`go.sum`、`sdk/go/**`）、HA 门禁脚本及其编译辅助程序、`scripts/download-storage-bins.sh`、`bench/performance-gates.json`、Ent 生成链路（`entc.*`、`tools/entgen/**`、`scripts/generate-ent.sh`），以及全量触发路径（`.github/**`、`mise.toml`、`scripts/ci-*`、`Dockerfile*`）。仅修改 `deploy/**` 下的 Chart 文件不会触发 `ha` 标记；如果 Chart 改动涉及多副本行为，请在本地执行 `mise run e2e-ha`。该门禁全部针对真实组件运行，而非 Mock：包含带副本的 VictoriaMetrics 集群（并演练单个 `vmstorage` 宕机）、分拆角色的 VictoriaLogs/VictoriaTraces 与双向租户隔离、基于 Apache-2.0 SeaweedFS 的 S3 跨副本会话回放读写、共享 PostgreSQL 告警状态与通知 Outbox、Redis 会话与限流、带栅栏的告警主权切换、就绪探针以及优雅摘流。运行需要 Docker；缺少 Docker 前置条件会返回 `77`（`SKIP`），CI 视其为失败，绝不算通过。
+多副本高可用门禁在独立的 `e2e-ha` 任务中执行，由同一分类脚本的 `ha` 标记触发：
 
-Chart 核心配置入口包括：`mode`、`replicaCount`、`image.{repository,tag,digest,pullPolicy}`、`externalURL`、`external.{postgres,redis,s3,metrics,logs,traces}`、`secret.*`、`resources`、`hpa.*`、`podDisruptionBudget.*`、`persistence.*`、`ingress.*`、`process.*`、`encryptionKey.*`（对应 `security.secret_key_file`）和 `adminPassword.*`（对应 `security.admin_password_file`）。
+- **触发路径**：覆盖服务端代码（`cmd/**`、`internal/**`、`go.mod`、`go.sum`、`sdk/go/**`）、HA 门禁脚本及其编译辅助程序、`scripts/download-storage-bins.sh`、`bench/performance-gates.json`、Ent 生成链路（`entc.*`、`tools/entgen/**`、`scripts/generate-ent.sh`），以及全量触发路径（`.github/**`、`mise.toml`、`scripts/ci-*`、`Dockerfile*`）。仅修改 `deploy/**` 下的 Chart 文件不会触发 `ha` 标记；如果 Chart 改动涉及多副本行为，请在本地执行 `mise run e2e-ha`。
+- **真实组件覆盖**：全部针对真实组件运行，包括带副本的 VictoriaMetrics 集群（并演练单个 `vmstorage` 宕机）、分拆角色的 VictoriaLogs/VictoriaTraces 与双向租户隔离、基于 Apache-2.0 SeaweedFS 的 S3 跨副本会话回放读写、共享 PostgreSQL 告警状态与通知 Outbox、Redis 会话与限流、带栅栏的告警主权切换、就绪探针以及优雅摘流。
+- **运行前提**：需要 Docker；缺少 Docker 前置条件会返回 `77`（`SKIP`），CI 视其为失败，不会算作通过。
+
+Chart 核心配置入口包括：`mode`、`replicaCount`、`image.{repository,tag,digest,pullPolicy}`、`meta.*`、`externalURL`、`errorInbox.*`、`external.{postgres,redis,s3,metrics,logs,traces}`、`secret.*`、`security.*`、`resources`、`hpa.*`、`podDisruptionBudget.*`、`persistence.*`、`ingress.*`、`process.*`、`podAntiAffinity`、`topologySpreadConstraints`、`encryptionKey.*`（对应 `security.secret_key_file`）和 `adminPassword.*`（对应 `security.admin_password_file`）。
 
 ## PostgreSQL 元数据
 
@@ -496,7 +515,7 @@ meta:
 
 迁移协调完成后，第二把 PostgreSQL 咨询锁会串行化首次启动的 `admin`、`default` 项目与自监控初始化。多副本因此可以同时连接空库启动，不会在种子数据或凭据上发生竞态。
 
-首个受支持版本发布前，SQLite 与 PostgreSQL 各只维护一份可变的 `001_baseline.sql`。遇到不兼容 Schema 变更后需重建开发库；早期提交生成的数据库不属于受支持的升级来源，操作细节详见[运维手册](operations.md)。
+首个受支持版本发布前，SQLite 与 PostgreSQL 各只维护一份可变的 `001_baseline.sql`。遇到不兼容 Schema 变更后需重建开发库；较早预览版生成的数据库不属于受支持的升级来源，操作细节详见[运维手册](operations.md)。
 
 ## S3 兼容对象存储
 
@@ -541,7 +560,7 @@ blob:
 
 PostgreSQL 遇到基线变更后需启用全新的开发库。原有数据库备份可用于排查，但不保证能被新版本直接升级。首个受支持版本在开放用户升级前，必须先引入并文档化追加式迁移契约。
 
-Helm 的 `startupProbe` 总时长必须大于 `meta.migration_lock_timeout` 与预期建表耗时之和。等待与初始化期间的实例保持未就绪状态，启动探针可防止存活探针在初始化完成前误杀容器。
+Helm Chart 内置的 `startupProbe` 上限为 150 秒（`periodSeconds: 5`、`failureThreshold: 30`）。请确保 `meta.migrationLockTimeout` 与预期建表耗时之和明显低于 150 秒；若初始化需要更长时间，请定制 Chart 模板。等待与初始化期间的实例保持未就绪状态，启动探针可防止存活探针在初始化完成前误杀容器。
 
 ## 维护者发布流程
 
@@ -553,18 +572,18 @@ Helm 的 `startupProbe` 总时长必须大于 `meta.migration_lock_timeout` 与�
 | `mise run perf-ha` | 基于校验接收端验证中等语料查询 P95 与受控容量下的单副本弱扩展预算，并附带真实存储镜像回读校验 |
 | `mise run performance-gates` | 按顺序执行全部必跑性能门禁 |
 
-`mise run snapshot` 在生成本地不发布归档前会先跑 `perf-release`。`mise run release` 在调用 GoReleaser 前会执行迁移校验与 `perf-release`，且仅当 `HEAD` 存在精确 `v*` 标签时才会继续。内嵌制品与零配置冒烟检查在两条打包路径中都是硬前置条件，而非可选项。
+`mise run snapshot` 执行 `goreleaser release --snapshot --clean`（其 `before.hooks` 会先运行 `mise run dist-cross` 与 `mise run gate-release-artifacts`），在本地生成不发布的归档。`mise run release` 在调用 GoReleaser 前还会依次执行 `scripts/check-release-prerequisites.sh`、`mise run ent-generate-check`、`mise run license-check` 以及数据库基线迁移校验，且仅当 `HEAD` 存在精确 `v*` 标签时才会继续。内嵌制品与零配置冒烟检查在两条打包路径中都是硬前置条件。
 
-推送 `v*` 标签会触发 `.github/workflows/release.yml`，在 GitHub Releases 发布 Linux `amd64`/`arm64` 归档与校验和，并把多架构容器镜像推至 `ghcr.io/eimsound/lazy-observe`。镜像推送完成后，工作流会用 `scripts/render-helm-release-values.sh` 按刚推送的镜像 digest 生成 `helm-values-lazy-observe-<version>.yaml` 并附到同一 Release 下，让 Helm 部署无需手工拷贝 digest。在构建归档之前，工作流要求双架构容器冒烟（含容器镜像与内嵌 Victoria 二进制的 Trivy 漏洞扫描）以及全套性能门禁（`bench`、`perf-release`、`perf-ha`、`perf-results-check`）全部通过；维护者也可手动触发该工作流重跑门禁而不发布。PR CI 不跑性能门禁（共享 Runner 抖动大），性能门禁只在手动触发 `bench.yml`、其每周定时运行与正式发版前执行。
+推送 `v*` 标签会触发 `.github/workflows/release.yml`，在 GitHub Releases 发布 Linux `amd64`/`arm64` 归档与校验和，并通过 `crane push --index` 将多架构容器镜像推至 `ghcr.io/eimsound/lazy-observe`，同时完成 Cosign 签名与 SLSA provenance、SPDX SBOM 证明。镜像推送完成后，工作流会用 `scripts/render-helm-release-values.sh` 按已推送的多架构索引 digest 生成 `helm-values-lazy-observe-<version>.yaml` 并附到同一 Release 下，让 Helm 部署无需手工拷贝 digest。在构建归档之前，工作流要求双架构容器冒烟与容器镜像 Trivy 漏洞扫描、`storage-bin-scan`（对上游内嵌 Victoria 二进制的 CVE 仅输出警告，仅在扫描器或完整性校验失败时阻断）以及全套性能门禁（`bench`、`perf-release`、`perf-ha`、`perf-results-check`）全部通过。维护者也可手动触发该工作流（`workflow_dispatch`），在重跑门禁后构建并上传 `release-snapshot` 归档而不发布。PR CI 不跑性能门禁（共享 Runner 抖动大），性能门禁只在手动触发 `bench.yml`、其每周定时运行与正式发版前执行。
 
-PR CI 采用增量执行：`changes` 任务按 diff 分类，只跑受影响的任务。`ci-ok` 汇总所有任务（跳过计为通过），是 `main` 分支规则集里唯一的必过检查。纯文档与仓库元数据改动不触发业务任务；服务端改动会加跑 `e2e-ha`，`internal/**` 或 `cmd/**` 改动会触发单副本 `e2e` 与 `e2e-restart`。分类器的全量回退规则由 `mise run ci-changes-test` 验证。
+PR CI 采用增量执行：`changes` 任务按 diff 分类，只跑受影响的任务。`ci-ok` 汇总所有任务（跳过计为通过），是 `main` 分支规则集里唯一的必过检查。其他 Markdown 与仓库元数据改动不触发业务任务，而 `docs/**` 会触发 Zensical `docs` 任务，`DESIGN.md` 会触发 `design-lint`，`web/THIRD_PARTY_LICENSES.md` 会触发 `web`。服务端改动会加跑 `e2e-ha`，`internal/**` 或 `cmd/**` 改动会触发单副本 `e2e` 与 `e2e-restart`。分类器的全量回退规则由 `mise run ci-changes-test` 验证。
 
-全部工作流运行在 GitHub 托管 Runner（`ubuntu-24.04` 与原生 `ubuntu-24.04-arm`）上。仓库刻意不注册自托管 Runner，防止 Fork PR 在维护者硬件上执行代码。发布流程使用工作流内置的 `GITHUB_TOKEN`（`contents: write` 与 `packages: write`），不需要个人访问令牌。四端 SDK 在同一仓库内以带前缀的标签发版：`sdk/go/vX.Y.Z`（Go 嵌套模块约定）、`sdk-node-vX.Y.Z`、`sdk-browser-vX.Y.Z` 和 `sdk-python-vX.Y.Z`。
+全部工作流运行在 GitHub 托管 Runner（`ubuntu-24.04` 与原生 `ubuntu-24.04-arm`）上。仓库刻意不注册自托管 Runner，防止 Fork PR 在维护者硬件上执行代码。发布流程使用工作流内置的 `GITHUB_TOKEN`（权限含 `contents: write`、`packages: write`、`id-token: write` 与 `attestations: write`），不需要个人访问令牌。四端 SDK 在同一仓库内以带前缀的标签发版：`sdk/go/vX.Y.Z`（Go 嵌套模块约定）、`sdk-node-vX.Y.Z`、`sdk-browser-vX.Y.Z` 和 `sdk-python-vX.Y.Z`。
 
 ## 网络与安全说明
 
 - 默认只对外暴露 HTTP 网关端口（`:3100`，同时提供内嵌 Web UI）。可选的原生 OTLP/gRPC 端口（`:4317`）默认关闭（`otlp_grpc.enabled: false`）。严禁对外暴露内嵌子进程的本机回环端口（`18428`、`19428`、`20428`、`22428`）。
-- 配置成对的 `security.tls_cert` 与 `security.tls_key`（或 `--tls-cert` 与 `--tls-key`）可开启原生 TLS 1.2+ 终止。在 Kubernetes 环境中，建议在可信反向代理处终止 TLS，同时启用 `security.session_secure_cookie: true` 并配置 `security.trusted_proxies`。
+- 配置成对的 `security.tls_cert` 与 `security.tls_key`（或 `--tls-cert` 与 `--tls-key`）可开启原生 TLS 1.2+ 终止。在 Kubernetes 环境中，建议在可信反向代理处终止 TLS，并启用 `security.session_secure_cookie: true`（对应 Helm 值 `security.sessionSecureCookie`）。如需按 `X-Forwarded-For` 计算客户端限流 IP，请通过网关 YAML 或环境变量 `LO_SECURITY_TRUSTED_PROXIES` 配置 `security.trusted_proxies`（当前 Helm Chart 的 `security.*` 仅暴露 `security.sessionSecureCookie`）。
 - 将所有凭据视作机密：项目上报令牌（`lo_...`）、Source Map 上传令牌（`los_...`）、用户 API 令牌（`lou_...`）与会话 Cookie（`lss_...`）。含项目 Token 的 DSN 属于敏感配置，不得打印到日志或提交到仓库。
 - 互不信任的安全租户应部署各自独立的 lazy-observe 实例。
 - 多副本 Kubernetes 部署请使用 `standalone-ha` 并接入共享的 PostgreSQL、Redis、S3 与外部信号存储。

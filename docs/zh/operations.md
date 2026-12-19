@@ -155,7 +155,8 @@ HA 模式下每个应用副本的 `<data_dir>` 都是临时工作目录（用于
    sudo install -d -m 0750 -o lazy-observe -g lazy-observe /var/lib/lazy-observe
    sudo tar -xzf /var/backups/lazy-observe/<TS>/data.tar.gz -C /var/lib/lazy-observe
    sudo chown -R lazy-observe:lazy-observe /var/lib/lazy-observe
-   sudo chmod 0600 /var/lib/lazy-observe/secret.key
+   # 仅在使用默认 <data_dir>/secret.key 时生效（若 security.secret_key_file 指向外部路径则跳过）
+   [ -f /var/lib/lazy-observe/secret.key ] && sudo chmod 0600 /var/lib/lazy-observe/secret.key
    ```
 
    > 容器部署（`deploy/compose`）中进程以 `65532:65532`（distroless `nonroot`）运行，宿主机目录或卷属主须为 `65532:65532`。
@@ -190,9 +191,9 @@ HA 模式下每个应用副本的 `<data_dir>` 都是临时工作目录（用于
    | --- | --- |
    | `standalone` | 已启用 `standalone: true` 或 `topology: ha` |
    | `redis` | `redis.enabled: true` 且 `PING` 成功 |
-   | `metadata-postgres` | 只读连接 PostgreSQL，确认表结构与当前二进制元数据基线校验和一致 |
-   | `secret-key` | 读取 `security.secret_key_file`，校验格式合法且指纹与库中 `platform_key_fingerprints` 一致 |
-   | `admin-password` | 库中尚无 `admin` 账号时要求 `security.admin_password_file` 已配置且合法（不少于 8 个字符）；已有 `admin` 时允许省略 |
+   | `metadata-postgres` | 只读连接 PostgreSQL，确认表结构与当前二进制元数据基线校验和一致；面对尚未初始化的全新空库也会通过 |
+   | `secret-key` | 读取 `security.secret_key_file`，校验格式合法且指纹与库中 `platform_key_fingerprints` 一致（面对全新空库时跳过指纹比对，直至首次启动初始化） |
+   | `admin-password` | 空库或库中尚无 `admin` 账号时要求 `security.admin_password_file` 已配置且合法（不少于 8 个字符）；已有 `admin` 时允许省略 |
    | `blob-s3` | `blob.backend: s3`、`blob.s3.bucket` 非空，且对 `doctor/` 前缀执行只读 `List` 成功 |
    | `storage-metrics` / `storage-metrics-ingest` | 探测指标查询端与写入端健康检查 |
    | `storage-logs`（及分拆的 `storage-logs-ingest`） | 探测日志查询端与写入端健康检查 |

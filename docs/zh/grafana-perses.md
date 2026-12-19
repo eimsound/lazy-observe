@@ -50,25 +50,29 @@ Grafana 官方 VictoriaLogs 插件（`victoriametrics-logs-datasource`）与 Per
 ### Nginx 示例
 
 ```nginx
+upstream lazy_observe {
+    server lazy-observe:3100;
+}
+
 server {
     listen 8080;
 
     # 1. Prometheus / MetricsQL（也可直接连网关 :3100，此处一并兼容）
     location /api/v1/ {
-        proxy_pass http://lazy-observe:3100;
+        proxy_pass http://lazy_observe;
         proxy_set_header Host $host;
     }
 
     # 2. VictoriaLogs / LogsQL：/select/logsql/<op> -> /api/v1/logs/<op>
     location = /select/logsql/tail {
-        proxy_pass http://lazy-observe:3100/api/v1/logs/tail$is_args$args;
+        proxy_pass http://lazy_observe/api/v1/logs/tail$is_args$args;
         proxy_set_header Host $host;
         proxy_http_version 1.1;
         proxy_buffering off;
         proxy_read_timeout 3600s;
     }
     location ~ ^/select/logsql/(query|hits|stats_query_range|query_time_range|field_names|field_values|stream_field_names|stream_field_values)$ {
-        proxy_pass http://lazy-observe:3100/api/v1/logs/$1$is_args$args;
+        proxy_pass http://lazy_observe/api/v1/logs/$1$is_args$args;
         proxy_set_header Host $host;
     }
 
@@ -78,24 +82,26 @@ server {
     #    /api/traces?service=...        -> /api/traces/search?service=...
     #    /api/traces/<traceID>          -> /api/traces/<traceID>（原样透传）
     location = /api/services {
-        proxy_pass http://lazy-observe:3100/api/traces/services$is_args$args;
+        proxy_pass http://lazy_observe/api/traces/services$is_args$args;
         proxy_set_header Host $host;
     }
     # 适用于不含 `/` 与空白字符的常规 service.name；若服务名含特殊字符，需由客户端完成 URL 编码或直接调用网关
     location ~ ^/api/services/([^/]+)/operations$ {
-        proxy_pass http://lazy-observe:3100/api/traces/services/$1/operations$is_args$args;
+        proxy_pass http://lazy_observe/api/traces/services/$1/operations$is_args$args;
         proxy_set_header Host $host;
     }
     location = /api/traces {
-        proxy_pass http://lazy-observe:3100/api/traces/search$is_args$args;
+        proxy_pass http://lazy_observe/api/traces/search$is_args$args;
         proxy_set_header Host $host;
     }
     location ~ ^/api/traces/([^/]+)$ {
-        proxy_pass http://lazy-observe:3100/api/traces/$1$is_args$args;
+        proxy_pass http://lazy_observe/api/traces/$1$is_args$args;
         proxy_set_header Host $host;
     }
 }
 ```
+
+当 `proxy_pass` 包含 `$is_args$args` 或 `$1` 等 Nginx 变量时，通过 `upstream` 块引用上游可避免运行时出现 `no resolver defined` 502 错误。在后端使用动态 DNS 的 Kubernetes 或 Docker 环境中，也可以改为配置 Nginx `resolver` 指令。
 
 ### Caddy 示例
 
@@ -231,4 +237,4 @@ curl -fsS -G "${LO_URL}/api/traces/search" \
 | `404`（访问 `/select/logsql/...` 或 `/api/services`） | 插件直连网关，未经过路径重写代理 | 按第 3 节部署反向代理，将路径映射至 `/api/v1/logs/*` 与 `/api/traces/*` |
 | `404`（Grafana 测试连接时部分扩展探测报错） | Grafana 调用了未注册的 `/api/v1/status/buildinfo`、`/api/v1/metadata` 或 `/api/v1/rules` | 属于预期行为；直接在 Explore 执行 `up` 等查询验证即可 |
 | 查不到目标项目数据 | 未传 `X-LO-Project`（落到 `default` 项目）或项目 slug 拼错 | 核对 `X-LO-Project` 与 Web UI 中项目的 slug 一致 |
-| 外部 VictoriaTraces 查不到最近 30 秒内的新链路 | 外部 VictoriaTraces 默认 `-search.latencyOffset=30s`、`-insert.indexFlushInterval=20s` | 按[部署文档](deployment.md)的 Standalone 章节调低外部 VictoriaTraces 的这两个启动参数 |
+| 外部 VictoriaTraces 查不到最近 30 秒内的新链路 | 外部 VictoriaTraces 默认 `-search.latencyOffset=30s`、`-insert.indexFlushInterval=20s` | 按[部署文档](deployment.md#standalone)的 Standalone 章节调低外部 VictoriaTraces 的这两个启动参数 |
