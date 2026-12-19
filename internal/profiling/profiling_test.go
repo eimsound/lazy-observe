@@ -303,3 +303,33 @@ func TestFlamegraphBuilderStreamingMemoryBounded(t *testing.T) {
 			retainedDelta, iterations)
 	}
 }
+
+func TestScaleFlameTreeAveragePreservesParentChildConservationInvariant(t *testing.T) {
+	// Across 10 snapshots, 5 distinct leaf functions each appeared once (value=1) under parent "dispatch" (value=5).
+	// Independent rounding/clamping previously set dispatch.Value=1 while clamping all 5 children to 1 (sum=5 > 1),
+	// causing frontend child bars to overflow 500% past their parent width.
+	builder := NewFlamegraphBuilder(meta.ProfileTypeGoroutine, DefaultMaxFlameDepth, DefaultMaxFlameNodes)
+	vt := []*pprofprofile.ValueType{{Type: "goroutine", Unit: "count"}}
+	for i := range 10 {
+		if i < 5 {
+			p := makeProfile(vt, []int64{1}, fmt.Sprintf("worker_%d", i), "dispatch")
+			builder.AddProfile(p)
+		} else {
+			p := makeProfile(vt, []int64{10}, "idle", "bg")
+			builder.AddProfile(p)
+		}
+	}
+	tree := builder.Finish()
+	var verify func(n *FlameNode)
+	verify = func(n *FlameNode) {
+		var childSum int64
+		for _, c := range n.Children {
+			childSum += c.Value
+			verify(c)
+		}
+		if n.Value < childSum {
+			t.Fatalf("node %q value=%d < sum(children)=%d (children=%d)", n.Name, n.Value, childSum, len(n.Children))
+		}
+	}
+	verify(tree)
+}
