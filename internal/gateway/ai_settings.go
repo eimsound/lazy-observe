@@ -462,11 +462,17 @@ func (g *Gateway) aiSettingsPut(c fiber.Ctx) error {
 		}
 
 		// Key lifecycle: explicit new key replaces; clear_api_key empties;
-		// otherwise the stored ciphertext is kept.
+		// otherwise the stored ciphertext is kept only when the target provider
+		// and effective base URL are unchanged.
 		if body.ClearAPIKey {
 			next.APIKeyCiphertext = ""
 		} else if hasNewKey {
 			next.APIKeyCiphertext = sealedKey
+		} else if ok && stored.APIKeyCiphertext != "" && aiTargetEndpointChanged(stored, next) {
+			audit.FailureReason = "api_key_required_for_endpoint_change"
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"error": "API key must be re-entered or cleared when changing AI provider or base_url",
+			})
 		}
 
 		if err := validateAISettings(next, m, body.BaseURL != nil); err != nil {
@@ -573,6 +579,38 @@ func (m *aiManager) refreshLocked(ctx context.Context) {
 
 func providerRequiresAPIKey(provider string) bool {
 	return provider != "ollama"
+}
+
+func defaultProviderBaseURL(provider string) string {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "openai":
+		return "https://api.openai.com"
+	case "deepseek":
+		return "https://api.deepseek.com"
+	case "anthropic":
+		return "https://api.anthropic.com"
+	case "ollama":
+		return "http://127.0.0.1:11434"
+	default:
+		return ""
+	}
+}
+
+func canonicalAIBaseURL(provider, rawBaseURL string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(rawBaseURL), "/")
+	if trimmed == "" {
+		trimmed = defaultProviderBaseURL(provider)
+	}
+	return trimmed
+}
+
+func aiTargetEndpointChanged(prev, next meta.AISettings) bool {
+	prevProvider := strings.ToLower(strings.TrimSpace(prev.Provider))
+	nextProvider := strings.ToLower(strings.TrimSpace(next.Provider))
+	if prevProvider != nextProvider {
+		return true
+	}
+	return canonicalAIBaseURL(prevProvider, prev.BaseURL) != canonicalAIBaseURL(nextProvider, next.BaseURL)
 }
 
 func validateAISettings(s meta.AISettings, m *aiManager, validateBaseURL bool) error {
