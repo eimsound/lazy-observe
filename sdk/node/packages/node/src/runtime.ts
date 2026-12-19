@@ -6,28 +6,35 @@ export type Dispose = () => void;
 export function startRuntimeMetrics(meter: Meter, intervalMs: number): Dispose {
   const lag = monitorEventLoopDelay({ resolution: 20 });
   lag.enable();
-  let values = { lag: 0, heapUsed: 0, heapTotal: 0, handles: 0 };
+  let lastLagSeconds = 0;
   let disposed = false;
-  const collect = () => {
-    const memory = process.memoryUsage();
-    values = {
-      lag: Number.isFinite(lag.mean) ? lag.mean / 1e9 : 0,
-      heapUsed: memory.heapUsed,
-      heapTotal: memory.heapTotal,
-      handles: ((process as unknown as { _getActiveHandles?: () => unknown[] })._getActiveHandles?.() ?? []).length,
-    };
+  const sampleLag = () => {
+    lastLagSeconds = Number.isFinite(lag.mean) ? lag.mean / 1e9 : 0;
     lag.reset();
   };
-  collect();
-  const timer = setInterval(collect, intervalMs);
+  sampleLag();
+  const timer = setInterval(sampleLag, intervalMs);
   timer.unref();
-  meter.createObservableGauge("nodejs.eventloop.delay.mean", { unit: "s" }).addCallback((o) => o.observe(values.lag));
-  meter.createObservableGauge("process.runtime.nodejs.memory.heap.used", { unit: "By" }).addCallback((o) => o.observe(values.heapUsed));
-  meter.createObservableGauge("process.runtime.nodejs.memory.heap.total", { unit: "By" }).addCallback((o) => o.observe(values.heapTotal));
-  meter.createObservableGauge("process.runtime.nodejs.active_handles", { unit: "{handle}" }).addCallback((o) => o.observe(values.handles));
+  const lagGauge = meter.createObservableGauge("nodejs.eventloop.delay.mean", { unit: "s" });
+  const heapUsedGauge = meter.createObservableGauge("process.runtime.nodejs.memory.heap.used", { unit: "By" });
+  const heapTotalGauge = meter.createObservableGauge("process.runtime.nodejs.memory.heap.total", { unit: "By" });
+  const activeHandlesGauge = meter.createObservableGauge("process.runtime.nodejs.active_handles", { unit: "{handle}" });
+  const batchCallback = (result: { observe: (instrument: ReturnType<Meter["createObservableGauge"]>, value: number) => void }) => {
+    const memory = process.memoryUsage();
+    const activeCount =
+      typeof process.getActiveResourcesInfo === "function"
+        ? process.getActiveResourcesInfo().length
+        : ((process as unknown as { _getActiveHandles?: () => unknown[] })._getActiveHandles?.() ?? []).length;
+    result.observe(lagGauge, lastLagSeconds);
+    result.observe(heapUsedGauge, memory.heapUsed);
+    result.observe(heapTotalGauge, memory.heapTotal);
+    result.observe(activeHandlesGauge, activeCount);
+  };
+  meter.addBatchObservableCallback(batchCallback, [lagGauge, heapUsedGauge, heapTotalGauge, activeHandlesGauge]);
   return () => {
     if (disposed) return;
     disposed = true;
+    meter.removeBatchObservableCallback(batchCallback, [lagGauge, heapUsedGauge, heapTotalGauge, activeHandlesGauge]);
     clearInterval(timer);
     lag.disable();
   };

@@ -179,4 +179,56 @@ describe("Node SDK integrations & unhandled errors", () => {
     await sdk.shutdown({ timeoutMs: 500 });
     await sdkStdout.shutdown({ timeoutMs: 500 });
   });
+
+  it("winston does not mutate frozen or shared caller info objects and degrades silently on stdout errors; error export drains response body", async () => {
+    let bodyCanceled = false;
+    const fetcher = vi.fn(async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"accepted":1}'));
+        },
+        cancel() {
+          bodyCanceled = true;
+        },
+      });
+      return new Response(stream, { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetcher);
+
+    const sdk = init({
+      dsn: "https://observe.example/p/winston-safe@lo_tok",
+      serviceName: "checkout-svc",
+      metrics: false,
+      logs: false,
+      traces: false,
+      profiling: false,
+      teeToStdout: true,
+    });
+
+    const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => {
+      throw new Error("EPIPE broken pipe");
+    });
+
+    const transport = sdk.winston();
+    const frozenInfo = Object.freeze({
+      level: "info",
+      message: "immutable log entry",
+    });
+
+    let callbackCalled = false;
+    expect(() =>
+      transport.log!(frozenInfo as unknown as Record<string, unknown>, () => {
+        callbackCalled = true;
+      }),
+    ).not.toThrow();
+    expect(callbackCalled).toBe(true);
+    expect("service.name" in frozenInfo).toBe(false);
+    expect("trace_id" in frozenInfo).toBe(false);
+    stdoutSpy.mockRestore();
+
+    await sdk.reportError(new Error("drain body check"));
+    await sdk.shutdown({ timeoutMs: 500 });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(bodyCanceled).toBe(true);
+  });
 });

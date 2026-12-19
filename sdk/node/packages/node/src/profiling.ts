@@ -254,6 +254,7 @@ async function upload(
     body: form,
     signal,
   });
+  await response.body?.cancel().catch(() => undefined);
   if (!response.ok) {
     throw new TransportError(
       response.status,
