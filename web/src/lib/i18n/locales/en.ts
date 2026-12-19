@@ -1022,6 +1022,7 @@ export const en: typeof zh = {
     channelsForbiddenDesc: "Notification channel management is available to members and admins only.",
     settingsForbiddenDesc: "Project alert settings are available to members and admins only.",
     secretStoredPlaceholder: "Configured — leave blank to keep",
+    secretReentryPlaceholder: "Destination changed — enter it again",
     enabledField: "Enable rule",
     colFor: "For",
     colInterval: "Interval",

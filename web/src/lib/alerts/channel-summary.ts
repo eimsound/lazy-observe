@@ -120,7 +120,8 @@ export function initChannelFormConfig(
   return { values, storedSecrets };
 }
 
-function hasChannelDestinationChanged(
+/** The gateway never reuses a stored secret for a new endpoint, so the form must ask for it again. */
+export function hasChannelDestinationChanged(
   type: ChannelType,
   values: Record<string, string>,
   initialValues?: Record<string, string>,
