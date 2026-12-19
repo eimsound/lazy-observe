@@ -351,6 +351,7 @@ jobs:
       packages: write
       id-token: write
       attestations: write
+      artifact-metadata: write
     # digest 只有推完多架构 index 才存在；helm-values job 通过 outputs 拿到同一 digest 与版本号。
     outputs:
       version: ${{ needs.build-meta.outputs.version }}

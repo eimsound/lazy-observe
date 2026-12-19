@@ -4,7 +4,7 @@ name: SDK release
 #   sdk/go/vX.Y.Z      Go module（tag 即发布，再请 proxy.golang.org 拉取一次）
 #   sdk-node-vX.Y.Z    npm @lazy-observe/node（environment: npm，需要 NPM_TOKEN secret）
 #   sdk-browser-vX.Y.Z npm @lazy-observe/browser、react、bundler-plugin（environment: npm，需要 NPM_TOKEN）
-#   sdk-python-vX.Y.Z  PyPI lazyobserve（PyPI trusted publishing，environment: pypi）
+#   sdk-python-vX.Y.Z  PyPI lazy-observe（PyPI trusted publishing，environment: pypi）
 # workflow_dispatch 只做 dry run：校验版本、构建、测试，不发布任何东西。
 on:
   push:

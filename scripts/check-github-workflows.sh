@@ -1086,8 +1086,8 @@ if [[ -f $release_wf ]]; then
     fail "$release_wf: docker must stay contents: read"
   [[ $docker_job != *'contents: write'* ]] ||
     fail "$release_wf: docker must not hold contents: write; attach release assets from helm-values"
-  [[ $docker_job == *'packages: write'* && $docker_job == *'id-token: write'* && $docker_job == *'attestations: write'* ]] ||
-    fail "$release_wf: docker must declare packages: write, id-token: write, and attestations: write"
+  [[ $docker_job == *'packages: write'* && $docker_job == *'id-token: write'* && $docker_job == *'attestations: write'* && $docker_job == *'artifact-metadata: write'* ]] ||
+    fail "$release_wf: docker must declare packages: write, id-token: write, attestations: write, and artifact-metadata: write"
   [[ $docker_job != *'docker/build-push-action'* && $docker_job != *'docker build'* ]] ||
     fail "$release_wf: docker publish job must not execute Dockerfile/BuildKit; push scanned OCI artifacts instead"
   [[ $docker_job == *'uses: actions/download-artifact@'* ]] ||
