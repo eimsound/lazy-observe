@@ -356,7 +356,7 @@ rm -f /run/lazy-observe-new-password
 | 信号 | 行为 |
 | --- | --- |
 | `SIGUSR1` | 立即将 `/readyz` 置为 `503`（`not_ready`）并中断长连接流（如 Live Tail），但监听器继续处理在途和尚未摘流的请求。适用于前置负载均衡摘流窗口。 |
-| `SIGTERM` / `SIGINT` | 触发完整关停流程：若此前未收到 `SIGUSR1`，短暂保持监听 `250ms` 以便探针观测 `503`；随后刷出自监控 SDK；在 `process.drain_timeout`（默认 `20s`）内完成在途请求并关闭错误 Inbox；最后在 `process.shutdown_timeout`（默认 `15s`）内由 Supervisor 先停 `vmagent`，再优雅关闭三个嵌入式 Victoria 存储进程。 |
+| `SIGTERM` / `SIGINT` | 触发完整关停流程：若此前未收到 `SIGUSR1`，短暂保持监听 `250ms` 以便探针观测 `503`；随后刷出自监控 SDK；在 `process.drain_timeout`（默认 `20s`）内完成在途请求并关闭错误 Inbox；接着停止告警评估等后台服务；最后在 `process.shutdown_timeout`（默认 `15s`）内由 Supervisor 先停 `vmagent`，再优雅关闭三个嵌入式 Victoria 存储进程。 |
 
 容器编排或服务管理器的关停宽限期（Docker Compose `stop_grace_period`、Kubernetes `terminationGracePeriodSeconds`、systemd `TimeoutStopSec`）应至少设为 `45s`，以完整覆盖 `pre-stop` 摘流窗口、`drain_timeout` 与 `shutdown_timeout`。
 
