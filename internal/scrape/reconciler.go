@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"log/slog"
+	"runtime/debug"
 	"time"
 )
 
@@ -195,18 +196,6 @@ func (s *Service) syncStandbyLocked() error {
 	return nil
 }
 
-// RunLeaderLoop coordinates single-owner scraping across HA PostgreSQL replicas
-// and periodically reconciles target changes written through other replicas.
-// In single-node (non-clustered) mode it returns immediately for backwards
-// compatibility; use RunReconciler to run event-driven reconciliation in all
-// deployment modes.
-func (s *Service) RunLeaderLoop(ctx context.Context, logger *slog.Logger, interval time.Duration) {
-	if s.store == nil || !s.store.IsClustered() {
-		return
-	}
-	s.RunReconciler(ctx, logger, interval)
-}
-
 // RunReconciler runs the event-driven scrape reconciler with exponential
 // backoff retry on failure and HA leader election when backed by a clustered
 // PostgreSQL store.
@@ -264,10 +253,28 @@ func (s *Service) RunReconciler(ctx context.Context, logger *slog.Logger, interv
 		retryCh = retryTimer.C
 	}
 
-	reconcileActive := func(forceReload bool) {
+	syncActiveWithLock := func(forceReload bool) error {
 		s.mu.Lock()
-		err := s.syncActiveLocked(ctx, forceReload)
-		s.mu.Unlock()
+		defer s.mu.Unlock()
+		return s.syncActiveLocked(ctx, forceReload)
+	}
+
+	syncStandbyWithLock := func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.syncStandbyLocked()
+	}
+
+	reconcileActive := func(forceReload bool) {
+		defer func() {
+			if r := recover(); r != nil {
+				logger.Error("scrape reconciler recovered from panic", "panic", r, "stack", string(debug.Stack()))
+				if ctx.Err() == nil {
+					scheduleRetry()
+				}
+			}
+		}()
+		err := syncActiveWithLock(forceReload)
 		if err != nil {
 			if ctx.Err() == nil {
 				logger.Warn(
@@ -289,6 +296,14 @@ func (s *Service) RunReconciler(ctx context.Context, logger *slog.Logger, interv
 	}
 
 	stepClustered := func() {
+		defer func() {
+			if r := recover(); r != nil {
+				logger.Error("clustered scrape step recovered from panic", "panic", r, "stack", string(debug.Stack()))
+				if ctx.Err() == nil {
+					scheduleRetry()
+				}
+			}
+		}()
 		if !s.IsLeader() {
 			rel, acquired, err := s.store.TryAcquireScrapeLeader(ctx)
 			if err != nil {
@@ -299,9 +314,7 @@ func (s *Service) RunReconciler(ctx context.Context, logger *slog.Logger, interv
 				return
 			}
 			if !acquired {
-				s.mu.Lock()
-				err = s.syncStandbyLocked()
-				s.mu.Unlock()
+				err = syncStandbyWithLock()
 				if err != nil {
 					logger.Warn("clear standby scrape config failed", "error", err)
 					scheduleRetry()
