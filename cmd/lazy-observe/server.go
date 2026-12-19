@@ -115,7 +115,7 @@ func runServer(cfg appconfig.Config) error {
 	if err != nil {
 		return err
 	}
-	return waitForServerExit(ctx, drainSig, cfg, monitoring, signals.supervisor, runningGateway)
+	return waitForServerExit(ctx, drainSig, cfg, monitoring, signals.supervisor, runningGateway, services.Close)
 }
 
 func loadServerEssentials(cfg appconfig.Config) (serverEssentials, error) {

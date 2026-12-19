@@ -279,6 +279,8 @@ type gatewayLifecycle struct {
 	drainOnce      sync.Once
 	shutdownCtx    context.Context
 	shutdownCancel context.CancelFunc
+	authSubCtx     context.Context
+	authSubCancel  context.CancelFunc
 }
 
 type domainStores struct {
@@ -467,6 +469,7 @@ func New(cfg Config) *Gateway {
 		cfg.LiveTailHeartbeat = defaultLiveTailHeartbeat
 	}
 	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
+	authSubCtx, authSubCancel := context.WithCancel(context.Background())
 	auth := NewAuthenticator(cfg.Tokens)
 	auth.now = cfg.Now
 	uploadAuth := newUploadAuthenticator(cfg.UploadTokens)
@@ -511,6 +514,8 @@ func New(cfg Config) *Gateway {
 			readiness:      cfg.Readiness,
 			shutdownCtx:    shutdownCtx,
 			shutdownCancel: shutdownCancel,
+			authSubCtx:     authSubCtx,
+			authSubCancel:  authSubCancel,
 		},
 		domainStores: domainStores{
 			store:                   cfg.Store,
@@ -615,8 +620,8 @@ func (g *Gateway) startAuthInvalidation() {
 	go func() {
 		defer g.invalidatorWG.Done()
 		defer markReady()
-		err := g.authInvalidator.Subscribe(g.shutdownCtx, markReady, g.invalidateAuthCaches)
-		if err != nil && !errors.Is(err, context.Canceled) && g.shutdownCtx.Err() == nil {
+		err := g.authInvalidator.Subscribe(g.authSubCtx, markReady, g.invalidateAuthCaches)
+		if err != nil && !errors.Is(err, context.Canceled) && g.authSubCtx.Err() == nil {
 			g.logger.Warn("auth invalidation subscriber exited", "error", err)
 		}
 	}()
@@ -710,10 +715,14 @@ func (g *Gateway) BeginDrain() {
 }
 
 // Drain stops accepting requests, waits for in-flight handlers, and only then
-// flushes the Issue batch. The supplied context bounds the whole operation.
+// stops auth invalidation subscription and flushes the Issue batch. The supplied
+// context bounds the whole operation.
 func (g *Gateway) Drain(ctx context.Context) error {
 	g.BeginDrain()
 	shutdownErr := g.app.ShutdownWithContext(ctx)
+	if g.authSubCancel != nil {
+		g.authSubCancel()
+	}
 	g.invalidatorWG.Wait()
 	var errorTrackErr error
 	if g.errorTracker != nil {
