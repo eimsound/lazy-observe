@@ -1,8 +1,34 @@
 # Five-minute quickstart
 
-No tagged release (`v0.1.0`) has been published yet, so start either by building the single binary from source or by building the local Docker image and running it with Docker Compose. Once `v0.1.0` is released, prebuilt static archives on GitHub Releases, `scripts/install.sh`, and signed multi-arch images on `ghcr.io/eimsound/lazy-observe` will run directly without a local build.
+Start lazy-observe on Linux `amd64` or `arm64` by installing the prebuilt static binary, running the multi-arch container image with Docker Compose, or building from source.
 
 ## 1. Start lazy-observe
+
+### Install the prebuilt Linux binary
+
+The installer downloads `lazy-observe_linux_{amd64,arm64}.tar.gz` and `checksums.txt` from GitHub Releases, verifies the SHA-256 digest, and installs `lazy-observe` to `/usr/local/bin` (set `PREFIX` to replace the default `/usr/local` prefix; the binary goes to `$PREFIX/bin`; or set `VERSION=v0.1.0` to pin a tag):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/eimsound/lazy-observe/main/scripts/install.sh | sh
+lazy-observe server
+```
+
+You can also download `lazy-observe_linux_amd64.tar.gz` or `lazy-observe_linux_arm64.tar.gz` manually from [GitHub Releases](https://github.com/eimsound/lazy-observe/releases), verify it against `checksums.txt`, extract the binary, and run `./lazy-observe server`.
+
+### Run with Docker Compose
+
+Copy the example environment file [`deploy/compose/.env.example`](https://github.com/eimsound/lazy-observe/blob/main/deploy/compose/.env.example), which defaults to `ghcr.io/eimsound/lazy-observe:latest`, and start the stack:
+
+```sh
+git clone https://github.com/eimsound/lazy-observe.git
+cd lazy-observe/deploy/compose
+cp .env.example .env
+docker compose up -d
+```
+
+To build a local image instead of pulling from GHCR, run `docker build -t lazy-observe:local .` from the repository root and set `LO_IMAGE=lazy-observe:local` in `deploy/compose/.env` before running `docker compose up -d`.
+
+See the [Docker Compose guide](https://github.com/eimsound/lazy-observe/blob/main/deploy/compose/README.md) for the `--profile standalone` external-storage stack with PostgreSQL, Valkey, SeaweedFS, and external Victoria services, and see the [systemd guide](https://github.com/eimsound/lazy-observe/blob/main/deploy/systemd/README.md) for Linux hosts.
 
 ### Build a single binary from source
 
@@ -17,21 +43,6 @@ mise run dist
 ```
 
 `mise run dist` builds the web UI, downloads and SHA-256-verifies the four Victoria storage binaries, and embeds both into `bin/lazy-observe`.
-
-### Run with Docker Compose
-
-Build the local image and copy the example environment file [`deploy/compose/.env.example`](https://github.com/eimsound/lazy-observe/blob/main/deploy/compose/.env.example) using POSIX `sed`:
-
-```sh
-git clone https://github.com/eimsound/lazy-observe.git
-cd lazy-observe
-docker build -t lazy-observe:local .
-cd deploy/compose
-sed 's|^LO_IMAGE=.*|LO_IMAGE=lazy-observe:local|' .env.example > .env
-docker compose up -d
-```
-
-See the [Docker Compose guide](https://github.com/eimsound/lazy-observe/blob/main/deploy/compose/README.md) for the `--profile standalone` external-storage stack with PostgreSQL, Valkey, SeaweedFS, and external Victoria services, and see the [systemd guide](https://github.com/eimsound/lazy-observe/blob/main/deploy/systemd/README.md) for Linux hosts.
 
 ## 2. Sign in and replace the initial admin password
 

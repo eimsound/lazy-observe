@@ -14,7 +14,7 @@ pyproject.toml
 uv.lock
 zensical*.toml
 """
-# Zensical 0.1.1 requires site_dir to stay within the config directory (docs/),
+# Zensical 0.1.x requires site_dir to stay within the config directory (docs/),
 # while permitting site_dir inside docs_dir when docs_dir == project_root (".").
 # `mise run docs-build` stages docs/site to repo-root site/ after both builds.
 site_dir = "site"

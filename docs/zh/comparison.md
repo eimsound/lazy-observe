@@ -22,7 +22,7 @@ lazy-observe 的目标不是超大规模多租户 SaaS 或替代 Grafana 的大�
 
 - **Victoria 专精存储**：指标、日志与链路存储层固定为 VictoriaMetrics / VictoriaLogs / VictoriaTraces，减少跨存储适配的语义折损与维护负担。
 - **Prometheus 协议面兼容**：指标写入支持 OTLP/HTTP（`/v1/metrics`）、可选原生 OTLP/gRPC（默认关闭 `otlp_grpc.enabled: false`，开启后监听 `:4317`）、Prometheus remote-write 1.0（`/api/v1/write`）及内置 `vmagent` 主动抓取 Prometheus exporter；指标查询原生支持 PromQL / MetricsQL，网关直接暴露标准 Prometheus 查询端点（`/api/v1/query`、`/api/v1/query_range`、`/api/v1/series`、`/api/v1/labels`、`/api/v1/label/:name/values`）。
-- **克制的产品边界**：lazy-observe 内置固定诊断工作区（Overview、Application Performance、主机列表与详情、LLM 用量与成本、Metrics/Logs/Traces 查询工作区、Continuous Profiling），不自建可拖拽 Dashboard 编辑器，也不维护封闭的中间件模板库。需要自定义监控大盘或复用存量 Grafana 看板时，可直接将 lazy-observe 接入 Grafana 或 Perses（指标端点开箱直连，日志与链路经路径重写代理透传鉴权头，详见 [Grafana 与 Perses 对接指南](grafana-perses.md)）。
+- **固定内置视图**：lazy-observe 内置固定诊断工作区（总览、性能、主机列表与详情、LLM 可观测性、指标/日志/链路查询工作区、持续剖析），不自建可拖拽 Dashboard 编辑器，也不维护封闭的中间件模板库。需要自定义监控大盘或复用存量 Grafana 看板时，可直接将 lazy-observe 接入 Grafana 或 Perses（指标端点开箱直连，日志与链路经路径重写代理透传鉴权头，详见 [Grafana 与 Perses 对接指南](grafana-perses.md)）。
 
 ### 1.3 存储层硬性项目隔离与最小权限 Token 边界
 
@@ -42,12 +42,12 @@ lazy-observe 的目标不是超大规模多租户 SaaS 或替代 Grafana 的大�
 
 ### 1.5 统一四信号 + Error Tracking / Session Replay / Continuous Profiling / 四端 SDK
 
-- **信号与诊断一体化**：除 OTLP/HTTP（`/v1/metrics`、`/v1/logs`、`/v1/traces`）、可选原生 OTLP/gRPC（默认关闭 `otlp_grpc.enabled: false`，开启后监听 `:4317`，原生覆盖 Traces / Metrics / Logs）与 Prometheus remote-write 1.0 外，内置以下能力：
+- **内置诊断能力**：除 OTLP/HTTP（`/v1/metrics`、`/v1/logs`、`/v1/traces`）、可选原生 OTLP/gRPC（默认关闭 `otlp_grpc.enabled: false`，开启后监听 `:4317`，原生覆盖 Traces / Metrics / Logs）与 Prometheus remote-write 1.0 外，内置以下能力：
   - Error Tracking：基于持久化元数据 Inbox 接收错误事件（已接管事件防背压驱逐、重启可恢复，Inbox 满载时显式返回 `503`），按堆栈指纹归并为 Issue、识别回归，并通过 Source Map 还原前端报错源码位置；
   - Browser RUM & Session Replay：采集 LCP / CLS / INP / TTFB / FCP 五项 Web Vitals、关联 `fetch`/`XHR` 后端链路，并提供隐私优先的 DOM 会话回放（默认遮蔽所有输入值、支持 `[data-lo-block]` 子树屏蔽）；
   - Continuous Profiling：pprof 火焰图汇聚，覆盖 Go（CPU / heap / goroutine）、Node.js（V8 CPU / sampled-heap），以及 Python（experimental，仅在 Linux 无 GIL 的 free-threaded CPython ≥ 3.15t 上支持进程内 CPU 采样，详见 [Python SDK 文档](sdk/python.md)）；
-  - GenAI 统计（默认常开）与只读 MCP：基于 VictoriaTraces 中的 `gen_ai.*` Span 与内置模型定价表，默认常开统计业务应用的 LLM 调用、Token 用量与估算费用，无需开启 `系统 > AI 设置` 或配置外部 LLM API Key；`/mcp` 与 `lazy-observe mcp` 提供项目隔离的只读 MCP 工具；
-  - 可选平台 AI 助手（默认关闭）：管理员可在“系统 → AI 设置”按需配置 BYO LLM（支持 OpenAI、Anthropic、DeepSeek 与原生 Ollama），仅控制平台侧自然语言生成与解释 MetricsQL、LogsQL 以及新 Issue 异步跨信号分析。
+  - GenAI 统计（默认常开）与只读 MCP：基于 VictoriaTraces 中的 `gen_ai.*` Span 与内置模型定价表，默认常开统计业务应用的 LLM 调用、Token 用量与估算费用，无需开启 **系统** → **AI 设置** 或配置外部 LLM API Key；`/mcp` 与 `lazy-observe mcp` 提供项目隔离的只读 MCP 工具；
+  - 可选平台 AI 助手（默认关闭）：管理员可在 **系统** → **AI 设置** 按需配置 BYO LLM（支持 OpenAI、Anthropic、DeepSeek 与原生 Ollama），仅控制平台侧自然语言生成与解释 MetricsQL、LogsQL 以及新 Issue 异步跨信号分析。
 - **四端显式接入 SDK**：同仓维护 [Go SDK](sdk/go.md)（Fiber v3、`slog`、`database/sql`）、[Node SDK](sdk/node.md)（Express、Pino、Winston）、[Browser / React SDK](sdk/browser.md)（含 `@lazy-observe/bundler-plugin` Vite 插件与 CLI）与 [Python SDK](sdk/python.md)（Django、DRF、`logging`、DB 与 LLM 埋点），不侵入全局 Monkey-Patch，并遵循统一的降级守则与[版本兼容矩阵](version-matrix.md)。
 
 ## 2. 平台横向对比矩阵
@@ -89,7 +89,7 @@ lazy-observe 的目标不是超大规模多租户 SaaS 或替代 Grafana 的大�
    - 此外，Python 持续剖析目前为 experimental，受限于 CPython GIL 采样盲区，仅在 Linux 无 GIL 的 free-threaded CPython ≥ 3.15t 上生效（详见 [Python SDK 文档](sdk/python.md)）；原生 OTLP/gRPC（`:4317`）默认关闭（`otlp_grpc.enabled: false`）需显式开启，且仅覆盖 Traces / Metrics / Logs 三信号（Error / Vitals / Replay / Profiles 等平台私有上报仍走 HTTP）。
 
 4. **要求 GA 级跨大版本平滑数据库升级保障或商业 SLA**
-   - lazy-observe 当前处于 v0.x 公开预览期（首个受支持版本尚未发布）：SQLite 与 PostgreSQL 各自仅维护一份可变的 `001_baseline.sql` 元数据基线，不承诺跨不兼容 schema 变更的原地升级或降级迁移（升级可能要求重建元数据数据库，见[运维手册](operations.md)），协议面与 SDK 也可能发生不兼容调整（见[版本兼容矩阵](version-matrix.md)）。
+   - lazy-observe 当前处于 v0.x 公开预览期（首个 GA 版本尚未发布）：SQLite 与 PostgreSQL 各自仅维护一份可变的 `001_baseline.sql` 元数据基线，不承诺跨不兼容 schema 变更的原地升级或降级迁移（升级可能要求重建元数据数据库，见[运维手册](operations.md)），协议面与 SDK 也可能发生不兼容调整（见[版本兼容矩阵](version-matrix.md)）。
    - 同时，本项目为 MIT 社区开源项目，不提供商业 SLA 或 7×24 商业支持合同。
 
 5. **必须复用非 Victoria 系的存量信号存储（如现有 Loki / Tempo / Jaeger / Mimir / Thanos）**

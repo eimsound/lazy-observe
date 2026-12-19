@@ -30,20 +30,20 @@
 | OTLP / metrics (gRPC) | `opentelemetry.proto.collector.metrics.v1.MetricsService/Export` | 原生 OTLP/gRPC 摄入（默认地址 `:4317`），转发至 VictoriaMetrics `opentelemetry/v1/metrics` 并注入受信任 `extra_label=project_id=<slug>` |
 | OTLP / logs (gRPC) | `opentelemetry.proto.collector.logs.v1.LogsService/Export` | 原生 OTLP/gRPC 摄入（默认地址 `:4317`），转发至 VictoriaLogs `insert/opentelemetry/v1/logs` |
 | 私有 ingest | `POST /api/events/errors` | 错误事件上报 |
-| 私有 ingest | `POST /api/events/vitals` | Web Vitals 上报；未知指标名跳过并计数（§5），响应含 `rejected`；支持可选低基数设备与地理维度字段（见下方说明） |
+| 私有 ingest | `POST /api/events/vitals` | Web Vitals 上报；未知指标名跳过并计数（第 5 节），响应含 `rejected`；支持可选低基数设备与地理维度字段（见下方说明） |
 | 私有查询 | `GET /api/v1/performance/vitals` | 项目隔离的 Web Vitals 聚合与维度分解查询（`by_page`、`by_device`、`by_browser`、`by_os`、`by_country`），支持 `page`/`device_type`/`browser_family`/`os_family`/`country` 筛选 |
-| 私有 ingest | `POST /api/events/diagnostics` | SDK 诊断信息上报；未知 `signal` / `reason` 跳过并计数（§5），响应含 `rejected` |
+| 私有 ingest | `POST /api/events/diagnostics` | SDK 诊断信息上报；未知 `signal` / `reason` 跳过并计数（第 5 节），响应含 `rejected` |
 | 私有 ingest | `POST /api/replay/segments` | 会话回放分段上报；采用固定路径并通过 `X-LO-Replay-Session` 与 `X-LO-Replay-Seq` 请求头传递元数据（保留 `session_id` / `seq` query 兼容回退，同时存在且不一致时返回 `400`，CORS 放行这两个请求头）；对单层单 member 且无尾随数据的 `Content-Encoding: gzip`（`x-gzip`）负载强制 5 MiB 解压上限并在 `len(rawGzip) < len(decoded)` 且 `<= 5 MiB` 时跳过二次重压缩直接透传保存原始 gzip，同时保留基于解码明文字节的 `sha256` 去重与 `ingest_rate_limit` 计数 |
 | 私有 ingest | `POST /api/profiles` | 持续剖析（pprof）上报 |
-| 私有上传 | `POST /api/releases/:release/sourcemaps` | Source Map 制品上传；只接受 Source Map 上传 Token（`los_...`，§2.2），项目 API Token 与用户 API Token 返回 `403` `source_map_upload_token_required` |
-| 自身运维指标 | `GET /metrics` | Prometheus 文本格式 0.0.4（`text/plain; version=0.0.4; charset=utf-8`）；通过 `metrics_endpoint.enabled` 显式开启（默认关闭），默认需管理员鉴权，可选静态 scrape Bearer Token 或显式 `allow_unauthenticated`（§2.2） |
+| 私有上传 | `POST /api/releases/:release/sourcemaps` | Source Map 制品上传；只接受 Source Map 上传 Token（`los_...`，第 2.2 节），项目 API Token 与用户 API Token 返回 `403` `source_map_upload_token_required` |
+| 自身运维指标 | `GET /metrics` | Prometheus 文本格式 0.0.4（`text/plain; version=0.0.4; charset=utf-8`）；通过 `metrics_endpoint.enabled` 显式开启（默认关闭），默认需管理员鉴权，可选静态 scrape Bearer Token 或显式 `allow_unauthenticated`（第 2.2 节） |
 | 前端自监控配置 | `GET /api/system/self-monitoring` | 会话鉴权只读接口（`authSessionOnly`，`Cache-Control: no-store`；拒绝未认证与 `lou_...` 用户 API Token 并返回 `401`，拒绝处于 `must_change_password` 的会话并返回 `403 password_change_required`）。受 `self_monitoring.enabled`、`self_monitoring.web` 与 `self_monitoring.web_replay` 控制；禁用时返回 `{ enabled: false }`，启用时返回 `{ enabled: true, project_slug, token, service_name, release, replay_enabled? }` 与派生自平台密钥的 `self-monitoring-web` 项目摄取 Token（`lo_...`）（向后兼容新增端点，协议版本仍为 **v0**） |
-| 控制台管理 | `GET`/`POST /api/alert-rules`、`PATCH`/`PUT /api/alert-rules/:id` | 项目隔离的原生告警规则增删改查（需会话 Cookie 或用户 API Token，拒绝项目 API Token）；规则可选携带按规则覆盖的 `evaluation_interval` 与 `repeat_interval`（见下方说明） |
+| 控制台管理 | `GET`/`POST /api/alert-rules`、`PATCH`/`PUT`/`DELETE /api/alert-rules/:id` | 项目隔离的原生告警规则增删改查（需会话 Cookie 或用户 API Token，拒绝项目 API Token）；规则可选携带按规则覆盖的 `evaluation_interval` 与 `repeat_interval`（见下方说明） |
 | 控制台管理 | `GET`/`PUT /api/projects/:id/alert-config` | 项目隔离的平台告警配置（`new_issue`、`regression`、`error_rate_threshold_per_min`、默认 `channel_ids`）；需项目内 `member` 或全局 `admin` 角色（项目 `viewer` 返回 `403`，未授权用户返回 `403 project_forbidden`，需会话 Cookie 或用户 API Token，拒绝项目 API Token） |
 | 控制台管理 | `GET /api/system/info` | 实例只读元信息（`authUser`）；任意已登录 `admin` 或 `user` 在拥有 0 个项目权限时仍可读（拒绝项目 API Token 并返回 `403 ingest_only_token`） |
 | 控制台管理 | `GET /api/projects`、`GET /api/projects/:id` | 返回当前凭据有权进入的项目（会话凭据或 `lou_` Token 与 `project_ids` 的交集），每个项目携带当前有效角色 `role`（`admin` / `member` / `viewer`）；项目不存在返回 `404 project_not_found`，无权访问返回 `403 project_forbidden` |
 | 控制台管理 | `GET /api/projects/:id/members`、`PUT`/`DELETE /api/projects/:id/members/:userID` | 仅限全局 `admin`（变更需 `X-CSRF-Token`）。管理项目级显式 `member`/`viewer` 成员关系（支持为 `lazy-observe` 授予协作排障权限，禁止把全局 `admin` 加入成员表）；`GET` 返回 `{"members":[...]}`、`PUT` 返回成员对象、`DELETE` 返回 `204`，并写入 `project_member.upsert` / `project_member.delete` 审计记录 |
-| 控制台管理 | `GET`/`POST /api/auth/tokens` | 仅限浏览器会话（`POST` 需 `X-CSRF-Token`）。`POST` 可选传入 `project_scope`（默认 `all_accessible`，可选 `selected_projects`）与 `project_ids`；`selected_projects` 须至少指定 1 个调用者可访问的项目且不可扩容，绑定项目全部删除后降为 0 个项目（fail-closed）；`GET` 返回每个 Token 的 `project_scope` 与 `project_ids` |
+| 控制台管理 | `GET`/`POST /api/auth/tokens`、`DELETE /api/auth/tokens/:tokenID` | 仅限浏览器会话（`POST` 与 `DELETE` 需 `X-CSRF-Token`）。`POST` 可选传入 `project_scope`（默认 `all_accessible`，可选 `selected_projects`）与 `project_ids`；`selected_projects` 须至少指定 1 个调用者可访问的项目且不可扩容，绑定项目全部删除后降为 0 个项目（fail-closed）；`GET` 返回每个 Token 的 `project_scope` 与 `project_ids` |
 | 控制台管理 | `GET`/`POST /api/channels`、`PATCH`/`PUT`/`DELETE /api/channels/:id`、`POST /api/channels/:id/test` | 项目隔离的通知渠道管理：按 `X-LO-Project` 校验并要求项目内 `member` 或全局 `admin` 角色（`viewer` 返回 `403`，未授权返回 `403 project_forbidden`，项目不存在返回 `404 project_not_found`；需会话 Cookie 或用户 API Token，拒绝项目 API Token）。响应中的 `config` 密钥字段始终脱敏（`[REDACTED]`），渠道名称按项目唯一，跨项目 ID 返回 `404`，`alert-rules` / `alert-config` 绑定非本项目渠道返回 `400` |
 
 `POST /api/events/diagnostics` 的枚举值当前为：
@@ -69,7 +69,7 @@
 告警规则的 `repeat_interval`（可选字段，缺省完全向后兼容，协议版本仍为 **v0**）：
 
 - 请求：整秒的 Prometheus 时长字符串，如 `30m`、`1h`、`1d`。`PATCH`/`PUT` 省略该键保持原值，传 `""` 或 `null` 恢复为全局 `alert.repeat_interval`（默认 `1h`）；服务端按 `d`/`h`/`m`/`s` 单位的规范形式存储（`60m` 存为 `1h`，`168h` 存为 `7d`）。
-- 取值范围：`1m`–`7d`；无法解析或越界的值返回 `400`。没有「不再重复」取值，也没有最大发送次数。
+- 取值范围：`1m`–`7d`；无法解析或越界的值返回 `400`。没有“不再重复”取值，也没有最大发送次数。
 - 生效方式：修改不会重置触发状态或告警事件，已在触发中的规则在下一次评估时即按新间隔判断。重复通知在每次评估时判断，实际间隔不会短于规则的 `evaluation_interval`。仅原生规则带此字段，平台告警（`new_issue`、`regression`、`error_rate_spike`）不受影响。
 - 响应：`repeat_interval` 为已存的覆盖值（`""` 表示继承全局默认），只读的 `effective_repeat_interval` 为评估器实际使用的间隔。
 
@@ -78,7 +78,7 @@
 - `severity` 仅允许 `critical`、`warning`、`info`。`POST` 留空默认 `warning`；`PATCH`/`PUT` 留空保持原值；其他取值返回 `400`。校验上线前已存的规则在下次修改级别前保持原值。
 - `annotations` 的每个值都是 Go `text/template`，预置 `$labels`（告警标签 map，如 `{{$labels.instance}}`）与 `$value`（样本值，浮点数，如 `{{printf "%.0f" $value}}`），缺失的标签渲染为空串。`POST`/`PATCH`/`PUT` 遇到模板语法错误返回 `400`；不含 `{{` 的值按原文存储与展示。`annotations.summary` 是告警标题模板；`name` 仍是稳定的规则标识，用于 `alertname` 匹配与 `/alerts?rule=<name>`。
 
-服务端不认识的新增枚举值不会导致整批拒绝，详见 §2.3 与 §5。
+服务端不认识的新增枚举值不会导致整批拒绝，详见第 2.3 节与第 5 节。
 
 后端三端 SDK（Go / Node / Python）的 OTLP/HTTP 载荷压缩默认保持 `"none"`，可通过显式 `Compression` / `compression` 配置或标准 `OTEL_EXPORTER_OTLP_COMPRESSION`、`OTEL_EXPORTER_OTLP_<SIGNAL>_COMPRESSION` 环境变量按信号启用 `"gzip"`（优先级：显式配置 > 信号级环境变量 > 全局环境变量 > `"none"`）。网关对未压缩、池化解压与流式透传三种路径统一强制 52 MiB 解压体上限，并统一按解压后的明文字节数计入 `ingest_rate_limit`。
 
@@ -103,7 +103,7 @@ http(s)://<host>/p/<project-slug>@<token>
 
 其中 `<token>` 是 `lo_...` 前缀的项目 API Token，SDK 将其解析为项目标识与鉴权凭据，但只通过 `Authorization: Bearer <token>` 请求头发送，不得把完整 DSN 作为请求明文。使用原生 OTLP/gRPC（默认 `:4317`）时，同样通过 gRPC incoming metadata `authorization: Bearer <token>`（scheme 大小写无关）携带项目 API Token：缺失、格式错误或无效/已吊销 Token 返回 `Unauthenticated`；用户 API Token（`lou_...`）与 Source Map 上传 Token（`los_...`）返回 `PermissionDenied`；认证存储或上游存储故障返回 `Unavailable`（错误信息脱敏）。
 
-项目 API Token 只能摄取：SDK DSN 里的 Token 只用于 §2.1 列出的摄取端点。所有读路由（含 `/mcp`、`/api/system/info`）收到项目 Token 时返回 `403`，响应体 `code` 为 `ingest_only_token`；读操作只接受会话 Cookie（新签发会话令牌使用 `lss_...` 前缀，与 `los_...` 上传令牌隔离，存量会话按摘要平滑兼容），或用户 API Token（`lou_...`）加 `X-LO-Project` 请求头（以及 `/api/projects/:id*` 路径参数）。
+项目 API Token 只能摄取：SDK DSN 里的 Token 只用于第 2.1 节列出的摄取端点。所有读路由（含 `/mcp`、`/api/system/info`）收到项目 Token 时返回 `403`，响应体 `code` 为 `ingest_only_token`；读操作只接受会话 Cookie（新签发会话令牌使用 `lss_...` 前缀，与 `los_...` 上传令牌隔离，存量会话按摘要平滑兼容），或用户 API Token（`lou_...`）加 `X-LO-Project` 请求头（以及 `/api/projects/:id*` 路径参数）。
 
 全局账号角色收口为 `admin` 与 `user` 两档。所有项目（包括 `default` 与受保护的自观测项目 `lazy-observe`）对 `user` 均采用显式授权：须由管理员通过 `/api/projects/:id/members/:userID` 分配项目级 `member` 或 `viewer`。请求目标项目不存在返回 `404 project_not_found`，无权限访问返回 `403 project_forbidden`（绝不返回 `401`）；`GET /api/system/info` 在已登录且无项目权限时仍可读。用户 API Token（`lou_...`）默认 `project_scope: "all_accessible"`，创建时（`POST /api/auth/tokens`）可选设置为 `project_scope: "selected_projects"` 与 `project_ids`；实际生效始终取用户当前可访问项目与 `project_ids` 的交集（含全局 `admin` 持有的范围限定 Token），当绑定项目全部被删除时严格降为 0 个可访问项目（fail-closed）。此外，`selected_projects` 作用域的 `lou_` Token 即使归属全局 `admin`，在全局管理员端点（包括 `/api/users*`、`/api/audit`、`/api/ai/settings`、`POST /api/ai/test`、`POST /api/projects`、`/api/system/error-inbox` 以及 `/metrics`）上也会被拒绝（返回 `403` 与 `code: project_forbidden`）。
 
@@ -111,9 +111,9 @@ Source Map 上传使用独立的项目级保密凭据 Source Map 上传 Token（
 
 - `POST /api/releases/:release/sourcemaps` 只接受 `los_` Token，且只能写入它所属的项目。项目 API Token（`lo_`）与用户 API Token（`lou_`）返回 `403`，`code` 为 `source_map_upload_token_required`；缺失、未知或已吊销的 Token 返回 `401`。
 - `los_` Token 用于其他任何路由（摄取、查询、`/mcp`、管理 API）一律返回 `403`，`code` 为 `upload_only_token`。
-- 吊销后该 Token 在本副本立即失效，其他副本最迟在 30 秒认证缓存过期后失效（与项目 API Token 相同）。
+- 吊销后该 Token 在本副本立即失效。在启用 Redis 或 Valkey 的 HA 部署中，网关会立即发布跨副本认证缓存失效通知；未启用或发布失败时，其他副本最迟在 30 秒认证缓存 TTL 过期后失效（与项目 API Token 相同）。
 
-MCP（`lazy-observe mcp --dsn`）的 DSN 形状与上面相同，但 `<token>` 必须是 `lou_...` 前缀的用户 API Token（在 Web UI 右上角用户菜单“账户设置”（`/account`）→ 个人 API Token 创建）；`<project-slug>` 通过 `X-LO-Project` 请求头发送。`lazy-observe mcp` 在启动时拒绝非 `lou_` 的 Token，不会等到第一次工具调用才收到 `403`。
+MCP（`lazy-observe mcp`）使用相同的 DSN 形状，推荐通过环境变量 `LO_MCP_DSN` 或 `--dsn-file` 传入（使用 `--dsn` 会向 stderr 输出警告，因为命令行参数会在进程列表中暴露 `lou_` Token）。其中 `<token>` 必须是 `lou_...` 前缀的用户 API Token（在 Web UI 右上角用户菜单“账户设置”（`/account`）→ 个人 API Token 创建），`<project-slug>` 通过 `X-LO-Project` 请求头发送。`lazy-observe mcp` 在启动时拒绝非 `lou_` 的 Token，不会等到第一次工具调用才收到 `403`。
 
 #### 统一摄入限速与背压契约
 
@@ -163,7 +163,7 @@ Replay 与 Profile 在请求体上限之后按从细到粗的顺序检查配额�
 
 说明：
 
-- `v0.1.0` 是协议 **v0** 下的首个正式发布版本，配套本仓库 `sdk/{go,node,browser,python}` 中全部四个 `0.1.0` 版本 SDK；`dev` 对应协议 **v0** 下尚未发布的 `main` 分支开发基线（`main.Version=dev`）。
+- `v0.1.0` 是协议 **v0** 下的首个预览发布版本，配套本仓库 `sdk/{go,node,browser,python}` 中全部四个 `0.1.0` 版本 SDK；`dev` 对应协议 **v0** 下尚未发布的 `main` 分支开发基线（`main.Version=dev`）。
 - “已验证”代表该组合已在同一仓库提交上通过服务端构建、e2e 与对应 SDK 的测试（验证步骤见第 4 节）。
 - 本矩阵以本文档为准，随每次服务端或 SDK 发版持续更新；矩阵中未列出的组合（例如某个 SDK 发版后、服务端尚未重验证的中间态）在验证完成前一律视为未承诺。
 
@@ -173,7 +173,10 @@ SDK 运行时下限属于对外兼容面，变更需与 SDK 代码在同一个 P
 
 | SDK | 运行时要求 | 依据 |
 | --- | --- | --- |
+| Go SDK（`github.com/eimsound/lazy-observe/sdk/go`） | Go `>=1.26.0`（`sdk/go/go.mod` 中的 `go` 指令） | 与 Go 模块声明及 OpenTelemetry Go / Fiber v3 依赖一致；仓库开发与 CI 工具链为 Go 1.27.5 |
 | Node SDK（`@lazy-observe/node`） | Node.js `>=22.15`（`package.json` 的 `engines.node`） | OpenTelemetry JS 3.x / OTLP exporter 0.302.x 的 `engines.node` 均为 `>=22.15.0`；仓库开发与 CI 工具链为 Node 26.15.0 |
+| 浏览器打包插件（`@lazy-observe/bundler-plugin`） | Node.js `>=22.15`（`package.json` 的 `engines.node`） | 构建期 Vite 插件与 `lazy-observe-sourcemaps` CLI 对齐仓库 Node.js 运行时基线（`>=22.15`） |
+| Python SDK（`lazy-observe`） | Python `>=3.9`（`pyproject.toml` 的 `requires-python`） | 与包声明及 OpenTelemetry Python / `httpx` 依赖一致（实验性持续剖析需 Linux 无 GIL 的 free-threaded CPython `>=3.15t`） |
 
 ## 4. 维护规则（谁在什么时候改什么）
 
@@ -198,8 +201,6 @@ SDK 以带前缀的 tag 从本仓库发布：Go 用 `sdk/go/vX.Y.Z`（Go 嵌套�
 
 ## 5. SDK 降级守则
 
-本守则与 `sdk/AGENTS.md` 的“版本兼容与降级守则”章节保持一致。
-
 当 SDK 向服务端上报数据、而服务端出现以下任一情况时：
 
 - 私有 ingest 端点返回 404 / 4xx（端点不存在、被移除、鉴权被拒等）；
@@ -213,11 +214,11 @@ SDK 必须遵守以下四条：
 3. **绝不抛错**：降级不得向应用代码抛出异常、不得中断业务线程、不得改变上层业务行为；
 4. **向后兼容新服务端**：SDK 必须忽略响应中一切未知字段（向前兼容），仅解析自己认识的结构。
 
-本守则只针对应用运行时里的 SDK。`POST /api/releases/:release/sourcemaps` 是私有上传端点（§2.1），调用方是构建期工具（bundler-plugin 的 Vite 插件与 `lazy-observe-sourcemaps` CLI），不适用静默降级：配置了 DSN 而上传失败（含 4xx）时 Vite 构建失败、CLI 非零退出；未配置 DSN 时警告并跳过。
+本守则只针对应用运行时里的 SDK。`POST /api/releases/:release/sourcemaps` 是私有上传端点（第 2.1 节），调用方是构建期工具（bundler-plugin 的 Vite 插件与 `lazy-observe-sourcemaps` CLI），不适用静默降级：配置了 DSN 而上传失败（含 4xx）时 Vite 构建失败、CLI 非零退出；未配置 DSN 时警告并跳过。
 
 服务端侧的现状：`POST /api/events/vitals`（指标名）与 `POST /api/events/diagnostics`（`signal` / `reason`）都实现了对未知枚举值的宽容。它们遇到本服务端不认识的值时不整批拒绝，而是跳过该条、在响应的 `rejected` 字段里计数，并写入同批的已知值（`accepted` 计数）；实现了部分接受的服务端不会因为某个新枚举值就连带丢掉同一批里的已知值。
 
-**新 SDK 配旧服务端的代价**：browser SDK 的 `vitals` signal 与 `server_rejected` reason 是本轮新增的枚举值。尚未实现部分接受的旧服务端会把含这两个值的 diagnostics 批次整批返回 `422`，后果不止是丢新增的那几条，同批里服务端本来认识的诊断（例如 `error` signal / `queue_full` reason）也会一并被拒。SDK 侧的处理是：该批留在 `diagnostics` 队列里按有限重试预算（`maxAttempts`，指数退避）反复重投，预算耗尽后整批丢弃；丢弃时 `droppedTelemetry` 按该批条数累加，并记一条 signal 为 `diagnostic`、reason 为 `retry_exhausted` 的本地丢弃（该丢弃不再递归上报 diagnostics），全程只输出 `console.warn`，不抛错、不影响业务。在新服务端上则只会跳过未知值并计数，同批已知诊断照常写入，`rejected > 0` 不是降级原因。
+**新 SDK 配旧服务端的代价**：以包含较新枚举值（例如 `vitals` signal 或 `server_rejected` reason）的 diagnostics 批次为例。尚未实现部分接受的旧服务端会将整批请求返回 HTTP `422`，导致同批里原本受支持的诊断（例如 `error` signal 或 `queue_full` reason）一并被拒。Browser SDK 将 HTTP `422` 视为不可重试的 `server_rejected`，立即丢弃该批而不再重试：它会按该批条数累加 `droppedTelemetry`，以 `console.warn` 记录这次本地 `diagnostic` 丢弃（不再递归上报到 `/api/events/diagnostics`），绝不抛错，也不影响业务代码。面对支持部分接受的服务端时，未知值只会被跳过并计数，同批已知诊断照常写入，`rejected > 0` 不会触发降级。
 
 无论哪个端点，结构性错误（缺 `page`、空指标名、非法时间戳、空 `signal` / `reason`、`service` 超长、`dropped` 非正）都按整批 `422` 处理，不做部分写入。
 
