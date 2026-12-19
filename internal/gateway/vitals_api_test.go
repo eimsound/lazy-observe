@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -694,5 +695,38 @@ func TestPerformanceVitalsUpstreamErrorIsSanitized(t *testing.T) {
 	}
 	if strings.Contains(string(body), "10.0.0.9") || strings.Contains(string(body), upstream.URL) {
 		t.Fatalf("upstream address leaked in 502 body: %s", body)
+	}
+}
+
+func TestVitalUAConformanceWithSharedCorpus(t *testing.T) {
+	raw, err := os.ReadFile("../../sdk/testdata/vitals/ua_cases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name          string `json:"name"`
+		UserAgent     string `json:"user_agent"`
+		DeviceType    string `json:"device_type"`
+		BrowserFamily string `json:"browser_family"`
+		OSFamily      string `json:"os_family"`
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	if len(cases) == 0 {
+		t.Fatal("empty ua_cases.json")
+	}
+	for _, tc := range cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			if got := detectVitalDeviceTypeFromUA(tc.UserAgent); got != tc.DeviceType {
+				t.Errorf("device_type=%q want %q (ua=%q)", got, tc.DeviceType, tc.UserAgent)
+			}
+			if got := detectVitalBrowserFamilyFromUA(tc.UserAgent); got != tc.BrowserFamily {
+				t.Errorf("browser_family=%q want %q (ua=%q)", got, tc.BrowserFamily, tc.UserAgent)
+			}
+			if got := detectVitalOSFamilyFromUA(tc.UserAgent); got != tc.OSFamily {
+				t.Errorf("os_family=%q want %q (ua=%q)", got, tc.OSFamily, tc.UserAgent)
+			}
+		})
 	}
 }

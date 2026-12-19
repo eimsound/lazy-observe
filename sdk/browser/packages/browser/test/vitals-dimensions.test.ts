@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Metric } from "web-vitals";
 
@@ -164,5 +166,22 @@ describe("vitals low-cardinality dimension normalization", () => {
     expect(thirdBody.vitals[0].country).toBe("DE");
 
     await client.close();
+  });
+
+  it("matches shared cross-language UA conformance corpus (sdk/testdata/vitals/ua_cases.json)", () => {
+    const corpusPath = path.resolve(__dirname, "../../../../testdata/vitals/ua_cases.json");
+    const cases = JSON.parse(readFileSync(corpusPath, "utf8")) as Array<{
+      name: string;
+      user_agent: string;
+      device_type: string;
+      browser_family: string;
+      os_family: string;
+    }>;
+    expect(cases.length).toBeGreaterThan(0);
+    for (const tc of cases) {
+      expect(detectDeviceType({ userAgent: tc.user_agent }), `${tc.name} device_type`).toBe(tc.device_type);
+      expect(detectBrowserFamily({ userAgent: tc.user_agent }), `${tc.name} browser_family`).toBe(tc.browser_family);
+      expect(detectOSFamily({ userAgent: tc.user_agent }), `${tc.name} os_family`).toBe(tc.os_family);
+    }
   });
 });

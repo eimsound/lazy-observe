@@ -1,0 +1,72 @@
+[
+  {
+    "name": "windows_legacy_microsoft_edge",
+    "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/70.0.3538.102 Safari/537.36 Microsoft Edge/18.19041",
+    "device_type": "desktop",
+    "browser_family": "edge",
+    "os_family": "windows"
+  },
+  {
+    "name": "windows_phone_microsoft_lumia",
+    "user_agent": "Mozilla/5.0 (Windows Phone 10.0; Android 6.0.1; Microsoft; Lumia 950) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/52.0.2743.116 Mobile Safari/537.36 Edge/15.15254",
+    "device_type": "mobile",
+    "browser_family": "edge",
+    "os_family": "android"
+  },
+  {
+    "name": "android_crosswalk_webview_mobile",
+    "user_agent": "Mozilla/5.0 (Linux; Android 8.1.0; Nexus 5X) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/53.0.2785.143 Crosswalk/23.53.589.4 Mobile Safari/537.36",
+    "device_type": "mobile",
+    "browser_family": "chrome",
+    "os_family": "android"
+  },
+  {
+    "name": "microsoft_bot_without_windows_token",
+    "user_agent": "MicrosoftPreview/2.0 (+https://www.microsoft.com)",
+    "device_type": "unknown",
+    "browser_family": "other",
+    "os_family": "other"
+  },
+  {
+    "name": "chromeos_x86_64_chromebook",
+    "user_agent": "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    "device_type": "desktop",
+    "browser_family": "chrome",
+    "os_family": "chromeos"
+  },
+  {
+    "name": "macos_safari_desktop",
+    "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15",
+    "device_type": "desktop",
+    "browser_family": "safari",
+    "os_family": "macos"
+  },
+  {
+    "name": "ios_iphone_safari",
+    "user_agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+    "device_type": "mobile",
+    "browser_family": "safari",
+    "os_family": "ios"
+  },
+  {
+    "name": "android_tablet_no_mobile_token",
+    "user_agent": "Mozilla/5.0 (Linux; Android 13; SM-X900) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    "device_type": "tablet",
+    "browser_family": "chrome",
+    "os_family": "android"
+  },
+  {
+    "name": "linux_firefox_desktop",
+    "user_agent": "Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0",
+    "device_type": "desktop",
+    "browser_family": "firefox",
+    "os_family": "linux"
+  },
+  {
+    "name": "knowledge_substring_not_edge",
+    "user_agent": "Knowledge/1.0 (+https://example.org)",
+    "device_type": "unknown",
+    "browser_family": "other",
+    "os_family": "other"
+  }
+]
