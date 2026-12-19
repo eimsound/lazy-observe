@@ -36,6 +36,22 @@ describe("parseV8Stack", () => {
     ]);
     expect(frames[0]?.colno).toBeUndefined();
   });
+
+  it("parses adversarial multi-line error stacks in linear time without ReDoS backtracking", () => {
+    const adversarialLine = `    at ${" ".repeat(1_800)}unterminated`;
+    const hugeLine = `    at ${" ".repeat(50_000)}unterminated`;
+    const stack = [
+      `Error: bad input\n${adversarialLine}\n${hugeLine}`,
+      "    at realFrame (/srv/app/index.js:15:3)",
+    ].join("\n");
+    const started = performance.now();
+    const frames = parseV8Stack(stack);
+    const elapsedMs = performance.now() - started;
+    expect(frames).toEqual([
+      expect.objectContaining({ function: "realFrame", filename: "/srv/app/index.js", lineno: 15, colno: 3 }),
+    ]);
+    expect(elapsedMs).toBeLessThan(50);
+  });
 });
 
 describe("sanitize pipeline and errorEvent budget", () => {

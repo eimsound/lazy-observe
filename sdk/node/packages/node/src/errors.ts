@@ -33,7 +33,74 @@ export interface ErrorEvent {
   url?: string;
 }
 
-const framePattern = /^\s*at\s+(?:(async)\s+)?(?:(.*?)\s+\()?((?:file:\/\/)?[^()]+?):(\d+)(?::(\d+))?\)?$/;
+const MAX_STACK_LINE_LENGTH = 4_096;
+const MAX_SCANNED_STACK_LINES = 512;
+
+function isAsciiDigits(value: string): boolean {
+  if (value.length === 0) return false;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 48 || code > 57) return false;
+  }
+  return true;
+}
+
+function parseTrailingLocation(location: string): { rawFile: string; lineno: number; colno?: number } | undefined {
+  const lastColon = location.lastIndexOf(":");
+  if (lastColon <= 0) return undefined;
+  const tail = location.slice(lastColon + 1);
+  if (!isAsciiDigits(tail)) return undefined;
+
+  const prevColon = location.lastIndexOf(":", lastColon - 1);
+  if (prevColon > 0) {
+    const middle = location.slice(prevColon + 1, lastColon);
+    if (isAsciiDigits(middle)) {
+      const rawFile = location.slice(0, prevColon);
+      if (!rawFile || rawFile.includes("(") || rawFile.includes(")")) return undefined;
+      return { rawFile, lineno: Number(middle), colno: Number(tail) };
+    }
+  }
+
+  const rawFile = location.slice(0, lastColon);
+  if (!rawFile || rawFile.includes("(") || rawFile.includes(")")) return undefined;
+  return { rawFile, lineno: Number(tail) };
+}
+
+function parseV8FrameLine(rawLine: string): { isAsync: boolean; fnName?: string; rawFile: string; lineno: number; colno?: number } | undefined {
+  const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+  if (line.length > MAX_STACK_LINE_LENGTH) return undefined;
+  const trimmedStart = line.trimStart();
+  if (!trimmedStart.startsWith("at") || trimmedStart.length <= 2) return undefined;
+  const afterAt = trimmedStart[2]!;
+  if (afterAt !== " " && afterAt !== "\t") return undefined;
+
+  let rest = trimmedStart.slice(3).trimStart();
+  if (!rest) return undefined;
+
+  let isAsync = false;
+  if (rest.startsWith("async") && rest.length > 5 && (rest[5] === " " || rest[5] === "\t")) {
+    isAsync = true;
+    rest = rest.slice(6).trimStart();
+  }
+
+  let fnName: string | undefined;
+  let location = rest;
+  if (rest.endsWith(")")) {
+    const openParen = rest.lastIndexOf("(");
+    if (openParen > 0 && (rest[openParen - 1] === " " || rest[openParen - 1] === "\t")) {
+      let fnEnd = openParen - 1;
+      while (fnEnd > 0 && (rest[fnEnd - 1] === " " || rest[fnEnd - 1] === "\t")) fnEnd--;
+      if (fnEnd > 0) {
+        fnName = rest.slice(0, fnEnd);
+        location = rest.slice(openParen + 1, -1);
+      }
+    }
+  }
+
+  const parsedLoc = parseTrailingLocation(location);
+  if (!parsedLoc) return undefined;
+  return { isAsync, fnName, ...parsedLoc };
+}
 
 function decodeFilePath(rawFile: string): string {
   if (!rawFile.startsWith("file://")) return rawFile;
@@ -89,18 +156,20 @@ export function formatNonError(value: unknown): string {
 export function parseV8Stack(stack?: string): StackFrame[] {
   if (!stack) return [];
   const frames: StackFrame[] = [];
-  for (const line of stack.split("\n").slice(1)) {
-    const match = framePattern.exec(line);
-    if (!match) continue;
-    const rawFile = match[3]!.trim();
+  const lines = stack.split("\n");
+  const limit = Math.min(lines.length, MAX_SCANNED_STACK_LINES + 1);
+  for (let i = 1; i < limit; i++) {
+    const parsed = parseV8FrameLine(lines[i]!);
+    if (!parsed) continue;
+    const rawFile = parsed.rawFile.trim();
     const filename = decodeFilePath(rawFile);
-    const fn = `${match[1] ? "async " : ""}${match[2] || "<anonymous>"}`;
+    const fn = `${parsed.isAsync ? "async " : ""}${parsed.fnName || "<anonymous>"}`;
     const moduleMatch = /node_modules\/(?:@([^/]+)\/)?([^/]+)/.exec(filename);
-    const colno = match[5] !== undefined ? Number(match[5]) : undefined;
+    const colno = parsed.colno;
     frames.push({
       function: fn,
       filename,
-      lineno: Number(match[4]),
+      lineno: parsed.lineno,
       ...(colno !== undefined ? { colno } : {}),
       abs_path: filename,
       ...(moduleMatch ? { module: moduleMatch[1] ? `@${moduleMatch[1]}/${moduleMatch[2]}` : moduleMatch[2] } : {}),
