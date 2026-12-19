@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -166,13 +167,22 @@ func (m *aiManager) startSyncLoop() {
 				case <-stopCh:
 					return
 				case <-ticker.C:
-					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-					m.refreshFromStore(ctx)
-					cancel()
+					m.runSyncTick()
 				}
 			}
 		}()
 	})
+}
+
+func (m *aiManager) runSyncTick() {
+	defer func() {
+		if r := recover(); r != nil && m.logger != nil {
+			m.logger.Error("AI settings sync loop recovered from panic", "panic", r, "stack", string(debug.Stack()))
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	m.refreshFromStore(ctx)
 }
 
 // Close stops the background HA sync loop and waits for it to exit.

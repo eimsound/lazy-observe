@@ -554,3 +554,51 @@ func TestReconcilerEventDrivenWakeupBackoffRetryAndClosedLoopStatus(t *testing.T
 		t.Fatal("RunReconciler did not stop on context cancellation")
 	}
 }
+
+func TestReconcilerRecoversFromPanicAndRetries(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store := openTestStore(t)
+	if _, err := store.CreateProject(ctx, "PanicProj", "panic-proj"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateScrapeTarget(ctx, meta.ScrapeTargetCreate{
+		ProjectSlug: "panic-proj", Name: "node", URL: "http://127.0.0.1:9100/metrics", Interval: "15s",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	cfgPath := filepath.Join(t.TempDir(), "scrape.yml")
+	svc := NewService(Config{
+		Store:          store,
+		ConfigPath:     cfgPath,
+		RetryBaseDelay: 15 * time.Millisecond,
+		RetryMaxDelay:  50 * time.Millisecond,
+		Reload: func() error {
+			if calls.Add(1) == 1 {
+				panic("simulated reload panic")
+			}
+			return nil
+		},
+	})
+	svc.bumpDesiredRevision()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		svc.RunReconciler(ctx, nil, 20*time.Millisecond)
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if calls.Load() >= 2 && svc.Status().InSync {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if calls.Load() < 2 || !svc.Status().InSync {
+		t.Fatalf("reconciler did not recover and retry after panic: calls=%d status=%+v", calls.Load(), svc.Status())
+	}
+	cancel()
+	<-done
+}

@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,6 +48,7 @@ const (
 	DefaultManualTimeout   = 60 * time.Second
 	DefaultEvidenceWait    = 5 * time.Second
 	DefaultMaxErrorLine    = 4 << 20
+	maxTrackedIssueEpochs  = 8192
 )
 
 var (
@@ -337,6 +339,21 @@ func (s *Service) isInFlight(key issueKey) bool {
 	return ok
 }
 
+func (s *Service) pruneIdleEpochsLocked() {
+	if len(s.epochs) <= maxTrackedIssueEpochs {
+		return
+	}
+	for k := range s.epochs {
+		if _, active := s.flights[k]; active {
+			continue
+		}
+		delete(s.epochs, k)
+		if len(s.epochs) <= maxTrackedIssueEpochs {
+			return
+		}
+	}
+}
+
 // acquireIssueLock serializes analyses for the same (projectID, issueID) and
 // advances the monotonic claim_epoch used to fence publication.
 func (s *Service) acquireIssueLock(ctx context.Context, key issueKey) (uint64, func(), error) {
@@ -354,6 +371,7 @@ func (s *Service) acquireIssueLock(ctx context.Context, key issueKey) (uint64, f
 		slot.refs--
 		if slot.refs == 0 && s.flights[key] == slot {
 			delete(s.flights, key)
+			s.pruneIdleEpochsLocked()
 		}
 		s.flightMu.Unlock()
 	}
@@ -394,6 +412,7 @@ func (s *Service) tryAcquireIssueLock(key issueKey) (uint64, func(), bool) {
 		slot.refs--
 		if slot.refs == 0 && s.flights[key] == slot {
 			delete(s.flights, key)
+			s.pruneIdleEpochsLocked()
 		}
 		s.flightMu.Unlock()
 	}
@@ -560,6 +579,17 @@ func (s *Service) run(ctx context.Context) {
 }
 
 func (s *Service) process(ctx context.Context, next job) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.logger.Error(
+				"issue AI worker recovered from panic",
+				"project_id", next.projectID,
+				"issue_id", next.issueID,
+				"panic", r,
+				"stack", string(debug.Stack()),
+			)
+		}
+	}()
 	snap := s.clientSnapshot()
 	if !snap.Enabled || snap.Client == nil {
 		return
