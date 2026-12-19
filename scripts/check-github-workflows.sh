@@ -3,6 +3,14 @@ set -euo pipefail
 
 # 静态校验 .github/workflows：不需要 runner，CI 的 go job 与本地 mise run workflow-check 都跑它。
 
+tmp_fixtures=()
+cleanup_fixtures() {
+  if ((${#tmp_fixtures[@]} > 0)); then
+    rm -rf -- "${tmp_fixtures[@]}"
+  fi
+}
+trap cleanup_fixtures EXIT
+
 shopt -s nullglob
 workflows=(.github/workflows/*.yml .github/workflows/*.yaml)
 if ((${#workflows[@]} == 0)); then
@@ -69,6 +77,7 @@ unpinned_uses() {
   return 0
 }
 pin_fixture=$(mktemp -d)
+tmp_fixtures+=("$pin_fixture")
 cat >"$pin_fixture/bad.yml" <<'EOF'
       - uses: actions/checkout@v4
       - { uses: actions/setup-go@v5 }
@@ -139,6 +148,7 @@ deprecated_uses() {
   return 0
 }
 deprecated_fixture=$(mktemp)
+tmp_fixtures+=("$deprecated_fixture")
 cat >"$deprecated_fixture" <<'EOF'
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
       # - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
@@ -459,6 +469,7 @@ bare_mise_exec() {
 }
 
 bare_mise_fixture=$(mktemp -d)
+tmp_fixtures+=("$bare_mise_fixture")
 cat >"$bare_mise_fixture/bad.yml" <<'EOF'
 jobs:
   x:
@@ -917,6 +928,7 @@ buildkit_gha_cache_to() {
 }
 
 buildkit_gha_fixture=$(mktemp -d)
+tmp_fixtures+=("$buildkit_gha_fixture")
 cat >"$buildkit_gha_fixture/bad.yml" <<'EOF'
 jobs:
   x:
@@ -996,6 +1008,7 @@ release_job() {
 
 # 定位器自测：只用一段假 workflow 证明截取确实按 job 边界停下来。
 job_fixture=$(mktemp)
+tmp_fixtures+=("$job_fixture")
 cat >"$job_fixture" <<'JOBFIXTURE'
 jobs:
   docker:

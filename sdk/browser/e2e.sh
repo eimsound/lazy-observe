@@ -38,6 +38,8 @@ TOKEN=${LO_E2E_TOKEN}
 PASSWORD=${LO_E2E_ADMIN_PASSWORD}
 
 cleanup() {
+	trap '' HUP INT TERM
+	trap - EXIT
 	if [ -n "$CPU_LOAD_PID" ]; then
 		kill -TERM "$CPU_LOAD_PID" 2>/dev/null || true
 		wait "$CPU_LOAD_PID" 2>/dev/null || true
@@ -64,7 +66,10 @@ cleanup() {
 		rm -rf "$WORK"
 	fi
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 need() {
 	command -v "$1" >/dev/null 2>&1 || {

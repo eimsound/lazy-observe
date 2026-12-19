@@ -74,7 +74,9 @@ case $sdk in
     mise run --skip-tools sdk-go
     bash scripts/check-go-licenses.sh --sdk-go-only
     if [[ $publish == 1 ]]; then
-      (cd "$(mktemp -d)" && GOPROXY=https://proxy.golang.org go list -m "$module_path@v$version")
+      tmp_mod=$(mktemp -d)
+      trap 'rm -rf "$tmp_mod"' EXIT
+      (cd "$tmp_mod" && GOPROXY=https://proxy.golang.org go list -m "$module_path@v$version")
       printf 'DONE: %s@v%s is available from proxy.golang.org\n' "$module_path" "$version"
     else
       printf 'DRY RUN: Go module %s@v%s is delivered by the tag\n' "$module_path" "$version"

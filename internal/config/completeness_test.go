@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/spf13/pflag"
+	"gopkg.in/yaml.v3"
 )
 
 type reflectedConfigField struct {
@@ -463,5 +464,69 @@ func TestExplicitTopologyAndHalfHAFailClosed(t *testing.T) {
 				t.Fatalf("Validate() err=%v, want substring %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestConfigExampleYAMLCompleteness(t *testing.T) {
+	examplePath := filepath.Join("..", "..", "config.example.yaml")
+	raw, err := os.ReadFile(examplePath)
+	if err != nil {
+		t.Fatalf("read %s: %v", examplePath, err)
+	}
+
+	var parsed map[string]any
+	if err := yaml.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("unmarshal %s: %v", examplePath, err)
+	}
+
+	presentPaths := make(map[string]bool)
+	var collectYAML func(prefix string, m map[string]any)
+	collectYAML = func(prefix string, m map[string]any) {
+		for k, v := range m {
+			path := k
+			if prefix != "" {
+				path = prefix + "." + k
+			}
+			if sub, ok := v.(map[string]any); ok {
+				collectYAML(path, sub)
+				continue
+			}
+			presentPaths[path] = true
+		}
+	}
+	collectYAML("", parsed)
+
+	var checkStruct func(rt reflect.Type, prefix string)
+	checkStruct = func(rt reflect.Type, prefix string) {
+		for i := range rt.NumField() {
+			sf := rt.Field(i)
+			if !sf.IsExported() {
+				continue
+			}
+			tag := strings.Split(sf.Tag.Get("yaml"), ",")[0]
+			if tag == "" || tag == "-" {
+				continue
+			}
+			path := tag
+			if prefix != "" {
+				path = prefix + "." + tag
+			}
+			if sf.Type.Kind() == reflect.Struct {
+				checkStruct(sf.Type, path)
+				continue
+			}
+			if !presentPaths[path] {
+				t.Errorf("config.example.yaml is missing Config leaf field %q", path)
+			}
+		}
+	}
+	checkStruct(reflect.TypeFor[Config](), "")
+
+	loaded, _, err := Load([]string{"--config", examplePath}, mapLookup(nil))
+	if err != nil {
+		t.Fatalf("Load(%s) failed: %v", examplePath, err)
+	}
+	if err := loaded.Validate(); err != nil {
+		t.Fatalf("Validate(%s) failed: %v", examplePath, err)
 	}
 }

@@ -166,6 +166,10 @@ security:
   # Mark session and CSRF cookies Secure. Enable when TLS terminates at an
   # Ingress or reverse proxy in front of lazy-observe.
   sessionSecureCookie: false
+  # Explicit reverse proxy or Ingress controller IPs/CIDRs trusted to supply
+  # X-Forwarded-For for client IP rate limiting (server: security.trusted_proxies).
+  # Empty trusts direct peer addresses only.
+  trustedProxies: []
 
 automountServiceAccountToken: false
 

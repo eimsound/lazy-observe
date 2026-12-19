@@ -26,6 +26,8 @@ ADMIN_PASSWORD=${LO_E2E_ADMIN_PASSWORD}
 # The journey does not turn on continuous profiling: it is experimental and only samples on
 # Linux + free-threaded CPython 3.15t (see docs/sdk/python.md#continuous-profiling).
 cleanup() {
+	trap '' HUP INT TERM
+	trap - EXIT
 	if [ -n "$EXAMPLE_PID" ]; then
 		kill -TERM "$EXAMPLE_PID" 2>/dev/null || true
 		wait "$EXAMPLE_PID" 2>/dev/null || true
@@ -36,7 +38,10 @@ cleanup() {
 		rm -rf "$WORK"
 	fi
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 need() {
 	command -v "$1" >/dev/null 2>&1 || {
