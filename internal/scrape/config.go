@@ -205,6 +205,17 @@ func (s *Service) Create(ctx context.Context, slug string, in Input) (meta.Scrap
 }
 
 func (s *Service) Update(ctx context.Context, slug string, id int, in Input) (meta.ScrapeTargetView, error) {
+	if in.Name != "" && strings.TrimSpace(in.Name) == "" {
+		return meta.ScrapeTargetView{}, fmt.Errorf("%w: name is required", ErrInvalidTarget)
+	}
+	if in.URL != "" && strings.TrimSpace(in.URL) == "" {
+		return meta.ScrapeTargetView{}, fmt.Errorf("%w: url is required", ErrInvalidTarget)
+	}
+	preNormalized, err := s.validateAndNormalizeWithOptions(ctx, in, true, strings.TrimSpace(in.URL) != "")
+	if err != nil {
+		return meta.ScrapeTargetView{}, err
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -221,21 +232,21 @@ func (s *Service) Update(ctx context.Context, slug string, id int, in Input) (me
 				Enabled:  &current.Enabled,
 			}
 			if in.Name != "" {
-				merged.Name = in.Name
+				merged.Name = preNormalized.Name
 			}
 			if in.URL != "" {
-				merged.URL = in.URL
+				merged.URL = preNormalized.URL
 			}
 			if in.Interval != "" {
-				merged.Interval = in.Interval
+				merged.Interval = preNormalized.Interval
 			}
 			if in.Labels != nil {
-				merged.Labels = in.Labels
+				merged.Labels = preNormalized.Labels
 			}
 			if in.Enabled != nil {
 				merged.Enabled = in.Enabled
 			}
-			normalized, validateErr := s.validateAndNormalize(ctx, merged, false)
+			normalized, validateErr := s.validateAndNormalizeWithOptions(ctx, merged, false, false)
 			if validateErr != nil {
 				return meta.ScrapeTargetUpdate{}, validateErr
 			}
@@ -311,6 +322,15 @@ func (s *Service) validate(in Input, partial bool) error {
 }
 
 func (s *Service) validateAndNormalize(ctx context.Context, in Input, partial bool) (Input, error) {
+	return s.validateAndNormalizeWithOptions(ctx, in, partial, true)
+}
+
+func (s *Service) validateAndNormalizeWithOptions(
+	ctx context.Context,
+	in Input,
+	partial bool,
+	resolveDNS bool,
+) (Input, error) {
 	out := Input{
 		Name:    strings.TrimSpace(in.Name),
 		URL:     strings.TrimSpace(in.URL),
@@ -333,8 +353,18 @@ func (s *Service) validateAndNormalize(ctx context.Context, in Input, partial bo
 		if _, forbidden := s.blockedHostPorts[hostPortKey(u.Hostname(), port)]; forbidden {
 			return Input{}, fmt.Errorf("%w: target endpoint is reserved by platform", ErrInvalidTarget)
 		}
-		if err := s.validateTargetDestination(ctx, u, port); err != nil {
-			return Input{}, err
+		if resolveDNS {
+			if err := s.validateTargetDestination(ctx, u, port); err != nil {
+				return Input{}, err
+			}
+		} else {
+			host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+			if outbound.IsCloudMetadataHostname(host) {
+				return Input{}, fmt.Errorf("%w: target host %q is blocked by outbound policy", ErrInvalidTarget, host)
+			}
+			if _, err := outbound.ValidateURL(u.String(), s.outboundPolicy); err != nil {
+				return Input{}, fmt.Errorf("%w: %w", ErrInvalidTarget, err)
+			}
 		}
 		out.URL = u.String()
 	}

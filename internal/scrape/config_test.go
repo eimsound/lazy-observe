@@ -602,3 +602,99 @@ func TestReconcilerRecoversFromPanicAndRetries(t *testing.T) {
 	cancel()
 	<-done
 }
+
+type blockingTestResolver struct {
+	calls   atomic.Int32
+	entered chan struct{}
+	release chan struct{}
+	fail    atomic.Bool
+}
+
+func (r *blockingTestResolver) LookupNetIP(ctx context.Context, _, _ string) ([]netip.Addr, error) {
+	r.calls.Add(1)
+	if r.fail.Load() {
+		return nil, errors.New("dns offline")
+	}
+	if r.entered != nil {
+		select {
+		case r.entered <- struct{}{}:
+		default:
+		}
+	}
+	if r.release != nil {
+		select {
+		case <-r.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+}
+
+func TestUpdateWithoutURLChangeSkipsDNSAndURLChangeResolvesOutsideDBTx(t *testing.T) {
+	ctx := context.Background()
+	store := openTestStore(t)
+	if _, err := store.CreateProject(ctx, "DNSProj", "dns-proj"); err != nil {
+		t.Fatal(err)
+	}
+	res := &blockingTestResolver{}
+	svc := NewService(Config{
+		Store:      store,
+		ConfigPath: filepath.Join(t.TempDir(), "scrape.yml"),
+		Resolver:   res,
+	})
+	created, err := svc.Create(ctx, "dns-proj", Input{
+		Name: "app", URL: "http://metrics.example.com:9100/metrics", Interval: "15s",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.calls.Load() != 1 {
+		t.Fatalf("create DNS calls=%d want 1", res.calls.Load())
+	}
+
+	// 1. Toggling enabled or renaming without touching URL must not re-run DNS (and must succeed even if DNS is down).
+	res.fail.Store(true)
+	disabled := false
+	if _, err := svc.Update(ctx, "dns-proj", created.ID, Input{Name: "app-v2", Enabled: &disabled}); err != nil {
+		t.Fatalf("Update without URL change failed when DNS offline: %v", err)
+	}
+	if res.calls.Load() != 1 {
+		t.Fatalf("Update without URL change performed unexpected DNS lookup: calls=%d", res.calls.Load())
+	}
+
+	// 2. Updating URL must resolve DNS outside the single-connection SQLite transaction so concurrent DB reads do not block.
+	res.fail.Store(false)
+	res.entered = make(chan struct{}, 1)
+	res.release = make(chan struct{})
+	updateDone := make(chan error, 1)
+	go func() {
+		_, uErr := svc.Update(ctx, "dns-proj", created.ID, Input{URL: "http://metrics2.example.com:9100/metrics"})
+		updateDone <- uErr
+	}()
+	select {
+	case <-res.entered:
+	case <-time.After(time.Second):
+		t.Fatal("Update did not reach DNS lookup")
+	}
+
+	readDone := make(chan error, 1)
+	go func() {
+		_, rErr := svc.List(ctx, "dns-proj")
+		readDone <- rErr
+	}()
+	select {
+	case rErr := <-readDone:
+		if rErr != nil {
+			t.Fatalf("concurrent List failed: %v", rErr)
+		}
+	case <-time.After(200 * time.Millisecond):
+		close(res.release)
+		<-updateDone
+		t.Fatal("SQLite DB connection was locked while Update waited on network DNS lookup")
+	}
+	close(res.release)
+	if uErr := <-updateDone; uErr != nil {
+		t.Fatalf("Update URL failed: %v", uErr)
+	}
+}

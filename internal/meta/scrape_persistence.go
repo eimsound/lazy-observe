@@ -2,9 +2,12 @@ package meta
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"time"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/eimsound/lazy-observe/internal/db/ent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/project"
 	"github.com/eimsound/lazy-observe/internal/db/ent/scrapetarget"
@@ -70,6 +73,18 @@ func (s *Store) CreateScrapeTarget(ctx context.Context, input ScrapeTargetCreate
 	return s.CreateScrapeTargetWithLimit(ctx, input, 0)
 }
 
+func (s *Store) beginScrapeTx(ctx context.Context) (*sql.Tx, *dbent.Client, error) {
+	sqlTx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	txClient := dbent.NewClient(dbent.Driver(&sqlTxDriver{
+		Conn:    entsql.Conn{ExecQuerier: sqlTx},
+		dialect: s.dialect,
+	}))
+	return sqlTx, txClient, nil
+}
+
 // CreateScrapeTargetWithLimit creates a scrape target inside a transaction,
 // optionally enforcing a per-project target count limit under row lock.
 func (s *Store) CreateScrapeTargetWithLimit(
@@ -77,11 +92,22 @@ func (s *Store) CreateScrapeTargetWithLimit(
 	input ScrapeTargetCreate,
 	maxTargets int,
 ) (ScrapeTargetView, error) {
-	tx, err := s.client.Tx(ctx)
+	sqlTx, tx, err := s.beginScrapeTx(ctx)
 	if err != nil {
 		return ScrapeTargetView{}, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { _ = sqlTx.Rollback() }()
+
+	if s.dialect == dialect.Postgres {
+		var lockedProjectID int
+		if lockErr := sqlTx.QueryRowContext(
+			ctx,
+			`SELECT id FROM projects WHERE slug = $1 FOR UPDATE`,
+			input.ProjectSlug,
+		).Scan(&lockedProjectID); lockErr != nil && !errors.Is(lockErr, sql.ErrNoRows) {
+			return ScrapeTargetView{}, lockErr
+		}
+	}
 
 	projectRow, err := tx.Project.Query().Where(project.SlugEQ(input.ProjectSlug)).Only(ctx)
 	if err != nil {
@@ -113,7 +139,7 @@ func (s *Store) CreateScrapeTargetWithLimit(
 	if err != nil {
 		return ScrapeTargetView{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := sqlTx.Commit(); err != nil {
 		return ScrapeTargetView{}, err
 	}
 	row.Edges.Project = projectRow
@@ -146,11 +172,23 @@ func (s *Store) UpdateScrapeTargetAtomic(
 	id int,
 	mutate func(ScrapeTargetView) (ScrapeTargetUpdate, error),
 ) (ScrapeTargetView, ScrapeTargetView, error) {
-	tx, err := s.client.Tx(ctx)
+	sqlTx, tx, err := s.beginScrapeTx(ctx)
 	if err != nil {
 		return ScrapeTargetView{}, ScrapeTargetView{}, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { _ = sqlTx.Rollback() }()
+
+	if s.dialect == dialect.Postgres {
+		var lockedID int
+		if lockErr := sqlTx.QueryRowContext(
+			ctx,
+			`SELECT st.id FROM scrape_targets AS st JOIN projects AS p ON p.id = st.project_id WHERE st.id = $1 AND p.slug = $2 FOR UPDATE OF st`,
+			id,
+			projectSlug,
+		).Scan(&lockedID); lockErr != nil && !errors.Is(lockErr, sql.ErrNoRows) {
+			return ScrapeTargetView{}, ScrapeTargetView{}, lockErr
+		}
+	}
 
 	row, err := tx.ScrapeTarget.Query().
 		Where(scrapetarget.IDEQ(id), scrapetarget.HasProjectWith(project.SlugEQ(projectSlug))).
@@ -191,7 +229,7 @@ func (s *Store) UpdateScrapeTargetAtomic(
 	if err != nil {
 		return ScrapeTargetView{}, ScrapeTargetView{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := sqlTx.Commit(); err != nil {
 		return ScrapeTargetView{}, ScrapeTargetView{}, err
 	}
 	saved.Edges.Project = projectRow
