@@ -353,7 +353,7 @@ rm -f /run/lazy-observe-new-password
 | Signal | Behavior |
 | --- | --- |
 | `SIGUSR1` | Sets `/readyz` to `503` (`not_ready`) and closes long-lived streams such as Live Tail while keeping the listener open for in-flight requests. Use this signal during load-balancer drain windows. |
-| `SIGTERM` / `SIGINT` | Starts full shutdown. If `SIGUSR1` was not received earlier, the gateway keeps listening for `250ms` so probes observe `503`. It then flushes the self-monitoring SDK, finishes in-flight requests and closes the Error Inbox within `process.drain_timeout` (default `20s`), and instructs the supervisor to stop `vmagent` first and then shut down the three embedded Victoria storage processes within `process.shutdown_timeout` (default `15s`). |
+| `SIGTERM` / `SIGINT` | Starts full shutdown. If `SIGUSR1` was not received earlier, the gateway keeps listening for `250ms` so probes observe `503`. It then flushes the self-monitoring SDK, finishes in-flight requests and closes the Error Inbox within `process.drain_timeout` (default `20s`), stops background services such as alert evaluation, and instructs the supervisor to stop `vmagent` first and then shut down the three embedded Victoria storage processes within `process.shutdown_timeout` (default `15s`). |
 
 Set orchestrator stop grace periods (`stop_grace_period` in Docker Compose, `terminationGracePeriodSeconds` in Kubernetes, and `TimeoutStopSec` in systemd) to at least `45s` to cover the pre-stop drain window, `drain_timeout`, and `shutdown_timeout`.
 

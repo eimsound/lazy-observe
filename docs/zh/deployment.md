@@ -583,7 +583,7 @@ PR CI 采用增量执行：`changes` 任务按 diff 分类，只跑受影响的�
 ## 网络与安全说明
 
 - 默认只对外暴露 HTTP 网关端口（`:3100`，同时提供内嵌 Web UI）。可选的原生 OTLP/gRPC 端口（`:4317`）默认关闭（`otlp_grpc.enabled: false`）。严禁对外暴露内嵌子进程的本机回环端口（`18428`、`19428`、`20428`、`22428`）。
-- 配置成对的 `security.tls_cert` 与 `security.tls_key`（或 `--tls-cert` 与 `--tls-key`）可开启原生 TLS 1.2+ 终止。在 Kubernetes 环境中，建议在可信反向代理处终止 TLS，并启用 `security.session_secure_cookie: true`（对应 Helm 值 `security.sessionSecureCookie`）。如需按 `X-Forwarded-For` 计算客户端限流 IP，可通过网关 YAML 或环境变量 `LO_SECURITY_TRUSTED_PROXIES` 配置 `security.trusted_proxies`；由于 Helm Chart 通过模板生成 ConfigMap 且未暴露 `trustedProxies` 或 `extraEnv`，在 Kubernetes 中配置 `security.trusted_proxies` 需定制 Chart 模板或使用 Helm post-renderer。
+- 配置成对的 `security.tls_cert` 与 `security.tls_key`（或 `--tls-cert` 与 `--tls-key`）可开启原生 TLS 1.2+ 终止。在 Kubernetes 环境中，建议在可信反向代理处终止 TLS，并启用 `security.session_secure_cookie: true`（对应 Helm 值 `security.sessionSecureCookie`）。如需按 `X-Forwarded-For` 计算客户端限流 IP，可通过网关 YAML 或环境变量 `LO_SECURITY_TRUSTED_PROXIES` 配置 `security.trusted_proxies`（对应 Helm 值 `security.trustedProxies`）。
 - 将所有凭据视作机密：项目上报令牌（`lo_...`）、Source Map 上传令牌（`los_...`）、用户 API 令牌（`lou_...`）与会话 Cookie（`lss_...`）。含项目 Token 的 DSN 属于敏感配置，不得打印到日志或提交到仓库。
 - 互不信任的安全租户应部署各自独立的 lazy-observe 实例。
 - 多副本 Kubernetes 部署请使用 `standalone-ha` 并接入共享的 PostgreSQL、Redis、S3 与外部信号存储。
