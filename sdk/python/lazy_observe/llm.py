@@ -418,6 +418,77 @@ class _AsyncLLMByteStream(httpx.AsyncByteStream):
             self._acc.finish()
 
 
+class _ReplaySyncByteStream(httpx.SyncByteStream):
+    def __init__(
+        self,
+        prefix: t.List[bytes],
+        tail: t.Optional[t.Iterator[bytes]],
+        raw_stream: httpx.SyncByteStream,
+        deferred_exc: t.Optional[BaseException] = None,
+    ) -> None:
+        self._prefix = prefix
+        self._tail = tail
+        self._raw_stream = raw_stream
+        self._deferred_exc = deferred_exc
+
+    def __iter__(self) -> t.Iterator[bytes]:
+        for chunk in self._prefix:
+            if chunk:
+                yield chunk
+        if self._deferred_exc is not None:
+            raise self._deferred_exc
+        if self._tail is not None:
+            for chunk in self._tail:
+                yield chunk
+
+    def close(self) -> None:
+        self._raw_stream.close()
+
+
+class _ReplayAsyncByteStream(httpx.AsyncByteStream):
+    def __init__(
+        self,
+        prefix: t.List[bytes],
+        tail: t.Optional[t.AsyncIterator[bytes]],
+        raw_stream: httpx.AsyncByteStream,
+        deferred_exc: t.Optional[BaseException] = None,
+    ) -> None:
+        self._prefix = prefix
+        self._tail = tail
+        self._raw_stream = raw_stream
+        self._deferred_exc = deferred_exc
+
+    async def __aiter__(self) -> t.AsyncIterator[bytes]:
+        for chunk in self._prefix:
+            if chunk:
+                yield chunk
+        if self._deferred_exc is not None:
+            raise self._deferred_exc
+        if self._tail is not None:
+            async for chunk in self._tail:
+                yield chunk
+
+    async def aclose(self) -> None:
+        await self._raw_stream.aclose()
+
+
+def _decode_bounded_response_body(headers: httpx.Headers, raw_body: bytes) -> t.Optional[bytes]:
+    if not raw_body or len(raw_body) > LLM_BODY_INSPECTION_LIMIT:
+        return None
+    encoding = headers.get("content-encoding", "").strip().lower()
+    if not encoding or encoding == "identity":
+        return raw_body
+    probe = httpx.Response(200, headers=headers, stream=httpx.ByteStream(raw_body))
+    decoded_chunks: t.List[bytes] = []
+    total = 0
+    for chunk in probe.iter_bytes():
+        total += len(chunk)
+        if total > LLM_BODY_INSPECTION_LIMIT:
+            return None
+        decoded_chunks.append(chunk)
+    return b"".join(decoded_chunks) if decoded_chunks else None
+
+
 def _build_span_attributes(system: str, payload: dict, request_model: str, capture_content: bool) -> t.Dict[str, t.Any]:
     attrs: t.Dict[str, t.Any] = {
         GEN_AI_ATTRS["operation_name"]: "chat",
@@ -472,26 +543,65 @@ class LLMTransport(httpx.BaseTransport):
             response = self._base.handle_request(request)
             if response.status_code >= 400:
                 span.set_status(otel_trace.StatusCode.ERROR, f"HTTP {response.status_code}")
+            extensions = response.extensions if self.preserve_extensions else None
             if _is_streaming_response(response, streaming):
                 acc = _LLMStreamAccumulator(system, span, self._capture_content)
                 wrapped = httpx.Response(
                     status_code=response.status_code,
                     headers=response.headers,
                     stream=_LLMByteStream(response.stream, acc),
-                    extensions=response.extensions if self.preserve_extensions else None,
+                    extensions=extensions,
                 )
                 span_owned_by_stream = True
                 return wrapped
+            prefix_chunks: t.List[bytes] = []
+            total_raw = 0
+            stream_iter = iter(response.stream)
+            exceeded_limit = False
             try:
-                response.read()
-                body = response.content
-                if body and len(body) <= LLM_BODY_INSPECTION_LIMIT:
-                    apply_llm_response_attributes(span, system, body, self._capture_content, False)
+                for chunk in stream_iter:
+                    if chunk:
+                        prefix_chunks.append(chunk)
+                        total_raw += len(chunk)
+                        if total_raw > LLM_BODY_INSPECTION_LIMIT:
+                            exceeded_limit = True
+                            break
+            except BaseException as read_exc:
+                if isinstance(read_exc, Exception):
+                    span.record_exception(read_exc)
+                span.set_status(otel_trace.StatusCode.ERROR, str(read_exc))
+                return httpx.Response(
+                    status_code=response.status_code,
+                    headers=response.headers,
+                    stream=_ReplaySyncByteStream(
+                        prefix_chunks, None, response.stream, deferred_exc=read_exc
+                    ),
+                    extensions=extensions,
+                )
+            if exceeded_limit:
+                span.set_attribute("gen_ai.usage.missing", True)
+                return httpx.Response(
+                    status_code=response.status_code,
+                    headers=response.headers,
+                    stream=_ReplaySyncByteStream(prefix_chunks, stream_iter, response.stream),
+                    extensions=extensions,
+                )
+            raw_body = b"".join(prefix_chunks)
+            response.stream.close()
+            try:
+                decoded = _decode_bounded_response_body(response.headers, raw_body)
+                if decoded:
+                    apply_llm_response_attributes(span, system, decoded, self._capture_content, False)
                 else:
                     span.set_attribute("gen_ai.usage.missing", True)
             except Exception:  # noqa: BLE001 - parsing must not break the call
                 span.set_attribute("gen_ai.usage.missing", True)
-            return response
+            return httpx.Response(
+                status_code=response.status_code,
+                headers=response.headers,
+                stream=httpx.ByteStream(raw_body),
+                extensions=extensions,
+            )
         except BaseException as exc:
             if isinstance(exc, Exception):
                 span.record_exception(exc)
@@ -549,16 +659,58 @@ class AsyncLLMTransport(httpx.AsyncBaseTransport):
                 )
                 span_owned_by_stream = True
                 return wrapped
+            prefix_chunks: t.List[bytes] = []
+            total_raw = 0
+            stream_iter = response.stream.__aiter__()
+            exceeded_limit = False
             try:
-                await response.aread()
-                body = response.content
-                if body and len(body) <= LLM_BODY_INSPECTION_LIMIT:
-                    apply_llm_response_attributes(span, system, body, self._capture_content, False)
+                while True:
+                    try:
+                        chunk = await stream_iter.__anext__()
+                    except StopAsyncIteration:
+                        break
+                    if chunk:
+                        prefix_chunks.append(chunk)
+                        total_raw += len(chunk)
+                        if total_raw > LLM_BODY_INSPECTION_LIMIT:
+                            exceeded_limit = True
+                            break
+            except BaseException as read_exc:
+                if isinstance(read_exc, Exception):
+                    span.record_exception(read_exc)
+                span.set_status(otel_trace.StatusCode.ERROR, str(read_exc))
+                return httpx.Response(
+                    status_code=response.status_code,
+                    headers=response.headers,
+                    stream=_ReplayAsyncByteStream(
+                        prefix_chunks, None, response.stream, deferred_exc=read_exc
+                    ),
+                    extensions=response.extensions,
+                )
+            if exceeded_limit:
+                span.set_attribute("gen_ai.usage.missing", True)
+                return httpx.Response(
+                    status_code=response.status_code,
+                    headers=response.headers,
+                    stream=_ReplayAsyncByteStream(prefix_chunks, stream_iter, response.stream),
+                    extensions=response.extensions,
+                )
+            raw_body = b"".join(prefix_chunks)
+            await response.stream.aclose()
+            try:
+                decoded = _decode_bounded_response_body(response.headers, raw_body)
+                if decoded:
+                    apply_llm_response_attributes(span, system, decoded, self._capture_content, False)
                 else:
                     span.set_attribute("gen_ai.usage.missing", True)
             except Exception:  # noqa: BLE001
                 span.set_attribute("gen_ai.usage.missing", True)
-            return response
+            return httpx.Response(
+                status_code=response.status_code,
+                headers=response.headers,
+                stream=httpx.ByteStream(raw_body),
+                extensions=response.extensions,
+            )
         except BaseException as exc:
             if isinstance(exc, Exception):
                 span.record_exception(exc)
