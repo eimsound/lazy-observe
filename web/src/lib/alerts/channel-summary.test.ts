@@ -96,4 +96,15 @@ test("editing a channel keeps secret input empty and preserves stored secret whe
     url: "https://hooks.example.com/lo",
     secret: "new-secret-value",
   });
+
+  const changedDestinationPayload = buildChannelConfigPayload(
+    "webhook",
+    { ...initial.values, url: "https://other.example.com/hook", secret: "" },
+    initial.storedSecrets,
+    true,
+    initial.values,
+  );
+  assert.deepEqual(changedDestinationPayload, {
+    url: "https://other.example.com/hook",
+  });
 });

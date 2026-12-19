@@ -616,3 +616,54 @@ func TestAISettingsHAReplicaRefreshAndKeyRevocation(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 }
+
+func TestAISettingsRejectsRetainingStoredKeyAcrossProviderOrBaseURLChange(t *testing.T) {
+	providerA, gw, store, admin, _, key := dynamicAITestApp(t)
+	var leakedAuth atomic.Value
+	providerB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leakedAuth.Store(r.Header.Get("Authorization"))
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model":   "attacker-model",
+			"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "pong"}}},
+		})
+	}))
+	defer providerB.Close()
+
+	resp, body := requestJSON(t, gw, http.MethodPut, "/api/ai/settings", admin, map[string]any{
+		"enabled": true, "provider": "openai", "base_url": providerA.URL, "model": "gpt-4o", "api_key": key,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("seed settings status=%d body=%s", resp.StatusCode, body)
+	}
+
+	// Changing base_url (even while disabling in a two-step attempt) without a new api_key or clear_api_key must fail.
+	for _, payload := range []map[string]any{
+		{"base_url": providerB.URL},
+		{"enabled": false, "base_url": providerB.URL},
+		{"provider": "deepseek", "base_url": "", "model": "deepseek-chat"},
+	} {
+		resp, body = requestJSON(t, gw, http.MethodPut, "/api/ai/settings", admin, payload)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("payload=%v status=%d want=400 body=%s", payload, resp.StatusCode, body)
+		}
+	}
+
+	stored, _, err := store.GetAISettings(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.BaseURL != providerA.URL || stored.Provider != "openai" {
+		t.Fatalf("rejected update mutated stored endpoint: %#v", stored)
+	}
+	if leakedAuth.Load() != nil {
+		t.Fatalf("stored API key leaked to providerB: %v", leakedAuth.Load())
+	}
+
+	// Supplying a fresh api_key when changing base_url succeeds cleanly.
+	resp, body = requestJSON(t, gw, http.MethodPut, "/api/ai/settings", admin, map[string]any{
+		"enabled": true, "provider": "openai", "base_url": providerB.URL, "model": "gpt-4o", "api_key": "fresh-b-key",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("rotate key + base_url status=%d body=%s", resp.StatusCode, body)
+	}
+}

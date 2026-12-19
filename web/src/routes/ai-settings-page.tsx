@@ -164,7 +164,13 @@ export function AiSettingsPage() {
       draft.base_url === "" || draft.base_url === previousDefault
         ? providerDefaultBaseUrl(provider)
         : draft.base_url;
-    updateForm((prev) => patchAiDraft(prev, { provider, base_url }));
+    updateForm((prev) => {
+      const patched = patchAiDraft(prev, { provider, base_url });
+      if (provider === "ollama" && prev.draft?.has_api_key && prev.apiKeyDraft.trim() === "") {
+        return { ...patched, clearKey: true };
+      }
+      return patched;
+    });
   }
 
   return (

@@ -848,8 +848,10 @@ func (s *Service) UpdateChannel(
 		}
 		if in.Config != nil {
 			normalizedIncoming := NormalizeChannelConfig(effectiveType, in.Config)
-			normalizedExisting := NormalizeChannelConfig(effectiveType, existing.Config)
-			merged, err := preserveRedactedChannelSecrets(normalizedIncoming, normalizedExisting, loadErr)
+			normalizedExisting := NormalizeChannelConfig(existing.Type, existing.Config)
+			destChanged := loadErr == nil &&
+				channelDestinationChanged(existing.Type, effectiveType, normalizedIncoming, normalizedExisting)
+			merged, err := preserveRedactedChannelSecrets(normalizedIncoming, normalizedExisting, loadErr, destChanged)
 			if err != nil {
 				return meta.NotificationChannelView{}, err
 			}
@@ -951,9 +953,54 @@ func RedactChannelConfig(_ string, cfg map[string]any) map[string]any {
 	return out
 }
 
+func channelConfigString(cfg map[string]any, key string) string {
+	if cfg == nil {
+		return ""
+	}
+	v, _ := cfg[key].(string)
+	return strings.TrimSpace(v)
+}
+
+func channelDestinationChanged(
+	existingType, effectiveType string,
+	incoming, existing map[string]any,
+) bool {
+	normExistingType := NormalizeChannelType(existingType)
+	normEffectiveType := NormalizeChannelType(effectiveType)
+	if normExistingType != "" && normExistingType != normEffectiveType {
+		return true
+	}
+	if normEffectiveType == "smtp" {
+		inHost := strings.ToLower(channelConfigString(incoming, "host"))
+		exHost := strings.ToLower(channelConfigString(existing, "host"))
+		if inHost != exHost {
+			return true
+		}
+		inPort, inErr := parseSMTPPort(incoming["port"], 587)
+		exPort, exErr := parseSMTPPort(existing["port"], 587)
+		if inErr != nil || exErr != nil || inPort != exPort {
+			return true
+		}
+		inTLS, _ := incoming["tls"].(bool)
+		exTLS, _ := existing["tls"].(bool)
+		return inTLS != exTLS
+	}
+	existingURL := channelConfigString(existing, "url")
+	if existingURL == "" {
+		return false
+	}
+	incomingURL := channelConfigString(incoming, "url")
+	if incomingURL == outbound.RedactedValue || incomingURL == existingURL ||
+		incomingURL == outbound.SanitizeURL(existingURL) {
+		return false
+	}
+	return true
+}
+
 func preserveRedactedChannelSecrets(
 	incoming, existing map[string]any,
 	existingErr error,
+	destinationChanged bool,
 ) (map[string]any, error) {
 	out := make(map[string]any, len(incoming))
 	for k, v := range incoming {
@@ -963,7 +1010,7 @@ func preserveRedactedChannelSecrets(
 				mergedHeaders := make(map[string]any, len(headers))
 				for hk, hv := range headers {
 					if str, isStr := hv.(string); isStr && str == outbound.RedactedValue {
-						if existingErr != nil {
+						if existingErr != nil || destinationChanged {
 							return nil, fmt.Errorf(
 								"%w: existing channel secret cannot be preserved; supply a new value",
 								ErrInvalidChannelConfig,
@@ -984,7 +1031,7 @@ func preserveRedactedChannelSecrets(
 			if raw, ok := v.(string); ok && raw != "" {
 				existingURL, _ := existing["url"].(string)
 				if raw == outbound.RedactedValue || (existingURL != "" && raw == outbound.SanitizeURL(existingURL)) {
-					if existingErr != nil {
+					if existingErr != nil || destinationChanged {
 						return nil, fmt.Errorf(
 							"%w: existing channel url cannot be preserved; supply a new value",
 							ErrInvalidChannelConfig,
@@ -999,7 +1046,7 @@ func preserveRedactedChannelSecrets(
 		}
 		if isSecretConfigField(k) {
 			if raw, ok := v.(string); ok && raw == outbound.RedactedValue {
-				if existingErr != nil {
+				if existingErr != nil || destinationChanged {
 					return nil, fmt.Errorf(
 						"%w: existing channel secret cannot be preserved; supply a new value",
 						ErrInvalidChannelConfig,

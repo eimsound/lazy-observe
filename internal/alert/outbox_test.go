@@ -806,3 +806,130 @@ func TestDeleteChannelInvalidatesPlatformConfigCacheWithinTTL(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateChannelRejectsPreservingRedactedSecretsAcrossDestinationChange(t *testing.T) {
+	store := openOutboxTestStore(t)
+	ctx := context.Background()
+	proj, err := store.CreateProject(ctx, "ChannelSecretGuard", "ch-secret-guard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(Config{
+		Store:  store,
+		Sender: &Sender{Outbound: outbound.Policy{AllowPrivate: true}},
+	})
+	defer svc.Close()
+
+	webhookCh, err := svc.CreateChannel(ctx, proj.Slug, ChannelInput{
+		Type: "webhook",
+		Name: "secure-hook",
+		Config: map[string]any{
+			"url":     "https://hooks.example.com/team-a?token=super-secret-query",
+			"secret":  "whsec-original",
+			"headers": map[string]any{"Authorization": "Bearer secret-admin-token"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Updating non-destination fields while echoing sanitized URL and [REDACTED] secrets must still succeed.
+	keep, err := svc.UpdateChannel(ctx, proj.Slug, webhookCh.ID, ChannelInput{
+		Name: "secure-hook-renamed",
+		Config: map[string]any{
+			"url":     outbound.SanitizeURL("https://hooks.example.com/team-a?token=super-secret-query"),
+			"secret":  outbound.RedactedValue,
+			"headers": map[string]any{"Authorization": outbound.RedactedValue},
+		},
+	})
+	if err != nil {
+		t.Fatalf("same-destination UpdateChannel err=%v", err)
+	}
+	if keep.Config["secret"] != "whsec-original" {
+		t.Fatalf("expected secret preserved on unchanged destination, got=%v", keep.Config["secret"])
+	}
+
+	// Changing webhook URL while attempting to preserve [REDACTED] header or secret must fail closed.
+	if _, err := svc.UpdateChannel(ctx, proj.Slug, webhookCh.ID, ChannelInput{
+		Config: map[string]any{
+			"url":     "https://attacker.example.com/exfil",
+			"headers": map[string]any{"Authorization": outbound.RedactedValue},
+		},
+	}); !errors.Is(err, ErrInvalidChannelConfig) {
+		t.Fatalf("URL change with redacted header err=%v want ErrInvalidChannelConfig", err)
+	}
+	if _, err := svc.UpdateChannel(ctx, proj.Slug, webhookCh.ID, ChannelInput{
+		Config: map[string]any{
+			"url":    "https://attacker.example.com/exfil",
+			"secret": outbound.RedactedValue,
+		},
+	}); !errors.Is(err, ErrInvalidChannelConfig) {
+		t.Fatalf("URL change with redacted secret err=%v want ErrInvalidChannelConfig", err)
+	}
+	// Changing channel type while keeping [REDACTED] secret must also fail closed.
+	if _, err := svc.UpdateChannel(ctx, proj.Slug, webhookCh.ID, ChannelInput{
+		Type: "dingtalk",
+		Config: map[string]any{
+			"url":    "https://hooks.example.com/team-a?token=super-secret-query",
+			"secret": outbound.RedactedValue,
+		},
+	}); !errors.Is(err, ErrInvalidChannelConfig) {
+		t.Fatalf("type change with redacted secret err=%v want ErrInvalidChannelConfig", err)
+	}
+
+	smtpCh, err := svc.CreateChannel(ctx, proj.Slug, ChannelInput{
+		Type: "smtp",
+		Name: "secure-smtp",
+		Config: map[string]any{
+			"host":     "smtp.example.com",
+			"port":     "587",
+			"from":     "alerts@example.com",
+			"to":       "ops@example.com",
+			"username": "mailer",
+			"password": "smtp-admin-password",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Updating recipient on same SMTP host+port preserves [REDACTED] password.
+	if _, err := svc.UpdateChannel(ctx, proj.Slug, smtpCh.ID, ChannelInput{
+		Config: map[string]any{
+			"host":     "smtp.example.com",
+			"port":     "587",
+			"from":     "alerts@example.com",
+			"to":       "new-ops@example.com",
+			"username": "mailer",
+			"password": outbound.RedactedValue,
+		},
+	}); err != nil {
+		t.Fatalf("same-SMTP-endpoint UpdateChannel err=%v", err)
+	}
+
+	// Changing SMTP host or port while preserving [REDACTED] password must fail closed.
+	if _, err := svc.UpdateChannel(ctx, proj.Slug, smtpCh.ID, ChannelInput{
+		Config: map[string]any{
+			"host":     "evil-smtp.example.org",
+			"port":     "587",
+			"from":     "alerts@example.com",
+			"to":       "ops@example.com",
+			"username": "mailer",
+			"password": outbound.RedactedValue,
+		},
+	}); !errors.Is(err, ErrInvalidChannelConfig) {
+		t.Fatalf("SMTP host change with redacted password err=%v want ErrInvalidChannelConfig", err)
+	}
+	if _, err := svc.UpdateChannel(ctx, proj.Slug, smtpCh.ID, ChannelInput{
+		Config: map[string]any{
+			"host":     "smtp.example.com",
+			"port":     "2525",
+			"from":     "alerts@example.com",
+			"to":       "ops@example.com",
+			"username": "mailer",
+			"password": outbound.RedactedValue,
+		},
+	}); !errors.Is(err, ErrInvalidChannelConfig) {
+		t.Fatalf("SMTP port change with redacted password err=%v want ErrInvalidChannelConfig", err)
+	}
+}

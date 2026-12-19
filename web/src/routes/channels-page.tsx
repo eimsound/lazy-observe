@@ -367,7 +367,13 @@ function ChannelFormDialog({
       }
     }
     setError(null);
-    const cleanConfig = buildChannelConfigPayload(type, config, storedSecrets, Boolean(editing));
+    const cleanConfig = buildChannelConfigPayload(
+      type,
+      config,
+      storedSecrets,
+      Boolean(editing),
+      editing && type === editing.type ? initial.values : undefined,
+    );
     mutation.mutate({ name: name.trim(), type, config: cleanConfig, enabled });
   }
 

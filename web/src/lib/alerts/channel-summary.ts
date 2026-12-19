@@ -120,24 +120,43 @@ export function initChannelFormConfig(
   return { values, storedSecrets };
 }
 
+function hasChannelDestinationChanged(
+  type: ChannelType,
+  values: Record<string, string>,
+  initialValues?: Record<string, string>,
+): boolean {
+  if (!initialValues) return false;
+  if (type === "smtp") {
+    const curHost = (values.host ?? "").trim().toLowerCase();
+    const prevHost = (initialValues.host ?? "").trim().toLowerCase();
+    const curPort = (values.port ?? "").trim() || "587";
+    const prevPort = (initialValues.port ?? "").trim() || "587";
+    return curHost !== prevHost || curPort !== prevPort;
+  }
+  return (values.url ?? "").trim() !== (initialValues.url ?? "").trim();
+}
+
 /**
  * Builds the config payload sent on create/update. When editing, an empty
  * password/secret field that already had a stored server secret sends
- * `[REDACTED]` so the gateway preserves the existing encrypted credential.
+ * `[REDACTED]` so the gateway preserves the existing encrypted credential,
+ * unless the target endpoint (`url` or SMTP `host`/`port`) was modified.
  */
 export function buildChannelConfigPayload(
   type: ChannelType,
   values: Record<string, string>,
   storedSecrets: Record<string, boolean>,
   isEditing: boolean,
+  initialValues?: Record<string, string>,
 ): Record<string, string> {
   const fields = CHANNEL_FIELDS[type] ?? [];
   const cleanConfig: Record<string, string> = {};
+  const destinationChanged = isEditing && hasChannelDestinationChanged(type, values, initialValues);
   for (const field of fields) {
     const v = (values[field.key] ?? "").trim();
     if (v) {
       cleanConfig[field.key] = v;
-    } else if (isEditing && field.password && storedSecrets[field.key]) {
+    } else if (isEditing && !destinationChanged && field.password && storedSecrets[field.key]) {
       cleanConfig[field.key] = REDACTED_SENTINEL;
     }
   }
