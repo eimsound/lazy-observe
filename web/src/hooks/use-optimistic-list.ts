@@ -1,6 +1,7 @@
 import {
   useMutation,
   useQueryClient,
+  type QueryClient,
   type QueryKey,
   type UseMutationResult,
 } from "@tanstack/react-query";
@@ -15,6 +16,13 @@ export function applyOptimisticData<TData>(
 ): TData | undefined {
   if (previous === undefined) return previous;
   return updater(previous);
+}
+
+export interface OptimisticListContext<TData> {
+  previous: TData | undefined;
+  hasPrevious: boolean;
+  targetQueryKey: QueryKey;
+  targetInvalidateKey: QueryKey;
 }
 
 export interface UseOptimisticListOptions<TData, TVariables, TResult = unknown> {
@@ -33,6 +41,58 @@ export interface UseOptimisticListOptions<TData, TVariables, TResult = unknown> 
 }
 
 /**
+ * Builds optimistic mutation lifecycle callbacks that snapshot `queryKey` and
+ * `invalidateKey` inside `onMutate`, ensuring mid-flight project/tab/page
+ * switches never roll back or invalidate the wrong cache entry.
+ */
+export function createOptimisticListHandlers<TData, TVariables, TResult = unknown>(
+  queryClient: QueryClient,
+  getOptions: () => Omit<UseOptimisticListOptions<TData, TVariables, TResult>, "mutationFn">,
+) {
+  return {
+    onMutate: (variables: TVariables): OptimisticListContext<TData> => {
+      const { queryKey, invalidateKey, optimisticUpdate, onErrorMessage } = getOptions();
+      onErrorMessage?.(null);
+      const targetQueryKey = queryKey;
+      const targetInvalidateKey = invalidateKey ?? queryKey;
+      const previous = queryClient.getQueryData<TData>(targetQueryKey);
+      const hasPrevious = previous !== undefined;
+      queryClient.setQueryData<TData>(targetQueryKey, (old) =>
+        applyOptimisticData(old, (data) => optimisticUpdate(data, variables)),
+      );
+      return {
+        previous,
+        hasPrevious,
+        targetQueryKey,
+        targetInvalidateKey,
+      };
+    },
+    onError: (
+      err: unknown,
+      _variables: TVariables,
+      context: OptimisticListContext<TData> | undefined,
+    ) => {
+      const { onErrorMessage, fallbackError } = getOptions();
+      if (context?.hasPrevious) {
+        queryClient.setQueryData<TData>(context.targetQueryKey, context.previous);
+      }
+      onErrorMessage?.(formatErrorMessage(err, fallbackError));
+    },
+    onSettled: (
+      _data: TResult | undefined,
+      _err: unknown,
+      _variables: TVariables,
+      context: OptimisticListContext<TData> | undefined,
+    ) => {
+      const { queryKey, invalidateKey } = getOptions();
+      return queryClient.invalidateQueries({
+        queryKey: context?.targetInvalidateKey ?? invalidateKey ?? queryKey,
+      });
+    },
+  };
+}
+
+/**
  * Shared optimistic list mutation hook: snapshots cached data, applies an
  * immediate optimistic update, rolls back cleanly on error while surfacing a
  * formatted message, and invalidates the backing query prefix on settle.
@@ -48,28 +108,26 @@ export function useOptimisticList<TData, TVariables, TResult = unknown>({
   TResult,
   unknown,
   TVariables,
-  { previous: TData | undefined }
+  OptimisticListContext<TData>
 > {
   const queryClient = useQueryClient();
+  const handlers = createOptimisticListHandlers<TData, TVariables, TResult>(
+    queryClient,
+    () => ({
+      queryKey,
+      invalidateKey,
+      optimisticUpdate,
+      onErrorMessage,
+      fallbackError,
+    }),
+  );
 
-  return useMutation<TResult, unknown, TVariables, { previous: TData | undefined }>({
+  return useMutation<TResult, unknown, TVariables, OptimisticListContext<TData>>({
     mutationFn,
-    onMutate: (variables) => {
-      onErrorMessage?.(null);
-      const previous = queryClient.getQueryData<TData>(queryKey);
-      queryClient.setQueryData<TData>(queryKey, (old) =>
-        applyOptimisticData(old, (data) => optimisticUpdate(data, variables)),
-      );
-      return { previous };
-    },
-    onError: (err, _variables, context) => {
-      if (context?.previous !== undefined) {
-        queryClient.setQueryData<TData>(queryKey, context.previous);
-      }
-      onErrorMessage?.(formatErrorMessage(err, fallbackError));
-    },
-    onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: invalidateKey ?? queryKey });
+    onMutate: handlers.onMutate,
+    onError: handlers.onError,
+    onSettled: (data, err, variables, context) => {
+      void handlers.onSettled(data, err, variables, context);
     },
   });
 }

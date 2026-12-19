@@ -4,6 +4,7 @@ import { QueryClient } from "@tanstack/react-query";
 
 import {
   createProjectScope,
+  guardSameProjectPlaceholderData,
   projectQueryKey,
   readProjectLinkParam,
   resolveProjectSelection,
@@ -131,4 +132,32 @@ test("project link param is read and stripped without touching other params", ()
   assert.equal(readProjectLinkParam(""), "");
   assert.equal(stripProjectLinkParam("?fingerprint=abc&project=beta&rule=High%20Errors"), "?fingerprint=abc&rule=High%20Errors");
   assert.equal(stripProjectLinkParam("?project=beta"), "");
+});
+
+test("guardSameProjectPlaceholderData keeps same-project pagination data and drops cross-project placeholder data", () => {
+  const placeholderFn = guardSameProjectPlaceholderData(
+    "beta",
+    (previous: string[] | undefined) => previous,
+  );
+  assert.equal(typeof placeholderFn, "function");
+  const run = placeholderFn as (
+    previousValue: string[] | undefined,
+    previousQuery: { readonly queryKey: readonly unknown[] } | undefined,
+  ) => string[] | undefined;
+
+  // Cross-project transition (alpha -> beta): must NOT leak alpha's data.
+  assert.equal(
+    run(["alpha-row"], { queryKey: ["traces", "alpha", "page-1"] }),
+    undefined,
+  );
+
+  // Same-project transition (beta page-1 -> beta page-2): keeps smooth placeholder.
+  assert.deepEqual(
+    run(["beta-row"], { queryKey: ["traces", "beta", "page-1"] }),
+    ["beta-row"],
+  );
+
+  // Non-function placeholder values pass through unchanged.
+  assert.equal(guardSameProjectPlaceholderData("beta", undefined), undefined);
+  assert.deepEqual(guardSameProjectPlaceholderData("beta", ["seed"]), ["seed"]);
 });

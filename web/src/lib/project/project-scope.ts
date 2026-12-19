@@ -61,6 +61,35 @@ export function projectQueryKey<const TQueryKey extends readonly [string, ...unk
 }
 
 /**
+ * Wraps a TanStack Query `placeholderData` option so functional placeholders
+ * (such as `keepPreviousData` or `(prev) => prev`) only retain data across
+ * key changes within the SAME project (`previousQuery.queryKey[1] === project`).
+ * When a self-managed route (e.g. `/metrics` or `/traces`) switches projects
+ * without unmounting, cross-project placeholder data is dropped immediately.
+ */
+export function guardSameProjectPlaceholderData<TPlaceholder>(
+  project: string,
+  placeholderData: TPlaceholder,
+): TPlaceholder {
+  if (typeof placeholderData !== "function") {
+    return placeholderData;
+  }
+  const fn = placeholderData as (
+    previousValue: unknown,
+    previousQuery: { readonly queryKey: readonly unknown[] } | undefined,
+  ) => unknown;
+  return ((
+    previousValue: unknown,
+    previousQuery: { readonly queryKey: readonly unknown[] } | undefined,
+  ) => {
+    if (previousQuery && previousQuery.queryKey[1] !== project) {
+      return undefined;
+    }
+    return fn(previousQuery ? previousValue : undefined, previousQuery);
+  }) as TPlaceholder;
+}
+
+/**
  * Query roots that must survive a project switch: global data, and roots whose
  * keys already carry the project (the logs workspace owns those executions and
  * their cancellation itself, see ADR 0007).

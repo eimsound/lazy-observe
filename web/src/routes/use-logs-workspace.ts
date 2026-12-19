@@ -157,6 +157,7 @@ function createLogsWorkspaceRuntime(initial: {
         plan.slot,
         plan.identity,
       ],
+      gcTime: 0,
       retry: false,
       queryFn: ({ signal }) => executeFinitePlan(
         plan,

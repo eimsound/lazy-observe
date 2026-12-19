@@ -6,7 +6,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { useProject } from "./project-provider";
-import { projectQueryKey } from "./project-scope";
+import { guardSameProjectPlaceholderData, projectQueryKey } from "./project-scope";
 
 export type ProjectQueryKey = readonly [string, ...unknown[]];
 
@@ -71,6 +71,7 @@ export function useProjectQuery<
     enabled = true,
     project: projectOverride,
     allowEmptyProject = false,
+    placeholderData,
     ...rest
   } = options;
   const project = projectOverride ?? currentSlug;
@@ -78,6 +79,7 @@ export function useProjectQuery<
 
   return useQuery<TQueryFnData, TError, TData, typeof scopedKey>({
     ...rest,
+    placeholderData: guardSameProjectPlaceholderData(project, placeholderData),
     queryKey: scopedKey,
     enabled: (allowEmptyProject || Boolean(project)) && enabled,
     queryFn: ({ signal, queryKey: key, meta }) =>
@@ -107,12 +109,14 @@ export function useProjectQueries<
         enabled = true,
         project: projectOverride,
         allowEmptyProject = false,
+        placeholderData,
         ...rest
       } = item;
       const project = projectOverride ?? currentSlug;
       const scopedKey = projectQueryKey(project, queryKey);
       return {
         ...rest,
+        placeholderData: guardSameProjectPlaceholderData(project, placeholderData),
         queryKey: scopedKey,
         enabled: (allowEmptyProject || Boolean(project)) && enabled,
         queryFn: ({ signal, queryKey: key, meta }: QueryFunctionContext<typeof scopedKey>) =>

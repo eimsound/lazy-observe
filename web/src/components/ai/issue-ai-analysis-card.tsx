@@ -53,8 +53,20 @@ export function IssueAiAnalysisCard({ issueId }: { issueId: string }) {
   });
 
   const generate = useMutation({
-    mutationFn: (refresh: boolean) => generateIssueAiAnalysis(issueId, refresh, project),
-    onSuccess: (data) => queryClient.setQueryData(projectQueryKey(project, ["issue-ai", issueId]), data),
+    mutationFn: ({
+      refresh,
+      targetProject,
+      targetIssueId,
+    }: {
+      refresh: boolean;
+      targetProject: string;
+      targetIssueId: string;
+    }) => generateIssueAiAnalysis(targetIssueId, refresh, targetProject),
+    onSuccess: (data, { targetProject, targetIssueId }) =>
+      queryClient.setQueryData(
+        projectQueryKey(targetProject, ["issue-ai", targetIssueId]),
+        data,
+      ),
   });
 
   const aiEnabled = statusQuery.data?.enabled ?? true;
@@ -81,7 +93,13 @@ export function IssueAiAnalysisCard({ issueId }: { issueId: string }) {
             <RefreshButton
               busy={generate.isPending}
               disabled={!aiEnabled || !allowed}
-              onClick={() => generate.mutate(true)}
+              onClick={() =>
+                generate.mutate({
+                  refresh: true,
+                  targetProject: project,
+                  targetIssueId: issueId,
+                })
+              }
               enabledHint={aiEnabled ? (allowed ? undefined : t("aiAnalysis.permissionHint")) : t("aiAnalysis.disabledHint")}
             />
           )}
@@ -113,7 +131,13 @@ export function IssueAiAnalysisCard({ issueId }: { issueId: string }) {
             allowed={allowed}
             busy={generate.isPending}
             error={generate.error}
-            onGenerate={() => generate.mutate(false)}
+            onGenerate={() =>
+              generate.mutate({
+                refresh: false,
+                targetProject: project,
+                targetIssueId: issueId,
+              })
+            }
           />
         ) : (
           <AnalysisBody analysis={analysis} stale={analysis.stale} />

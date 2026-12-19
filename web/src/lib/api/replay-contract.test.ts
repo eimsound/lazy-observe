@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 
-import { normalizeReplaySessionDetail } from "./replay-contract.ts";
+import {
+  loadReplaySegmentsInOrder,
+  normalizeReplaySessionDetail,
+} from "./replay-contract.ts";
 
 const detail = {
   session_id: "session-1",
@@ -50,4 +53,37 @@ test("rejects HTTP marker URLs that could expose query secrets", () => {
     duration_ms: 5,
   };
   assert.throws(() => normalizeReplaySessionDetail(unsafe), /must not contain a URL query/);
+});
+
+test("loadReplaySegmentsInOrder bounds concurrency, preserves order, and handles >100k-event segments without stack overflow", async () => {
+  const segments = Array.from({ length: 10 }, (_, seq) => ({ seq }));
+  let active = 0;
+  let peakActive = 0;
+
+  const events = await loadReplaySegmentsInOrder(
+    segments,
+    async (seg) => {
+      active += 1;
+      peakActive = Math.max(peakActive, active);
+      // Resolve earlier segments slower than later ones to verify order preservation.
+      await new Promise((resolve) => setTimeout(resolve, (10 - seg.seq) * 2));
+      active -= 1;
+      if (seg.seq === 3) {
+        // 150,000 events would throw RangeError with `all.push(...events)`.
+        return Array.from({ length: 150_000 }, (_, i) => seg.seq * 1_000_000 + i);
+      }
+      return [seg.seq * 1_000_000];
+    },
+    4,
+  );
+
+  assert.equal(peakActive, 4);
+  assert.equal(events.length, 150_009);
+  assert.equal(events[0], 0);
+  assert.equal(events[1], 1_000_000);
+  assert.equal(events[2], 2_000_000);
+  assert.equal(events[3], 3_000_000);
+  assert.equal(events[3 + 149_999], 3_149_999);
+  assert.equal(events[3 + 150_000], 4_000_000);
+  assert.equal(events[events.length - 1], 9_000_000);
 });

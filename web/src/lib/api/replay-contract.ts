@@ -160,3 +160,49 @@ export function normalizeReplaySessionDetail(value: unknown): ReplaySessionDetai
   }
   return result;
 }
+
+/**
+ * Loads replay segments with bounded concurrency while preserving segment order
+ * and flattening via an indexed loop (preventing `Array.prototype.push(...events)`
+ * V8 call-stack overflow when a single segment exceeds ~65k events).
+ */
+export async function loadReplaySegmentsInOrder<TSegment extends { seq: number }, TEvent>(
+  segments: readonly TSegment[],
+  fetchSegment: (segment: TSegment) => Promise<readonly TEvent[]>,
+  concurrency = 6,
+): Promise<TEvent[]> {
+  if (segments.length === 0) return [];
+  const workerCount = Math.min(Math.max(1, Math.trunc(concurrency)), segments.length);
+  const chunks = new Array<readonly TEvent[]>(segments.length);
+  let nextIndex = 0;
+  let failed = false;
+
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (!failed) {
+      const index = nextIndex;
+      if (index >= segments.length) return;
+      nextIndex += 1;
+      try {
+        chunks[index] = await fetchSegment(segments[index]);
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
+    }
+  });
+  await Promise.all(workers);
+
+  let totalEvents = 0;
+  for (const chunk of chunks) {
+    totalEvents += chunk.length;
+  }
+  const merged = new Array<TEvent>(totalEvents);
+  let offset = 0;
+  for (const chunk of chunks) {
+    for (let i = 0; i < chunk.length; i++) {
+      merged[offset] = chunk[i];
+      offset += 1;
+    }
+  }
+  return merged;
+}
