@@ -383,3 +383,119 @@ func TestRedisAuthInvalidatorPublishSubscribeSubSecond(t *testing.T) {
 		t.Fatal("Subscribe did not exit after cancellation")
 	}
 }
+
+func TestRedisSubscribeReconnectFlushesCacheOnceReadyOnlyFiresOnce(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{
+		Addr:         server.Addr(),
+		MaxRetries:   1,
+		DialTimeout:  100 * time.Millisecond,
+		ReadTimeout:  100 * time.Millisecond,
+		WriteTimeout: 100 * time.Millisecond,
+	})
+	t.Cleanup(func() { _ = client.Close() })
+
+	store := NewRedis(client, "reconnect-test")
+	subCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var readyCount atomic.Int32
+	invalidated := make(chan struct{}, 8)
+	done := make(chan error, 1)
+	go func() {
+		done <- store.Subscribe(
+			subCtx,
+			func() { readyCount.Add(1) },
+			func() { invalidated <- struct{}{} },
+		)
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for readyCount.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := readyCount.Load(); got != 1 {
+		t.Fatalf("initial readyCount = %d, want 1", got)
+	}
+
+	// Simulate Redis drop and restart: Subscribe must reconnect, flush local caches
+	// via onInvalidate, and not invoke onReady a second time.
+	server.Close()
+	time.Sleep(120 * time.Millisecond)
+	if err := server.Restart(); err != nil {
+		t.Fatalf("miniredis Restart: %v", err)
+	}
+
+	select {
+	case <-invalidated:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for reconnect cache invalidation callback")
+	}
+	if got := readyCount.Load(); got != 1 {
+		t.Fatalf("readyCount after reconnect = %d, want 1", got)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Subscribe exit err = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Subscribe did not exit after cancellation")
+	}
+}
+
+func TestRedisTouchExpiredAndListByUserPrunesCorruptAndExpiredEntries(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+
+	store := NewRedis(client, "edge-test")
+	ctx := context.Background()
+	now := time.Now()
+
+	// Touch on missing session returns ErrNotFound and does not create a key.
+	if err := store.Touch(ctx, "missing-token", now.Add(time.Hour)); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Touch missing err = %v, want ErrNotFound", err)
+	}
+	// Touch with past expiry fails closed.
+	if err := store.Touch(ctx, "missing-token", now.Add(-time.Minute)); err == nil {
+		t.Fatal("Touch with past expiry unexpectedly succeeded")
+	}
+
+	if err := store.Create(ctx, Session{
+		Token:     "valid-token",
+		UserID:    42,
+		CreatedAt: now,
+		ExpiresAt: now.Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Inject a stale index member (expired key) and a corrupt JSON session payload.
+	staleDigest := tokenDigest("expired-token")
+	corruptDigest := tokenDigest("corrupt-token")
+	if err := client.SAdd(ctx, store.userSessionsKey(42), staleDigest, corruptDigest).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Set(ctx, store.sessionKey(corruptDigest), "{not-json", time.Hour).Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	refs, err := store.ListByUser(ctx, 42, "valid-token")
+	if err != nil {
+		t.Fatalf("ListByUser: %v", err)
+	}
+	if len(refs) != 1 || !refs[0].Current {
+		t.Fatalf("ListByUser refs = %#v, want 1 current valid session", refs)
+	}
+
+	members, err := client.SMembers(ctx, store.userSessionsKey(42)).Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(members) != 1 || members[0] != tokenDigest("valid-token") {
+		t.Fatalf("stale/corrupt digests were not pruned from user_sessions set: %#v", members)
+	}
+}
