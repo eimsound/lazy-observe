@@ -88,13 +88,24 @@ export function IssueDetailPage() {
   });
 
   const statusMutation = useMutation({
-    mutationFn: (next: IssueStatus) => updateIssueStatus(issueId, next, project),
+    mutationFn: ({
+      next,
+      targetProject,
+      targetIssueId,
+    }: {
+      next: IssueStatus;
+      targetProject: string;
+      targetIssueId: string;
+    }) => updateIssueStatus(targetIssueId, next, targetProject),
     onMutate: () => setStatusError(null),
-    onSuccess: (updated) => {
-      queryClient.setQueryData<IssueDetail>(projectQueryKey(project, ["issue", issueId]), (old) =>
-        old ? { ...old, status: updated.status } : old,
+    onSuccess: (updated, { targetProject, targetIssueId }) => {
+      queryClient.setQueryData<IssueDetail>(
+        projectQueryKey(targetProject, ["issue", targetIssueId]),
+        (old) => (old ? { ...old, status: updated.status } : old),
       );
-      void queryClient.invalidateQueries({ queryKey: projectQueryKey(project, ["issues"]) });
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKey(targetProject, ["issues"]),
+      });
     },
     onError: (err) => setStatusError(formatErrorMessage(err, t("issues.statusUpdateError"))),
   });
@@ -163,6 +174,7 @@ export function IssueDetailPage() {
         </Card>
       ) : (
         <IssueDetailBody
+          project={project}
           issue={issueQuery.data}
           event={eventQuery.data}
           eventState={eventState}
@@ -173,7 +185,13 @@ export function IssueDetailPage() {
           canManage={canManage}
           statusError={statusError}
           onSelectEvent={(eventId) => setPickedEvent({ key: contextKey, eventId })}
-          onStatus={(s) => statusMutation.mutate(s)}
+          onStatus={(next) =>
+            statusMutation.mutate({
+              next,
+              targetProject: project,
+              targetIssueId: issueId,
+            })
+          }
           statusBusy={statusMutation.isPending}
           onOpenJson={() => setJsonOpen(true)}
           onViewTrace={(id) => navigate({ to: "/traces/$traceID", params: { traceID: id } })}
@@ -194,6 +212,7 @@ export function IssueDetailPage() {
 }
 
 function IssueDetailBody({
+  project,
   issue,
   event,
   eventState,
@@ -210,6 +229,7 @@ function IssueDetailBody({
   onViewTrace,
   onPlayReplay,
 }: {
+  project: string;
   issue: IssueDetail;
   event: ErrorEvent | undefined;
   eventState: QueryViewState;
@@ -296,7 +316,7 @@ function IssueDetailBody({
       </div>
 
       {/* AI root-cause analysis (minimal-footprint card) */}
-      <IssueAiAnalysisCard issueId={issue.id} />
+      <IssueAiAnalysisCard key={`${project}:${issue.id}`} issueId={issue.id} />
 
       {/* Event switcher */}
       <Card>

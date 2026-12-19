@@ -4,6 +4,7 @@ import { AlertCircle, ArrowLeft, Loader2, TriangleAlert } from "lucide-react";
 import {
   getReplaySegment,
   getReplaySession,
+  loadReplaySegmentsInOrder,
   type ReplaySessionDetail,
   type RRWebEvent,
 } from "@/lib/api/replay";
@@ -28,27 +29,28 @@ export function ReplayDetailPage() {
     queryKey: ["replay", sessionId],
     queryFn: ({ signal, project }) => getReplaySession(sessionId, signal, project),
     retry: false,
-    placeholderData: (previous) => previous,
   });
 
-  // Load every segment in order, then concatenate into one event stream.
+  const activeDetail =
+    detailQuery.data && detailQuery.data.session_id === sessionId
+      ? detailQuery.data
+      : undefined;
+  const segmentSeqKey = activeDetail
+    ? activeDetail.segments.map((seg) => seg.seq).join(",")
+    : "";
+
+  // Load every segment with bounded concurrency in order, then flatten cleanly.
   const segmentsQuery = useProjectQuery<RRWebEvent[], ApiError>({
-    queryKey: ["replay-segments", sessionId, detailQuery.data?.segment_count],
-    enabled: !!detailQuery.data,
+    queryKey: ["replay-segments", sessionId, segmentSeqKey],
+    enabled: Boolean(activeDetail),
     retry: false,
-    placeholderData: (previous) => previous,
-    queryFn: async ({ signal, project }) => {
-      const detail = detailQuery.data!;
-      const all: RRWebEvent[] = [];
-      for (const seg of detail.segments) {
-        const events = await getReplaySegment(sessionId, seg.seq, signal, project);
-        all.push(...events);
-      }
-      return all;
-    },
+    queryFn: ({ signal, project }) =>
+      loadReplaySegmentsInOrder(activeDetail!.segments, (seg) =>
+        getReplaySegment(sessionId, seg.seq, signal, project),
+      ),
   });
   const detailState = queryViewState({
-    hasData: detailQuery.data !== undefined,
+    hasData: activeDetail !== undefined,
     isLoading: detailQuery.isLoading,
     isError: detailQuery.isError,
     isEmpty: false,
@@ -79,7 +81,7 @@ export function ReplayDetailPage() {
             <Skeleton className="h-64 w-full" />
           </CardContent>
         </Card>
-      ) : detailState === "error" || !detailQuery.data ? (
+      ) : detailState === "error" || !activeDetail ? (
         <Card>
           <CardContent className="py-24">
             <div className="flex flex-col items-center gap-3 text-center">
@@ -113,7 +115,7 @@ export function ReplayDetailPage() {
               onRetry={() => void detailQuery.refetch()}
             />
           )}
-          <MetadataBar detail={detailQuery.data} />
+          <MetadataBar detail={activeDetail} />
 
           <Card>
             <CardContent className="p-4">
@@ -150,9 +152,9 @@ export function ReplayDetailPage() {
                   )}
                   <ReplayPlayer
                     events={segmentsQuery.data}
-                    startedAt={detailQuery.data.started_at}
-                    durationMs={detailQuery.data.last_seen_at - detailQuery.data.started_at}
-                    markers={detailQuery.data.markers}
+                    startedAt={activeDetail.started_at}
+                    durationMs={activeDetail.last_seen_at - activeDetail.started_at}
+                    markers={activeDetail.markers}
                     onOpenIssue={(issueId, eventId) =>
                       navigate({
                         to: "/issues/$issueId",

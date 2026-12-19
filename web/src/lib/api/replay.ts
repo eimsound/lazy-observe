@@ -44,15 +44,16 @@ export interface ReplaySegmentRef {
   size_bytes: number;
 }
 
-export type {
-  ReplayErrorMarker,
-  ReplayHTTPMarker,
-  ReplayMarker,
-  ReplayMarkerType,
-  ReplaySessionDetail,
-  ReplayVitalMarker,
-  ReplayVitalName,
-  ReplayVitalRating,
+export {
+  loadReplaySegmentsInOrder,
+  type ReplayErrorMarker,
+  type ReplayHTTPMarker,
+  type ReplayMarker,
+  type ReplayMarkerType,
+  type ReplaySessionDetail,
+  type ReplayVitalMarker,
+  type ReplayVitalName,
+  type ReplayVitalRating,
 } from "./replay-contract";
 
 export interface ReplayListParams {

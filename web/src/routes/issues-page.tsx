@@ -31,6 +31,7 @@ import { useProject } from "@/lib/project/project-provider";
 import { projectQueryKey } from "@/lib/project/project-scope";
 import { useProjectQuery } from "@/lib/project/use-project-query";
 import { useOptimisticList } from "@/hooks/use-optimistic-list";
+import { useResetOnProjectChange } from "@/hooks/use-reset-on-project-change";
 import { formatRelativeTime } from "@/lib/format";
 import { PageActions, PageContainer } from "@/components/layout/page";
 import { EmptyState } from "@/components/common/empty-state";
@@ -75,6 +76,12 @@ export function IssuesPage() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [actionError, setActionError] = useState<string | null>(null);
 
+  useResetOnProjectChange(() => {
+    setPage(1);
+    setActionError(null);
+    setSelected(new Set());
+  });
+
   const levelParam = level === ALL_LEVELS ? "" : (level as IssueLevel);
   const queryKey = projectQueryKey(currentSlug, ["issues", status, levelParam, q, sort, page]);
   const invalidateKey = projectQueryKey(currentSlug, ["issues"]);
@@ -87,10 +94,13 @@ export function IssuesPage() {
     placeholderData: (prev) => prev,
   });
 
-  const mutation = useOptimisticList<IssueListResult, { id: string; next: IssueStatus }>({
+  const mutation = useOptimisticList<
+    IssueListResult,
+    { id: string; next: IssueStatus; project: string }
+  >({
     queryKey,
     invalidateKey,
-    mutationFn: ({ id, next }) => updateIssueStatus(id, next, currentSlug),
+    mutationFn: ({ id, next, project }) => updateIssueStatus(id, next, project),
     optimisticUpdate: (old, { id }) => ({
       ...old,
       issues: old.issues.filter((i) => i.id !== id),
@@ -99,10 +109,13 @@ export function IssuesPage() {
     fallbackError: t("issues.statusUpdateError"),
   });
 
-  const batchMutation = useOptimisticList<IssueListResult, { ids: string[]; next: IssueStatus }>({
+  const batchMutation = useOptimisticList<
+    IssueListResult,
+    { ids: string[]; next: IssueStatus; project: string }
+  >({
     queryKey,
     invalidateKey,
-    mutationFn: ({ ids, next }) => batchUpdateIssueStatus(ids, next, currentSlug),
+    mutationFn: ({ ids, next, project }) => batchUpdateIssueStatus(ids, next, project),
     optimisticUpdate: (old, { ids }) => ({
       ...old,
       issues: old.issues.filter((i) => !ids.includes(i.id)),
@@ -128,10 +141,10 @@ export function IssuesPage() {
     if (!canManage) return;
     resetSelection();
     if (ids.length === 1) {
-      mutation.mutate({ id: ids[0], next });
+      mutation.mutate({ id: ids[0], next, project: currentSlug });
       return;
     }
-    batchMutation.mutate({ ids, next });
+    batchMutation.mutate({ ids, next, project: currentSlug });
   }
 
   function toggleSelect(id: string) {
