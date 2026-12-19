@@ -1,18 +1,18 @@
 # Go SDK
 
-The Go SDK provides explicit integrations for Fiber v3, `slog`, `database/sql`, runtime metrics, and pprof. Importing the package installs no hooks and sets no global OpenTelemetry providers.
+The Go SDK provides explicit integrations for Fiber v3, `slog`, `database/sql`, LLM HTTP calls, runtime metrics (`process.runtime.go.*`), and pprof. Importing the package installs no hooks and sets no global OpenTelemetry providers.
 
-> **Breaking change.** The Go SDK supports Fiber v3 only. `lo.Fiber()` returns a Fiber v3 handler (`github.com/gofiber/fiber/v3`, `func(fiber.Ctx) error`). The SDK does not support Fiber v2 and provides no compatibility layer, so a Fiber v2 application cannot pass `lo.Fiber()` to `app.Use`. Migrate the application to Fiber v3 first using the [Fiber v3 migration notes](https://github.com/eimsound/lazy-observe/blob/main/sdk/go/README.md#fiber-v3-migration-notes). Because the SDK has no tagged release yet, no previously released version changes.
+> **Fiber v3 requirement.** The Go SDK supports Fiber v3 only. `lo.Fiber()` returns a Fiber v3 handler (`github.com/gofiber/fiber/v3`, `func(fiber.Ctx) error`). The SDK does not support Fiber v2 and provides no compatibility layer, so a Fiber v2 application cannot pass `lo.Fiber()` to `app.Use`. Migrate the application to Fiber v3 first using the [Fiber v3 migration notes](https://github.com/eimsound/lazy-observe/blob/main/sdk/go/README.md#fiber-v3-migration-notes).
 
 ## Install
 
-The Go SDK is the nested module `github.com/eimsound/lazy-observe/sdk/go` inside this repository, released with `sdk/go/vX.Y.Z` tags:
+The Go SDK requires Go 1.26 or newer. It is published as the nested module `github.com/eimsound/lazy-observe/sdk/go` with `sdk/go/vX.Y.Z` tags:
 
 ```sh
-go get github.com/eimsound/lazy-observe/sdk/go@latest
+go get github.com/eimsound/lazy-observe/sdk/go@v0.1.0
 ```
 
-Until the first SDK tag is published, point the module path at a local checkout:
+To develop against a local checkout of this repository instead of a released tag, point the module path at your local directory:
 
 ```sh
 go mod edit \
@@ -23,7 +23,17 @@ For development inside this repository, run the Fiber example from its standalon
 
 ## Initialize and shut down
 
+The package name is `lazyobserve`, which differs from the `/sdk/go` module path suffix, so import it with an explicit alias:
+
 ```go
+import (
+    "context"
+    "log/slog"
+    "time"
+
+    lazyobserve "github.com/eimsound/lazy-observe/sdk/go"
+)
+
 lo := lazyobserve.Init(lazyobserve.Config{
     DSN:         "http://127.0.0.1:3100/p/default@TOKEN",
     ServiceName: "checkout-api",
@@ -43,6 +53,8 @@ defer func() {
 
 `Init` returns a safe degraded client instead of panicking on invalid configuration. The DSN must match `http(s)://host[:port]/p/<project>@<token>` with no query string or fragment.
 
+When metrics are enabled, the SDK automatically exports Go runtime metrics: `process.runtime.go.goroutines`, `process.runtime.go.memory.heap_alloc`, and `process.runtime.go.gc.count`. For custom application spans or metrics, call `lo.TracerProvider()` and `lo.MeterProvider()` to access this instance's isolated providers without setting OpenTelemetry globals.
+
 ## Fiber and logs
 
 ```go
@@ -56,18 +68,18 @@ app.Get("/orders/:id", func(c fiber.Ctx) error {
 })
 ```
 
-`Fiber()` extracts W3C `traceparent`, creates server spans, records request duration and active-request metrics, and recovers panics as HTTP 500 with a correlated stack log. The middleware submits recovered panics and returned handler errors with a 5xx effective status asynchronously as error events, and the platform aggregates them into Issues. `url.scheme` reads Fiber v3 `Ctx.Scheme()`, honoring forwarded scheme headers only when the application trusts the peer through `fiber.Config{TrustProxy: true}`. Use context-aware `slog` methods to attach `trace_id` and `span_id`.
+`Fiber()` extracts W3C `traceparent`, creates server spans, records request duration and active-request metrics, and recovers panics as HTTP 500 with a correlated stack log. The middleware submits recovered panics and returned handler errors with a 5xx effective status asynchronously as error events, and the platform aggregates them into Issues. `url.scheme` reads Fiber v3 `Ctx.Scheme()`, honoring forwarded scheme headers only when the application trusts the peer through `fiber.Config{TrustProxy: true, TrustProxyConfig: ...}`. Use context-aware `slog` methods to attach `trace_id` and `span_id`.
 
 For tighter host isolation, call `lo.FiberWithOptions(lazyobserve.FiberOptions{...})`:
 
 ```go
 app.Use(lo.FiberWithOptions(lazyobserve.FiberOptions{
     // Map domain errors to status codes without invoking Fiber's ErrorHandler inside the middleware.
-    StatusFromError: func(err error) int { ... },
+    StatusFromError: func(err error) int { return fiber.StatusInternalServerError },
     // Re-panic after recording spans, metrics, logs, and error events when an outer recovery middleware owns HTTP 500 responses.
     RepanicOnPanic:  true,
     // Sanitize sensitive path segments before recording url.path, panic logs, and error-event URLs.
-    RedactPath:      func(path string) string { ... },
+    RedactPath:      func(path string) string { return "/redacted" },
 }))
 ```
 
@@ -85,7 +97,19 @@ defer db.Close()
 row := db.QueryRowContext(c.Context(), "SELECT status FROM orders WHERE id = $1", id)
 ```
 
-`WrapDB` replaces `sql.Open`, creates client spans, and registers pool metrics without patching or registering drivers. `lo.Shutdown` unregisters its `metric.Registration`. For short-lived or dynamically rotated database pools, call `lo.WrapDBContext(poolCtx, driverName, dsn)`. That call unregisters pool metrics immediately when `poolCtx` is cancelled, as well as on `Shutdown`, without leaking callbacks. Import your database driver as usual. SQL text capture is disabled by default. Setting `CaptureDBStatement: true` captures query text and never captures bound parameter values.
+`WrapDB` replaces `sql.Open`, creates client spans, and registers pool metrics without patching or registering drivers. `lo.Shutdown` unregisters its `metric.Registration`. For short-lived or dynamically rotated database pools, call `lo.WrapDBContext(poolCtx, driverName, dsn)`. That call unregisters pool metrics immediately when `poolCtx` is cancelled, as well as on `Shutdown`, without leaking callbacks. Import your database driver as usual. SQL text capture is disabled by default. Setting `CaptureDBStatement: true` captures query text as `db.query.text` and `db.statement` and never captures bound parameter values.
+
+## LLM calls
+
+Wrap an `http.RoundTripper` explicitly with `lo.LLMTransport(base)` (passing `nil` wraps `http.DefaultTransport`) and assign it to an `http.Client` or a provider SDK's custom HTTP client option:
+
+```go
+httpClient := &http.Client{Transport: lo.LLMTransport(nil)}
+```
+
+The transport recognizes OpenAI-compatible `/chat/completions`, Anthropic `/v1/messages`, and Ollama `/api/chat` requests without patching `http.DefaultClient` or provider SDKs. Spans record `gen_ai.operation.name` (`chat`), `gen_ai.provider.name` plus deprecated `gen_ai.system`, request and response models, and input and output token counts, including usage from final SSE chunks. When the server returns no usage, for example during streaming without `stream_options.include_usage`, the SDK sets `gen_ai.usage.missing=true` and does not guess a value.
+
+Set `CaptureLLMContent: true` only after reviewing your privacy requirements. That flag records `gen_ai.prompt` and `gen_ai.completion` truncated to 4 KiB each. The application is responsible for redacting secrets, personal data, and other sensitive content before it reaches the SDK.
 
 ## Configuration and capability switches
 
@@ -97,13 +121,15 @@ row := db.QueryRowContext(c.Context(), "SELECT status FROM orders WHERE id = $1"
 | `SampleRate` | `1` | Parent-based head sampling. Zero means "unset" and resolves to `1`. Explicit effective values are `(0, 1]`. |
 | `Compression` | `"none"` | OTLP/HTTP payload compression (`""`, `"none"`, or `"gzip"`). When empty, honors `OTEL_EXPORTER_OTLP_<SIGNAL>_COMPRESSION` then `OTEL_EXPORTER_OTLP_COMPRESSION`, defaulting to `"none"`. Explicit config overrides env vars. |
 | `TeeToStderr` | enabled | Pointer to `false` disables local text output. |
-| `CaptureDBStatement` | `false` | Include SQL statement text in database spans. |
+| `CaptureDBStatement` | `false` | Include SQL statement text as `db.query.text` and `db.statement` in database spans. |
+| `CaptureLLMContent` | `false` | Include `gen_ai.prompt` and `gen_ai.completion` span attributes, truncated to 4 KiB each. |
 | `Release`, `Environment` | empty | Deployment metadata attached to error events. |
 | `Tags` | empty | Application tags copied during initialization and attached to error events. |
 | `ExportInterval` | 5 seconds | Periodic metrics and log export interval. |
 | `Profiling` | enabled | Pointer to `false` disables CPU, heap, and goroutine profiling. |
 | `ProfilingCPU` | enabled | Pointer to `false` disables CPU pprof sampling while keeping heap and goroutine snapshots, for cases where another profiler owns `runtime/pprof.StartCPUProfile`. |
 | `ProfilingInterval` | 60 seconds | Base interval between profiling cycle starts, jittered on initial start and on each cycle. |
+| `Delivery` | `DeliveryConfig` defaults | Bounds custom error and profile queues and retry budget. Zero fields resolve to `ErrorQueueCapacity: 100`, `ProfileQueueCapacity: 6`, `MaxAttempts: 3`, `RetryInitial: 100ms`, and `RetryMax: 1s`. |
 
 Enable only metrics and traces:
 
@@ -127,9 +153,9 @@ Report errors outside Fiber with the core API:
 eventID := lo.CaptureException(ctx, err)
 ```
 
-Each error event carries an outermost-first Go stack, configured release, environment, and tags, `service.name`, and the active `trace_id` and `span_id`. Fiber adds the HTTP method, route, status, and a query-free request URL. The SDK does not capture request bodies, headers, cookies, authorization values, or URL query strings.
+Recovered panics and `lo.CaptureException(ctx, err)` attach an outermost-first Go stack, whereas returned Fiber 5xx handler errors omit stack frames. Each error event carries configured release, environment, and tags, `service.name`, and the active `trace_id` and `span_id`. Fiber adds the HTTP method, route, status, and a query-free request URL. The SDK does not capture request bodies, headers, cookies, authorization values, or URL query strings.
 
-Error delivery uses a bounded non-blocking queue and sends batches of up to 20 events. Before enqueueing an event, the SDK trims it to fit the gateway's 200 KiB single-event budget by capping the message, exception type and value, release, environment, URL, tags, and stack frames in UTF-8-safe steps. When the queue is full, the SDK drops the event, updates `Diagnostics().DroppedTelemetry` and the drop metric, and emits a rate-limited local warning without delaying requests or flooding logs. `Shutdown` drains the queue and reports the latest export failure.
+Error delivery uses a bounded non-blocking queue and sends batches of up to 20 events. Before enqueueing an event, the SDK trims it to fit the gateway's 200 KiB single-event budget by capping the message, exception type and value, release, environment, URL, tags, and stack frames in UTF-8-safe steps. When the queue is full or retries exhaust, the SDK drops the event and updates `lo.Diagnostics().DroppedTelemetry` and (when metrics are enabled) the `lazy_observe_sdk_dropped_telemetry` metric (with `signal` and `reason` attributes) without delaying requests. Full-queue drops emit a rate-limited local warning (reporting suppressed drop counts on the next window) so high-QPS outages do not flood host logs, while retry exhaustion logs a local warning on each dropped batch. `Shutdown` drains the queue and reports the latest export failure.
 
 ## Continuous profiling
 

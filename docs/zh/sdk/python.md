@@ -4,23 +4,33 @@ Python SDK 为 lazy-observe 提供显式的 Django 与 Django REST Framework（D
 
 ## 安装
 
-本包支持 Python `>= 3.9`，目前位于仓库的 `sdk/python` 目录，尚未发布到包注册表。可在其他项目中从本地检出目录安装：
+本包支持 Python `>= 3.9`。PyPI 分发包名为 `lazy-observe`，Python 导入模块名为 `lazy_observe`：
 
 ```sh
-pip install /absolute/path/to/lazy-observe/sdk/python
-# or, with uv:
-uv pip install -e /absolute/path/to/lazy-observe/sdk/python
+uv add lazy-observe
+# 或使用 pip：
+pip install lazy-observe
 ```
 
-`django` 可选依赖组包含 Django 和 Django REST Framework（仅框架适配器和示例需要，核心 SDK 可独立运行）：
+`django` 可选依赖组安装 `Django>=4.2` 和 `djangorestframework>=3.14`。仅框架适配器和示例需要它，核心 SDK 可独立运行：
 
 ```sh
-uv pip install -e "/abs/lazy-observe/sdk/python[django]"
+uv add "lazy-observe[django]"
+# 或使用 pip：
+pip install "lazy-observe[django]"
+```
+
+如需从本仓库的本地检出目录安装：
+
+```sh
+uv pip install -e /absolute/path/to/lazy-observe/sdk/python
+uv pip install -e "/absolute/path/to/lazy-observe/sdk/python[django]"
 ```
 
 ## 初始化与关闭
 
 ```python
+import logging
 import lazy_observe
 
 lo = lazy_observe.init({
@@ -28,10 +38,10 @@ lo = lazy_observe.init({
     "service_name": "checkout-api",
 })
 if lo.err():
-    logging.error("lazy-observe initialization failed; telemetry is degraded", error=lo.err())
+    logging.error("lazy-observe initialization failed; telemetry is degraded: %s", lo.err())
 ```
 
-DSN 格式必须为 `http(s)://host[:port]/p/<slug>@<token>`，不能包含查询参数或片段，解析规则与 Go SDK 完全一致。Token 仅通过 `Authorization: Bearer <token>` 请求头发送。
+DSN 格式必须为 `http(s)://host[:port]/p/<slug>@<token>`，不能包含查询参数或片段，解析规则与 Go SDK 一致。Token 仅通过 `Authorization: Bearer <token>` 请求头发送。
 
 `init` 会将该客户端注册为全局注册表的当前实例，供依赖注册表的集成组件（`lazy_observe.DjangoMiddleware`、`lazy_observe.drf.exception_handler`、`LazyObserveLogHandler`）解析。
 
@@ -45,24 +55,25 @@ lo.shutdown(timeout=10.0)
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
-| `dsn` | 必填 | 网关地址、项目与项目 API Token。该 Token 为 `lo_...` 项目 API Token，仅能用于摄取；读取路由会返回 `403 ingest_only_token`。查询需使用 `lou_...` 用户 API Token 并携带 `X-LO-Project` 请求头，见[部署指南](../deployment.md)。 |
+| `dsn` | 必填 | 网关地址、项目与项目 API Token。该 Token 为 `lo_...` 项目 API Token，仅能用于摄取；读取路由会返回 `403 ingest_only_token`。查询需使用 `lou_...` 用户 API Token 并携带 `X-LO-Project` 请求头，见[部署指南](../deployment.md)的“查询 API、MCP 与 Grafana”一节。 |
 | `service_name` | 可执行文件名 | OpenTelemetry `service.name` 及日志字段。 |
 | `metrics`、`logs`、`traces` | 全部启用 | 遵循下文信号矩阵规则。 |
 | `sample_rate` | `1` | 基于父 Span 的头部采样，范围 `(0, 1]`。 |
 | `compression` | `"none"` | OTLP/HTTP 载荷压缩方式（`""`、`"none"` 或 `"gzip"`）。留空时依次读取 `OTEL_EXPORTER_OTLP_<SIGNAL>_COMPRESSION` 与 `OTEL_EXPORTER_OTLP_COMPRESSION`，默认 `"none"`；显式配置优先于环境变量。 |
-| `tee_to_stderr` | `true` | 同时通过日志处理器将记录输出到本地 stderr。 |
-| `capture_db_statement` | `false` | 在数据库 Span 上附带 SQL 文本，绝不采集绑定参数。 |
-| `capture_llm_content` | `false` | 采集 `gen_ai.prompt` 与 `gen_ai.completion`，截断至 4 KiB。 |
+| `tee_to_stderr` | `True` | 同时通过日志处理器将记录输出到本地 stderr。 |
+| `capture_db_statement` | `False` | 在数据库 Span 上附带 SQL 文本，绝不采集绑定参数。 |
+| `capture_llm_content` | `False` | 采集 `gen_ai.prompt` 与 `gen_ai.completion`，截断至 4 KiB。 |
+| `re_raise_on_500` | `False` | 在非 Django 环境的直接中间件调用中，重新抛出未处理的视图异常，而不是返回 HTTP 500。 |
 | `release`、`environment` | 空 | 附加到错误事件的部署元数据。 |
 | `tags` | 空 | 初始化时深拷贝并附加到错误事件的应用标签，调用方后续修改不影响运行中的 SDK。 |
-| `export_interval` | `5s` | 指标与日志的导出间隔。 |
-| `delivery` | 零值默认 | 错误队列容量与重试预算，支持 `DeliveryConfig` 或嵌套 `dict`。 |
-| `profiling` | `false` | **实验特性。** 显式开启持续性能剖析（见下文“持续性能剖析”一节）；仅在 Linux 且关闭 GIL 的自由线程 CPython 3.15 及以上版本采样。 |
-| `profiling_interval` | `60`（秒） | 相邻两次 10 秒剖析窗口起始时间之间的间隔；`<= 0`、NaN 和无穷大会回退到 `60`；小于 `10` 时窗口连续运行。 |
+| `export_interval` | `5.0`（秒） | 指标与日志的周期性导出间隔（浮点数，单位秒）。 |
+| `delivery` | `DeliveryConfig` 默认值 | 错误队列容量与重试预算（`error_queue_capacity`: `100`、`max_attempts`: `3`、`retry_initial`: `0.1`、`retry_max`: `1.0`），支持 `DeliveryConfig` 或嵌套 `dict`。 |
+| `profiling` | `False` | **实验特性。** 显式开启持续性能剖析（见下文“持续性能剖析”一节）；仅在 Linux 且关闭 GIL 的自由线程 CPython 3.15 及以上版本采样。 |
+| `profiling_interval` | `60.0`（秒） | 相邻两次 10 秒剖析窗口起始时间之间的间隔（单位秒）；`<= 0`、NaN 和无穷大会回退到 `60.0`；小于 `10` 时窗口连续运行。 |
 
 当传给 `lazy_observe.init` 的 `dict` 或关键字参数包含无法识别的顶层键或 `delivery.*` 键时，SDK 会在 `lazy_observe` logger 上记录一次警告并列出被忽略的字段，不会静默吞掉拼写错误。
 
-信号矩阵规则：`metrics`、`logs`、`traces` 全为 `false` 时三者全部启用；只要任一字段为 `true`，这三个值就构成显式启用集合。如需关闭全部遥测，不要调用 `init`。
+信号矩阵规则：`metrics`、`logs`、`traces` 全为 `False` 时三者全部启用；只要任一字段为 `True`，这三个值就构成显式启用集合。如需关闭全部遥测，不要调用 `init`。
 
 ## Django
 
@@ -121,7 +132,7 @@ LOGGING = {
 
 ```python
 with lo.django_db():
-    ...  # ORM / cursor queries inside this block get DB CLIENT spans
+    ...  # 该代码块内的 ORM 与游标查询会生成 DB CLIENT Span
 ```
 
 Span 属性包含 `db.system.name`（由 `ENGINE` 推导）。仅当启用 `capture_db_statement` 时采集 SQL 文本，绝不采集绑定参数值。耗时记录在 `db.client.operation.duration` 指标中。
@@ -133,7 +144,7 @@ Span 属性包含 `db.system.name`（由 `ENGINE` 推导）。仅当启用 `capt
 ```python
 import httpx
 client = httpx.Client(transport=lo.llm_transport())
-# pass through http_client= to openai / anthropic SDKs
+# 可通过 http_client= 参数传入 openai 或 anthropic SDK
 ```
 
 可识别的请求形态包括 OpenAI 兼容的 `/chat/completions`、Anthropic `/v1/messages` 以及 Ollama `/api/chat`。Span 记录 `gen_ai.operation.name`（`chat`）、`gen_ai.provider.name`（同时保留已弃用的 `gen_ai.system`）、请求与响应模型以及响应中的输入和输出 Token 数。服务端未返回用量时（例如未开启 `stream_options.include_usage` 的流式响应），会记录 `gen_ai.usage.missing=true`，不猜测数值。请先确认隐私合规要求再开启 `capture_llm_content`；开启后提示词与补全内容会被截断至 4 KiB，且由应用自行脱敏。
@@ -176,8 +187,8 @@ event_id = lo.capture_exception(exc, tags={"http.route": "/checkout"})
 lo = lazy_observe.init({
     "dsn": "http://127.0.0.1:3100/p/default@TOKEN",
     "service_name": "checkout-api",
-    "profiling": True,          # default False
-    "profiling_interval": 60,   # seconds between window starts; default 60
+    "profiling": True,          # 默认 False
+    "profiling_interval": 60,   # 相邻窗口起始间隔（秒），默认 60
 })
 ```
 
@@ -185,7 +196,7 @@ lo = lazy_observe.init({
 
 ### 支持范围
 
-仅当以下条件**全部**满足时才会采样：
+仅当以下条件全部满足时才会采样：
 
 - 运行平台为 Linux；
 - 解释器为 CPython 3.15 及以上版本，且为自由线程构建（`python3.15t`，`Py_GIL_DISABLED`）；
@@ -201,8 +212,8 @@ lo = lazy_observe.init({
 
 - 仅采集 CPU 时间（`mode=cpu`），覆盖进程内所有线程，频率为 100 Hz，排除 SDK 自身的采样线程。
 - 每隔 `profiling_interval` 秒（默认 60）录制一个固定 10 秒的窗口，编码后入队上传。`profiling_interval` 小于 10 时窗口连续执行。
-- 上传使用容量为 6 的有界内存投递队列并支持重试。遇到非临时 4xx（408 和 429 除外）或体积超过 10 MiB 的剖析文件时不重试。失败的采样 tick 与丢弃的上传会计入 `Diagnostics().dropped_telemetry`，`signal="profile"`，原因码包括 `sample_failed`、`queue_full`、`retry_exhausted`、`shutdown_budget` 和 `server_rejected`。
-- 平台展示的火焰图是所选时间范围内该服务**所有进程与实例的汇总**。窗口不附带 pid 或主机标签，无法按进程或实例拆分查看。
+- 上传使用容量为 6 的有界内存投递队列并支持重试。遇到非临时 4xx（408 和 429 除外）或体积超过 10 MiB 的剖析文件时不重试。失败的采样 tick 与丢弃的上传会累加到 `lo.diagnostics().dropped_telemetry`（进程本地的 `int` 总计数），同时通过 `lazy_observe_sdk_dropped_telemetry` 指标导出，附带 `signal="profile"` 以及 `sample_failed`、`queue_full`、`retry_exhausted`、`shutdown_budget`、`server_rejected` 原因码属性。
+- 平台展示的火焰图是所选时间范围内该服务所有进程与实例的汇总。窗口不附带 pid 或主机标签，无法按进程或实例拆分查看。
 
 ### 实测开销
 
@@ -228,7 +239,7 @@ lo = lazy_observe.init({
 当线程运行在非主 greenlet 中时，CPython 采样器无法回溯调用栈，采样会报 `Incomplete sample: did not reach base frame`。无论采用哪种采样模式、无论 3.15 还是 3.15t 均如此。SDK 不会自动检测 greenlet，请自行判断是否开启。
 
 - **gevent 与 eventlet。** 几乎所有 tick 都会失败，失败率超过 50%，剖析器会以 `sample_failure_rate` 自动关闭。
-- **局部使用 greenlet 的库（如 SQLAlchemy asyncio）。** 失败率低于关闭阈值（实测 8% 至 29%），剖析器会保持开启，但 greenlet 内部消耗的 CPU **不会出现在火焰图中**。实测中占真实 CPU 36% 至 44% 的查询路径，在样本里仅占 1% 至 5%。请将这类服务的火焰图视为不完整结果。
+- **局部使用 greenlet 的库（如 SQLAlchemy asyncio）。** 失败率低于关闭阈值（实测 8% 至 29%），剖析器会保持开启，但 greenlet 内部消耗的 CPU 不会出现在火焰图中。实测中占真实 CPU 36% 至 44% 的查询路径，在样本里仅占 1% 至 5%。请将这类服务的火焰图视为不完整结果。
 
 ### 警告码
 
@@ -255,16 +266,16 @@ lazy_observe continuous profiling is off: reason=<code> (<detail>); see <link to
 
 ## 投递可靠性
 
-错误事件投递采用内存有界队列，非阻塞且保证至少一次（at-least-once）投递。默认配置如下：
+错误事件投递采用内存有界队列，非阻塞且保证至少一次（at-least-once）投递。`DeliveryConfig` 默认配置如下：
 
 | 字段 | 默认值 |
 | --- | ---: |
-| 错误队列容量 | 100 条事件 |
-| 最大尝试次数 | 3 |
-| 初始重试延迟 | 100ms |
-| 最大重试延迟 | 1s |
+| `error_queue_capacity` | `100`（条事件） |
+| `max_attempts` | `3` |
+| `retry_initial` | `0.1`（秒） |
+| `retry_max` | `1.0`（秒） |
 
-队列满时丢弃新事件并记录本地警告；重试预算耗尽后丢弃该批次。`Diagnostics().dropped_telemetry` 暴露进程本地的丢弃总数，启用指标的客户端还会导出带 `signal` 和 `reason` 属性的 `lazy_observe_sdk_dropped_telemetry` 指标。
+队列满时丢弃新事件并记录本地警告；重试预算耗尽后丢弃该批次。`lo.diagnostics().dropped_telemetry` 暴露进程本地的丢弃总数，启用指标的客户端还会导出带 `signal` 和 `reason` 属性的 `lazy_observe_sdk_dropped_telemetry` 指标。
 
 丢弃的错误事件以 `signal="error"` 计数，原因码为 `queue_full`、`retry_exhausted`、`shutdown_budget` 和 `server_rejected`（覆盖关闭预算耗尽时仍在排队或等待重试的事件、关闭后捕获的事件、被非临时 4xx 拒绝的批次以及超过 200 KiB 单事件上限的事件），与 Go SDK 一致。关闭预算耗尽后，队列不再发起任何新请求，无论是积压批次的首次尝试，还是退避刚结束的重试，这些批次都会记为 `shutdown_budget`，已经在途的请求则允许完成。SDK 不提供磁盘缓冲（disk spool）。
 
@@ -273,19 +284,19 @@ lazy_observe continuous profiling is off: reason=<code> (<detail>); see <link to
 | Go SDK | Python SDK |
 | --- | --- |
 | `lazyobserve.Init(Config)` | `lazy_observe.init(cfg)` |
-| `lo.Err()` / 降级实例 | `lo.err()` / `lo.degraded` |
-| `signalMatrix` 全 `false` 默认全开 | `metrics`/`logs`/`traces` 规则一致 |
+| `lo.Err()` 与降级实例 | `lo.err()` 与 `lo.degraded` |
+| `signalMatrix` 全 `false` 默认全开 | `metrics`、`logs`、`traces` 规则一致 |
 | `lo.Fiber()` | `lazy_observe.DjangoMiddleware` |
 | Fiber 5xx 捕获 | `lazy_observe.drf.exception_handler` |
 | `lo.Slog()` 关联处理器 | `LazyObserveLogHandler` |
 | `lo.WrapDB(driver, dsn)` | `lo.django_db()` 上下文管理器 |
 | `lo.LLMTransport(base)` | `lo.llm_transport(base=...)` |
-| `CaptureException(ctx, err)` | `lo.capture_exception(exc, ...)` |
+| `lo.CaptureException(ctx, err)` | `lo.capture_exception(exc, ...)` |
 | `process.runtime.go.*` | `process.runtime.python.*` |
 | pprof CPU、heap 与 goroutine | 实验特性，默认关闭且仅采集 CPU（`profiling=True`），仅在 Linux 且关闭 GIL 的自由线程 CPython 3.15 及以上版本生效（见上文“持续性能剖析”一节） |
 | `lo.Shutdown(ctx)` | `lo.shutdown(timeout)` |
-| `Diagnostics().DroppedTelemetry` | `Diagnostics().dropped_telemetry` |
-| `django_db` / `LLM` 内容开关 | `capture_db_statement` / `capture_llm_content` |
+| `lo.Diagnostics().DroppedTelemetry` | `lo.diagnostics().dropped_telemetry` |
+| `CaptureDBStatement` 与 `CaptureLLMContent` | `capture_db_statement` 与 `capture_llm_content` |
 
 ## 直接依赖与许可证
 

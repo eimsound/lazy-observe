@@ -1,26 +1,36 @@
 # Python SDK for Django and DRF
 
-The Python SDK provides explicit Django and Django REST Framework (DRF) instrumentation for lazy-observe, aligned with the [Go/Fiber SDK](go.md). Importing `lazy_observe` installs no hooks, changes no global OpenTelemetry providers, and never calls `set_meter_provider`, `set_tracer_provider`, or `set_logger_provider`.
+The Python SDK provides explicit Django and Django REST Framework (DRF) instrumentation for lazy-observe, aligned with the [Go Fiber SDK](go.md). Importing `lazy_observe` installs no hooks, changes no global OpenTelemetry providers, and never calls `set_meter_provider`, `set_tracer_provider`, or `set_logger_provider`.
 
 ## Install
 
-The package supports Python 3.9 and newer. It lives in the repository as `sdk/python` and is not yet published to a package registry. Install the local checkout from another project:
+The package requires Python 3.9 or newer. The PyPI distribution name is `lazy-observe`, and the Python import name is `lazy_observe`.
 
 ```sh
-pip install /absolute/path/to/lazy-observe/sdk/python
-# or, with uv:
-uv pip install -e /absolute/path/to/lazy-observe/sdk/python
+uv add lazy-observe
+# or, with pip:
+pip install lazy-observe
 ```
 
-The `django` extra adds Django and Django REST Framework. You need it only for the framework adapters and the example; the core SDK runs without it:
+The optional `django` extra installs `Django>=4.2` and `djangorestframework>=3.14`. You need it only for the framework adapters and the example; the core SDK runs without it:
 
 ```sh
-uv pip install -e "/abs/lazy-observe/sdk/python[django]"
+uv add "lazy-observe[django]"
+# or, with pip:
+pip install "lazy-observe[django]"
+```
+
+To install from a local checkout of this repository instead of PyPI:
+
+```sh
+uv pip install -e /absolute/path/to/lazy-observe/sdk/python
+uv pip install -e "/absolute/path/to/lazy-observe/sdk/python[django]"
 ```
 
 ## Initialize and shut down
 
 ```python
+import logging
 import lazy_observe
 
 lo = lazy_observe.init({
@@ -28,7 +38,7 @@ lo = lazy_observe.init({
     "service_name": "checkout-api",
 })
 if lo.err():
-    logging.error("lazy-observe initialization failed; telemetry is degraded", error=lo.err())
+    logging.error("lazy-observe initialization failed; telemetry is degraded: %s", lo.err())
 ```
 
 The DSN must match `http(s)://host[:port]/p/<slug>@<token>` with no query string or fragment. Parsing rules match the Go SDK. The SDK sends the token only in `Authorization: Bearer <token>`.
@@ -50,19 +60,20 @@ lo.shutdown(timeout=10.0)
 | `metrics`, `logs`, `traces` | all enabled | Follows the signal matrix below. |
 | `sample_rate` | `1` | Parent-based head sampling, `(0, 1]`. |
 | `compression` | `"none"` | OTLP/HTTP payload compression (`""`, `"none"`, or `"gzip"`). When empty, honors `OTEL_EXPORTER_OTLP_<SIGNAL>_COMPRESSION` then `OTEL_EXPORTER_OTLP_COMPRESSION`, defaulting to `"none"`. Explicit config overrides env vars. |
-| `tee_to_stderr` | `true` | Also write records locally through the log handler. |
-| `capture_db_statement` | `false` | Include SQL text on database spans. Bound parameters are never captured. |
-| `capture_llm_content` | `false` | Capture `gen_ai.prompt` and `gen_ai.completion`, truncated to 4 KiB. |
+| `tee_to_stderr` | `True` | Also write records locally through the log handler. |
+| `capture_db_statement` | `False` | Include SQL text on database spans. Bound parameters are never captured. |
+| `capture_llm_content` | `False` | Capture `gen_ai.prompt` and `gen_ai.completion`, truncated to 4 KiB. |
+| `re_raise_on_500` | `False` | Re-raise unhandled view exceptions in direct non-Django middleware calls instead of returning HTTP 500. |
 | `release`, `environment` | empty | Deployment metadata attached to error events. |
 | `tags` | empty | Application tags deep-copied at initialization and attached to error events. Later caller mutations do not affect the running SDK. |
-| `export_interval` | `5s` | Metrics and log export interval. |
-| `delivery` | zero-value defaults | Error queue bounds and retry budget. Accepts `DeliveryConfig` or a nested `dict`. |
-| `profiling` | `false` | **Experimental.** Opt in to [continuous profiling](#continuous-profiling). Samples only on Linux with free-threaded CPython 3.15 or newer when the GIL is off. |
-| `profiling_interval` | `60` seconds | Time between the starts of two 10-second profiling windows. Values `<= 0`, NaN, and infinity fall back to `60`. Below `10`, windows run back to back. |
+| `export_interval` | `5.0` (seconds) | Periodic metrics and log export interval as a float in seconds. |
+| `delivery` | `DeliveryConfig` defaults | Error queue bounds and retry budget (`error_queue_capacity`: `100`, `max_attempts`: `3`, `retry_initial`: `0.1`, `retry_max`: `1.0`). Accepts `DeliveryConfig` or a nested `dict`. |
+| `profiling` | `False` | **Experimental.** Opt in to [continuous profiling](#continuous-profiling). Samples only on Linux with free-threaded CPython 3.15 or newer when the GIL is off. |
+| `profiling_interval` | `60.0` (seconds) | Time in seconds between the starts of two 10-second profiling windows. Values `<= 0`, NaN, and infinity fall back to `60.0`. Below `10`, windows run back to back. |
 
 When `lazy_observe.init` receives a `dict` or keyword arguments containing unrecognized top-level or `delivery.*` keys, the SDK logs a single warning on the `lazy_observe` logger listing the ignored fields instead of silently ignoring typos.
 
-For the signal matrix, setting all three of `metrics`, `logs`, and `traces` to `false` enables all three signals. Once any flag is `true`, the three values form an explicit enabled set. To disable all telemetry, do not call `init`.
+For the signal matrix, setting all three of `metrics`, `logs`, and `traces` to `False` enables all three signals. Once any flag is `True`, the three values form an explicit enabled set. To disable all telemetry, do not call `init`.
 
 ## Django
 
@@ -201,7 +212,7 @@ The GIL can also return while the process runs, for example when the process imp
 
 - The profiler samples CPU time only (`mode=cpu`) across all threads of the process at 100 Hz, excluding the SDK's own sampling thread.
 - Every `profiling_interval` seconds (default 60), the profiler records one fixed 10-second window, encodes it, and queues it for upload. When `profiling_interval` is below 10, windows run back to back.
-- Uploads use a bounded in-memory delivery queue with capacity 6 and retries. The SDK does not retry non-transient 4xx responses (excluding 408 and 429) or profiles exceeding the 10 MiB limit. The SDK counts failed ticks and dropped uploads in `Diagnostics().dropped_telemetry` with `signal="profile"` and reasons `sample_failed`, `queue_full`, `retry_exhausted`, `shutdown_budget`, and `server_rejected`.
+- Uploads use a bounded in-memory delivery queue with capacity 6 and retries. The SDK does not retry non-transient 4xx responses (excluding 408 and 429) or profiles exceeding the 10 MiB limit. The SDK adds failed ticks and dropped uploads to `lo.diagnostics().dropped_telemetry` (a process-local `int` total) and exports them on the `lazy_observe_sdk_dropped_telemetry` metric with `signal="profile"` and reasons `sample_failed`, `queue_full`, `retry_exhausted`, `shutdown_budget`, and `server_rejected`.
 - The flame graph on the platform is the sum of all processes and instances of the service in the selected time range. Because windows carry no pid or host label, you cannot split the view by process or instance.
 
 ### Measured overhead
@@ -255,16 +266,16 @@ None of these conditions change application behavior. The SDK never raises into 
 
 ## Delivery reliability
 
-Error-event delivery is in-memory, bounded, non-blocking, and at-least-once. Defaults:
+Error-event delivery is in-memory, bounded, non-blocking, and at-least-once. `DeliveryConfig` field defaults:
 
 | Field | Default |
 | --- | ---: |
-| error queue capacity | 100 events |
-| max attempts | 3 |
-| retry initial | 100ms |
-| retry max | 1s |
+| `error_queue_capacity` | `100` (events) |
+| `max_attempts` | `3` |
+| `retry_initial` | `0.1` (seconds) |
+| `retry_max` | `1.0` (seconds) |
 
-A full queue drops new items and logs a local warning. Retry exhaustion drops the batch after the finite budget runs out. `Diagnostics().dropped_telemetry` exposes the process-local total, and metrics-enabled clients export `lazy_observe_sdk_dropped_telemetry` with `signal` and `reason` attributes.
+A full queue drops new items and logs a local warning. Retry exhaustion drops the batch after the finite budget runs out. `lo.diagnostics().dropped_telemetry` exposes the process-local total, and metrics-enabled clients export `lazy_observe_sdk_dropped_telemetry` with `signal` and `reason` attributes.
 
 The SDK counts dropped error events with `signal="error"` and the reasons `queue_full`, `retry_exhausted`, `shutdown_budget`, and `server_rejected`, matching the Go SDK. Those reasons cover events still queued or retrying when the `shutdown` budget runs out, events captured after `shutdown`, batches rejected with non-transient 4xx responses, and events exceeding the 200 KiB per-event limit. Once the shutdown budget runs out, the queue starts no new request, neither the first attempt for a held batch nor a retry whose delay just ended. That batch also counts as `shutdown_budget`. Any request already in flight finishes. There is no disk spool.
 
@@ -273,25 +284,25 @@ The SDK counts dropped error events with `signal="error"` and the reasons `queue
 | Go SDK | Python SDK |
 | --- | --- |
 | `lazyobserve.Init(Config)` | `lazy_observe.init(cfg)` |
-| `lo.Err()` / degraded instance | `lo.err()` / `lo.degraded` |
-| `signalMatrix` all-false default | same rule on `metrics`/`logs`/`traces` |
+| `lo.Err()` and degraded instance | `lo.err()` and `lo.degraded` |
+| `signalMatrix` all-false default | same rule on `metrics`, `logs`, and `traces` |
 | `lo.Fiber()` | `lazy_observe.DjangoMiddleware` |
 | Fiber 5xx capture | `lazy_observe.drf.exception_handler` |
 | `lo.Slog()` correlating handler | `LazyObserveLogHandler` |
 | `lo.WrapDB(driver, dsn)` | `lo.django_db()` context manager |
 | `lo.LLMTransport(base)` | `lo.llm_transport(base=...)` |
-| `CaptureException(ctx, err)` | `lo.capture_exception(exc, ...)` |
+| `lo.CaptureException(ctx, err)` | `lo.capture_exception(exc, ...)` |
 | `process.runtime.go.*` | `process.runtime.python.*` |
 | pprof CPU, heap, and goroutine | experimental, opt-in CPU profile only (`profiling=True`), on Linux with free-threaded CPython 3.15 or newer and the GIL disabled; see [Continuous profiling](#continuous-profiling) |
 | `lo.Shutdown(ctx)` | `lo.shutdown(timeout)` |
-| `Diagnostics().DroppedTelemetry` | `Diagnostics().dropped_telemetry` |
-| `django_db` / `LLM` content flags | `capture_db_statement` / `capture_llm_content` |
+| `lo.Diagnostics().DroppedTelemetry` | `lo.diagnostics().dropped_telemetry` |
+| `CaptureDBStatement` and `CaptureLLMContent` | `capture_db_statement` and `capture_llm_content` |
 
 ## Direct dependencies and licenses
 
 | Dependency | Use | License |
 | --- | --- | --- |
-| `opentelemetry-api` / `-sdk` | API, SDK (`>=1.30,<2.0`) | Apache-2.0 |
+| `opentelemetry-api` and `opentelemetry-sdk` | API, SDK (`>=1.30,<2.0`) | Apache-2.0 |
 | `opentelemetry-exporter-otlp-proto-http` | OTLP/HTTP exporters (`>=1.30,<2.0`) | Apache-2.0 |
 | `httpx` | Internal telemetry HTTP transport and LLM transport wrapping (`>=0.24,<1.0`) | BSD-3-Clause |
 | `Django` | Middleware and database wrapper (optional) | BSD-3-Clause |
