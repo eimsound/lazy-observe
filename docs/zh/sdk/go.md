@@ -1,18 +1,18 @@
 # Go SDK
 
-Go SDK 为 Fiber v3、`slog`、`database/sql`、运行时指标和 pprof 提供显式集成。导入该包不会安装全局钩子，也不会设置全局 OpenTelemetry Provider。
+Go SDK 为 Fiber v3、`slog`、`database/sql`、LLM HTTP 调用、运行时指标（`process.runtime.go.*`）和 pprof 提供显式集成。导入该包不会安装全局钩子，也不会设置全局 OpenTelemetry Provider。
 
-> **破坏性变更。** Go SDK 仅支持 Fiber v3。`lo.Fiber()` 返回 Fiber v3 处理器（`github.com/gofiber/fiber/v3`，`func(fiber.Ctx) error`）。SDK 不支持 Fiber v2，也不提供兼容层，因此 Fiber v2 应用无法调用 `app.Use(lo.Fiber())`。请先参考 [Fiber v3 迁移说明](https://github.com/eimsound/lazy-observe/blob/main/sdk/go/README.md#fiber-v3-migration-notes) 将应用迁移到 v3。由于 SDK 尚未发布带标签的版本，该变更不影响任何已发布版本。
+> **Fiber v3 要求。** Go SDK 仅支持 Fiber v3。`lo.Fiber()` 返回 Fiber v3 处理器（`github.com/gofiber/fiber/v3`，`func(fiber.Ctx) error`）。SDK 不支持 Fiber v2，也不提供兼容层，因此 Fiber v2 应用无法调用 `app.Use(lo.Fiber())`。请先参考 [Fiber v3 迁移说明](https://github.com/eimsound/lazy-observe/blob/main/sdk/go/README.md#fiber-v3-migration-notes) 将应用迁移到 v3。
 
 ## 安装
 
-Go SDK 是本仓库中的嵌套模块 `github.com/eimsound/lazy-observe/sdk/go`，以 `sdk/go/vX.Y.Z` 标签发布：
+Go SDK 需要 Go 1.26 及以上版本。它以嵌套模块 `github.com/eimsound/lazy-observe/sdk/go` 的形式通过 `sdk/go/vX.Y.Z` 标签发布：
 
 ```sh
-go get github.com/eimsound/lazy-observe/sdk/go@latest
+go get github.com/eimsound/lazy-observe/sdk/go@v0.1.0
 ```
 
-在首个 SDK 标签发布前，将模块路径指向本地检出目录：
+如需基于本仓库的本地检出目录开发，可将模块路径指向本地目录：
 
 ```sh
 go mod edit \
@@ -23,7 +23,17 @@ go mod edit \
 
 ## 初始化与关闭
 
+包名为 `lazyobserve`，与模块路径后缀 `/sdk/go` 不同，导入时请显式指定包别名：
+
 ```go
+import (
+    "context"
+    "log/slog"
+    "time"
+
+    lazyobserve "github.com/eimsound/lazy-observe/sdk/go"
+)
+
 lo := lazyobserve.Init(lazyobserve.Config{
     DSN:         "http://127.0.0.1:3100/p/default@TOKEN",
     ServiceName: "checkout-api",
@@ -43,6 +53,8 @@ defer func() {
 
 配置无效时，`Init` 不会 panic，而是返回一个安全的降级客户端。DSN 格式必须为 `http(s)://host[:port]/p/<project>@<token>`，不能包含查询参数或片段（fragment）。
 
+启用指标后，SDK 会自动导出三项 Go 运行时指标：`process.runtime.go.goroutines`、`process.runtime.go.memory.heap_alloc` 和 `process.runtime.go.gc.count`。如需创建自定义业务 Span 或指标，可调用 `lo.TracerProvider()` 与 `lo.MeterProvider()` 获取当前实例独立的 Provider，不会修改 OpenTelemetry 全局状态。
+
 ## Fiber 与日志
 
 ```go
@@ -56,18 +68,18 @@ app.Get("/orders/:id", func(c fiber.Ctx) error {
 })
 ```
 
-`Fiber()` 会提取 W3C `traceparent`，创建服务端 Span，记录请求耗时与活跃请求数指标，并将 panic 恢复为 HTTP 500，同时输出带关联上下文的堆栈日志。对于已恢复的 panic 以及最终状态码为 5xx 的处理器返回错误，中间件会异步将其作为错误事件上报，并由平台聚合为 Issue。`url.scheme` 读取 Fiber v3 的 `Ctx.Scheme()`，仅当应用通过 `fiber.Config{TrustProxy: true}` 显式信任上游代理时才采信转发的协议头。请使用带上下文的 `slog` 方法，以便附加 `trace_id` 和 `span_id`。
+`Fiber()` 会提取 W3C `traceparent`，创建服务端 Span，记录请求耗时与活跃请求数指标，并将 panic 恢复为 HTTP 500，同时输出带关联上下文的堆栈日志。对于已恢复的 panic 以及最终状态码为 5xx 的处理器返回错误，中间件会异步将其作为错误事件上报，并由平台聚合为 Issue。`url.scheme` 读取 Fiber v3 的 `Ctx.Scheme()`，仅当应用通过 `fiber.Config{TrustProxy: true, TrustProxyConfig: ...}` 显式信任上游代理时才采信转发的协议头。请使用带上下文的 `slog` 方法，以便附加 `trace_id` 和 `span_id`。
 
 如需更严格的宿主隔离，可调用 `lo.FiberWithOptions(lazyobserve.FiberOptions{...})`：
 
 ```go
 app.Use(lo.FiberWithOptions(lazyobserve.FiberOptions{
-    // Map domain errors to status codes without invoking Fiber's ErrorHandler inside the middleware.
-    StatusFromError: func(err error) int { ... },
-    // Re-panic after recording spans, metrics, logs, and error events when an outer recovery middleware owns HTTP 500 responses.
+    // 将业务错误映射为状态码，不在中间件内部调用 Fiber 的 ErrorHandler。
+    StatusFromError: func(err error) int { return fiber.StatusInternalServerError },
+    // 在记录 Span、指标、日志和错误事件后重新 panic，适用于外层恢复中间件负责 HTTP 500 响应的场景。
     RepanicOnPanic:  true,
-    // Sanitize sensitive path segments before recording url.path, panic logs, and error-event URLs.
-    RedactPath:      func(path string) string { ... },
+    // 在记录 url.path、panic 日志和错误事件 URL 前对敏感路径段脱敏。
+    RedactPath:      func(path string) string { return "/redacted" },
 }))
 ```
 
@@ -85,25 +97,39 @@ defer db.Close()
 row := db.QueryRowContext(c.Context(), "SELECT status FROM orders WHERE id = $1", id)
 ```
 
-`WrapDB` 替代 `sql.Open`，在不修改或注册驱动的情况下创建客户端 Span 并注册连接池指标。`lo.Shutdown` 会自动注销对应的 `metric.Registration`。对于短生命周期或动态轮换的数据库连接池，请使用 `lo.WrapDBContext(poolCtx, driverName, dsn)`，使连接池指标在 `poolCtx` 取消时（以及 `Shutdown` 时）立即注销，避免回调泄漏。数据库驱动按常规方式导入即可。默认不采集 SQL 文本；设置 `CaptureDBStatement: true` 后会采集查询语句，但绝不采集绑定参数值。
+`WrapDB` 替代 `sql.Open`，在不修改或注册驱动的情况下创建客户端 Span 并注册连接池指标。`lo.Shutdown` 会自动注销对应的 `metric.Registration`。对于短生命周期或动态轮换的数据库连接池，请使用 `lo.WrapDBContext(poolCtx, driverName, dsn)`，使连接池指标在 `poolCtx` 取消时（以及 `Shutdown` 时）立即注销，避免回调泄漏。数据库驱动按常规方式导入即可。默认不采集 SQL 文本；设置 `CaptureDBStatement: true` 后会以 `db.query.text` 和 `db.statement` 采集查询语句，但绝不采集绑定参数值。
+
+## LLM 调用
+
+通过 `lo.LLMTransport(base)` 显式包装 `http.RoundTripper`（传入 `nil` 时默认包装 `http.DefaultTransport`），再将其赋给 `http.Client` 或模型厂商 SDK 的自定义 HTTP 客户端选项：
+
+```go
+httpClient := &http.Client{Transport: lo.LLMTransport(nil)}
+```
+
+该传输层可识别 OpenAI 兼容的 `/chat/completions`、Anthropic `/v1/messages` 以及 Ollama `/api/chat` 请求，不修改 `http.DefaultClient` 或厂商 SDK。Span 记录 `gen_ai.operation.name`（`chat`）、`gen_ai.provider.name`（同时保留已弃用的 `gen_ai.system`）、请求与响应模型以及输入和输出 Token 数（包含 SSE 末尾分片里的用量）。如果服务端未返回用量（例如未开启 `stream_options.include_usage` 的流式响应），SDK 会记录 `gen_ai.usage.missing=true`，不猜测数值。
+
+请先确认隐私合规要求再设置 `CaptureLLMContent: true`。开启后会记录 `gen_ai.prompt` 与 `gen_ai.completion` 属性，每项截断至 4 KiB，敏感信息由应用在进入 SDK 前自行脱敏。
 
 ## 配置与能力开关
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
-| `DSN` | 必填 | 网关地址、项目与项目 API Token。该 Token 为 `lo_...` 项目 API Token，仅能用于摄取；读取路由会返回 `403 ingest_only_token`。查询需使用 `lou_...` 用户 API Token 并携带 `X-LO-Project` 请求头，见[部署指南](../deployment.md)。 |
+| `DSN` | 必填 | 网关地址、项目与项目 API Token。该 Token 为 `lo_...` 项目 API Token，仅能用于摄取；读取路由会返回 `403 ingest_only_token`。查询需使用 `lou_...` 用户 API Token 并携带 `X-LO-Project` 请求头，见[部署指南](../deployment.md)的“查询 API、MCP 与 Grafana”一节。 |
 | `ServiceName` | 可执行文件名 | OpenTelemetry `service.name` 及 `slog` 字段。 |
 | `Metrics`、`Logs`、`Traces` | 全为 `false` 时全部启用 | 只要任一字段设为 `true`，这三个布尔值就构成显式启用集合。 |
 | `SampleRate` | `1` | 基于父 Span 的头部采样；`0` 表示“未设置”并回退为 `1`，显式有效范围为 `(0, 1]`。 |
 | `Compression` | `"none"` | OTLP/HTTP 载荷压缩方式（`""`、`"none"` 或 `"gzip"`）。留空时依次读取 `OTEL_EXPORTER_OTLP_<SIGNAL>_COMPRESSION` 与 `OTEL_EXPORTER_OTLP_COMPRESSION`，默认 `"none"`；显式配置优先于环境变量。 |
 | `TeeToStderr` | 启用 | 设为指向 `false` 的指针可关闭本地文本输出。 |
-| `CaptureDBStatement` | `false` | 在数据库 Span 中附带 SQL 语句文本。 |
+| `CaptureDBStatement` | `false` | 在数据库 Span 中以 `db.query.text` 和 `db.statement` 附带 SQL 语句文本。 |
+| `CaptureLLMContent` | `false` | 在 LLM Span 中记录 `gen_ai.prompt` 与 `gen_ai.completion`，每项截断至 4 KiB。 |
 | `Release`、`Environment` | 空 | 附加到错误事件的部署元数据。 |
 | `Tags` | 空 | 初始化时复制并附加到错误事件的应用标签。 |
 | `ExportInterval` | 5 秒 | 指标与日志的周期性导出间隔。 |
 | `Profiling` | 启用 | 设为指向 `false` 的指针可关闭 CPU、heap 和 goroutine 性能剖析。 |
 | `ProfilingCPU` | 启用 | 设为指向 `false` 的指针可关闭 CPU pprof 采样，同时保留 heap 和 goroutine 快照（适用于其他剖析器占用 `runtime/pprof.StartCPUProfile` 的场景）。 |
 | `ProfilingInterval` | 60 秒 | 剖析周期启动之间的基准间隔，首次启动和后续每个周期均附带随机抖动。 |
+| `Delivery` | `DeliveryConfig` 默认值 | 限制自定义错误与剖析队列容量及重试预算。零值字段默认解析为 `ErrorQueueCapacity: 100`、`ProfileQueueCapacity: 6`、`MaxAttempts: 3`、`RetryInitial: 100ms` 和 `RetryMax: 1s`。 |
 
 仅启用指标和链路追踪的示例：
 
@@ -127,9 +153,9 @@ Fiber 中间件会上报已恢复的 panic 以及最终状态码大于等于 500
 eventID := lo.CaptureException(ctx, err)
 ```
 
-错误事件包含外层优先顺序的 Go 堆栈、已配置的 `Release`/`Environment`/`Tags`、`service.name` 以及当前活跃的 `trace_id` 和 `span_id`。Fiber 还会补充请求方法、路由、状态码以及去除查询参数后的请求 URL。SDK 不采集请求体、请求头、Cookie、鉴权凭据或 URL 查询字符串。
+已恢复的 panic 和 `lo.CaptureException(ctx, err)` 会附带外层优先顺序的 Go 堆栈，而 Fiber 处理器返回的 5xx 错误不附带堆栈帧。错误事件包含已配置的 `Release`、`Environment`、`Tags`、`service.name` 以及当前活跃的 `trace_id` 和 `span_id`。Fiber 还会补充请求方法、路由、状态码以及去除查询参数后的请求 URL。SDK 不采集请求体、请求头、Cookie、鉴权凭据或 URL 查询字符串。
 
-错误发送使用有界非阻塞队列，每批最多发送 20 条事件。入队前，SDK 会按网关 200 KiB 的单事件预算逐项裁剪，按 UTF-8 安全步长限制消息、异常类型与值、Release、Environment、URL、标签和堆栈帧。队列满时会丢弃新事件，更新 `Diagnostics().DroppedTelemetry` 与丢弃指标，并输出限速的本地警告，不会阻塞请求或刷屏日志。`Shutdown` 会排空队列并报告最近一次导出失败。
+错误发送使用有界非阻塞队列，每批最多发送 20 条事件。入队前，SDK 会按网关 200 KiB 的单事件预算逐项裁剪，按 UTF-8 字符边界安全截断消息、异常类型与值、Release、Environment、URL、标签和堆栈帧。队列满或重试耗尽时会丢弃事件，更新 `lo.Diagnostics().DroppedTelemetry`，并在启用指标时更新 `lazy_observe_sdk_dropped_telemetry` 指标（带 `signal` 和 `reason` 属性），绝不阻塞请求；其中队列满时输出限速的本地警告（并在下一个时间窗口汇报被抑制的丢弃数）以避免高 QPS 故障刷屏日志，重试耗尽时则对每次丢弃的批次记录本地警告。`Shutdown` 会排空队列并报告最近一次导出失败。
 
 ## 持续性能剖析
 
