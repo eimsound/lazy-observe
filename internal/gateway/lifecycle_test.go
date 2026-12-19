@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eimsound/lazy-observe/internal/meta"
 	"github.com/gofiber/fiber/v3"
 )
 
@@ -145,5 +146,78 @@ func TestDrainWaitsForInflightRequest(t *testing.T) {
 	case <-serveDone:
 	case <-time.After(time.Second):
 		t.Fatal("listener did not stop")
+	}
+}
+
+type testChannelInvalidator struct {
+	ch chan struct{}
+}
+
+func (i *testChannelInvalidator) Publish(context.Context) error {
+	select {
+	case i.ch <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+func (i *testChannelInvalidator) Subscribe(ctx context.Context, onReady func(), onInvalidate func()) error {
+	if onReady != nil {
+		onReady()
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-i.ch:
+			onInvalidate()
+		}
+	}
+}
+
+func TestBeginDrainKeepsAuthInvalidationActiveUntilDrain(t *testing.T) {
+	inv := &testChannelInvalidator{ch: make(chan struct{}, 4)}
+	tokens := &fakeTokens{project: meta.ProjectInfo{ID: 7, Slug: "alpha"}}
+	g := newTestGateway(Config{
+		Tokens:          tokens,
+		AuthInvalidator: inv,
+	})
+	g.MarkReady()
+
+	readCalls := func() int {
+		tokens.mu.Lock()
+		defer tokens.mu.Unlock()
+		return tokens.calls
+	}
+
+	// Warm the ingest token cache before pre-stop drain.
+	if _, err := g.IngestAuthenticator().authenticate(context.Background(), "lo_tok"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readCalls(); got != 1 {
+		t.Fatalf("warm calls=%d want 1", got)
+	}
+
+	// SIGUSR1 calls BeginDrain while HTTP/OTLP traffic still arrives during preStop delay.
+	g.BeginDrain()
+
+	// Another replica revokes/rotates a token during the preStop window.
+	_ = inv.Publish(context.Background())
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for {
+		_, _ = g.IngestAuthenticator().authenticate(context.Background(), "lo_tok")
+		if readCalls() >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("auth cache was not invalidated after BeginDrain (lookup calls stayed at %d)", readCalls())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	drainCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := g.Drain(drainCtx); err != nil {
+		t.Fatalf("Drain err=%v", err)
 	}
 }

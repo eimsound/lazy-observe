@@ -449,7 +449,15 @@ func waitForServerExit(
 	monitoring *selfMonitoring,
 	supervisor managedComponentSupervisor,
 	runningGateway *runningServerGateway,
+	beforeStorageStop ...func(),
 ) error {
+	stopDependents := func() {
+		for _, fn := range beforeStorageStop {
+			if fn != nil {
+				fn()
+			}
+		}
+	}
 	alreadyDraining := false
 	for {
 		select {
@@ -460,22 +468,24 @@ func waitForServerExit(
 				alreadyDraining = true
 			}
 		case <-ctx.Done():
-			return drainServer(cfg, monitoring, supervisor, runningGateway.gateway, alreadyDraining)
+			return drainServer(cfg, monitoring, supervisor, runningGateway.gateway, alreadyDraining, stopDependents)
 		case fatalErr := <-supervisor.Done():
-			drainCtx, cancelDrain := context.WithTimeout(context.Background(), cfg.Process.DrainTimeout.Value())
 			monitoring.Shutdown()
+			drainCtx, cancelDrain := context.WithTimeout(context.Background(), cfg.Process.DrainTimeout.Value())
 			_ = runningGateway.gateway.Drain(drainCtx)
 			cancelDrain()
+			stopDependents()
 			shutdownErr := supervisor.Shutdown()
 			if fatalErr == nil {
 				fatalErr = errors.New("managed component supervisor stopped without an error")
 			}
 			return errors.Join(fmt.Errorf("managed component supervisor failed: %w", fatalErr), shutdownErr)
 		case err := <-runningGateway.errors:
-			drainCtx, cancelDrain := context.WithTimeout(context.Background(), cfg.Process.DrainTimeout.Value())
 			monitoring.Shutdown()
+			drainCtx, cancelDrain := context.WithTimeout(context.Background(), cfg.Process.DrainTimeout.Value())
 			_ = runningGateway.gateway.Drain(drainCtx)
 			cancelDrain()
+			stopDependents()
 			shutdownErr := supervisor.Shutdown()
 			if err == nil {
 				err = errors.New("gateway stopped unexpectedly")
@@ -491,22 +501,29 @@ func drainServer(
 	supervisor managedComponentSupervisor,
 	gw serverGatewayLifecycle,
 	alreadyDraining bool,
+	beforeStorageStop ...func(),
 ) error {
 	monitoring.logger.Info("shutdown requested")
 	gw.BeginDrain()
-	drainCtx, cancelDrain := context.WithTimeout(context.Background(), cfg.Process.DrainTimeout.Value())
 	if !alreadyDraining {
 		// Keep the listener available briefly when SIGTERM arrived directly
 		// (without a preceding pre-stop SIGUSR1 window) so readiness polling can
 		// observe 503 before connection acceptance stops.
 		time.Sleep(250 * time.Millisecond)
 	}
-	// Flush while the in-process OTLP endpoint and storage are still alive.
+	// Flush while the in-process OTLP endpoint and storage are still alive,
+	// before starting the gateway DrainTimeout budget.
 	monitoring.Shutdown()
+	drainCtx, cancelDrain := context.WithTimeout(context.Background(), cfg.Process.DrainTimeout.Value())
 	if err := gw.Drain(drainCtx); err != nil {
 		monitoring.logger.Error("gateway shutdown failed", "error", err)
 	}
 	cancelDrain()
+	for _, fn := range beforeStorageStop {
+		if fn != nil {
+			fn()
+		}
+	}
 	return supervisor.Shutdown()
 }
 

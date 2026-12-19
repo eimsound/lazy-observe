@@ -571,3 +571,59 @@ func TestStartSelfMonitoringForcesUncompressedOTLPOverLoopback(t *testing.T) {
 		}
 	}
 }
+
+type orderedShutdownProbe struct {
+	mu        sync.Mutex
+	order     []string
+	remBudget time.Duration
+	fatal     chan error
+}
+
+func (p *orderedShutdownProbe) record(step string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.order = append(p.order, step)
+}
+
+func (p *orderedShutdownProbe) BeginDrain() { p.record("begin_drain") }
+
+func (p *orderedShutdownProbe) Drain(ctx context.Context) error {
+	if dl, ok := ctx.Deadline(); ok {
+		p.mu.Lock()
+		p.remBudget = time.Until(dl)
+		p.mu.Unlock()
+	}
+	p.record("gateway_drain")
+	return nil
+}
+
+func (p *orderedShutdownProbe) Shutdown() error {
+	p.record("storage_shutdown")
+	return nil
+}
+
+func (p *orderedShutdownProbe) Done() <-chan error { return p.fatal }
+
+func (p *orderedShutdownProbe) Health(context.Context) map[string]error { return nil }
+
+func TestDrainServerPreservesDrainBudgetAndStopsServicesBeforeStorage(t *testing.T) {
+	cfg := appconfig.Defaults()
+	cfg.Process.DrainTimeout = appconfig.Duration(400 * time.Millisecond)
+	probe := &orderedShutdownProbe{fatal: make(chan error)}
+	monitoring := &selfMonitoring{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+
+	// Direct SIGTERM (alreadyDraining=false) sleeps 250ms before flushing monitoring;
+	// drainCtx must be created AFTER that window so gateway Drain still gets ~400ms (>300ms), not 150ms.
+	if err := drainServer(cfg, monitoring, probe, probe, false, func() {
+		probe.record("services_close")
+	}); err != nil {
+		t.Fatalf("drainServer err=%v", err)
+	}
+	if probe.remBudget < 300*time.Millisecond {
+		t.Fatalf("gateway Drain budget was eaten before Drain ran: got %s, want >= 300ms", probe.remBudget)
+	}
+	wantOrder := []string{"begin_drain", "gateway_drain", "services_close", "storage_shutdown"}
+	if !slices.Equal(probe.order, wantOrder) {
+		t.Fatalf("shutdown order=%v want %v", probe.order, wantOrder)
+	}
+}
