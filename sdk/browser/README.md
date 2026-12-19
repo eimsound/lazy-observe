@@ -4,6 +4,13 @@ Framework-independent error capture, Web Vitals, distributed tracing and privacy
 
 ## Quick start
 
+```sh
+pnpm add @lazy-observe/browser @lazy-observe/react
+pnpm add -D @lazy-observe/bundler-plugin
+```
+
+Install `@lazy-observe/browser` alone if your application does not use React, and add `rrweb` when enabling session replay.
+
 ```ts
 import { init } from "@lazy-observe/browser";
 
@@ -20,6 +27,7 @@ Importing either package has no global side effects. `init()` installs the confi
 | Option | Default | Meaning |
 |---|---:|---|
 | `dsn` | required | `<origin>/p/<project>@<token>` |
+| `serviceName` | `location.hostname \|\| "browser"` | Service name attached to browser traces and drop diagnostics |
 | `errors` | `true` | Capture `error` and `unhandledrejection`, batch and upload |
 | `vitals` | `true` | Report LCP, CLS, INP, TTFB and FCP with normalized low-cardinality device/browser/OS dimensions; pass `{ country: "US" }` to attach an explicit ISO-2 country code |
 | `country` | unset | Optional explicit 2-letter ISO 3166-1 alpha-2 country code attached to Web Vitals (never guessed from locale/timezone; update dynamically with `setCountry()`) |
@@ -102,9 +110,10 @@ emits a local `console.warn`.
 measurements use stable IDs and are sent to the dedicated SDK diagnostic ingest,
 which writes `lazy_observe_sdk_dropped_telemetry`; they are not disguised as Web
 Vitals. Diagnostic queue failure is counted locally without recursively creating
-another diagnostic: a `422` from an older server rejects the whole batch
-(including the measurements it does know) and, after that queue's retry budget is
-exhausted, the batch is dropped as a `diagnostic` / `retry_exhausted` drop whose
+another diagnostic. An HTTP `422` from an older server rejects the whole batch,
+including measurements the server does recognize. Because HTTP `422` is a
+non-retryable 4xx server rejection, the SDK drops the batch immediately without
+retrying and records it locally as a `diagnostic` / `server_rejected` drop whose
 count is the batch size.
 
 `visibilitychange` (`hidden`) and `pagehide` call `flush(true)` with Fetch
@@ -130,14 +139,32 @@ function Route({ pathname }: { pathname: string }) {
 
 ## Public API
 
-`@lazy-observe/browser` exports `init`, `startSpan`, `captureException`, `setPage`, `wrapFetch`, configuration/payload/diagnostic types, and the independently testable `parseDsn`, `parseStack`, `isInApp`, trace helpers, rate limiter and replay ring buffer. The client returned by `init` exposes `sessionId`, `startSpan`, `captureException`, `wrapFetch`, `setPage`, `diagnostics`, `flush`, and `close`.
+`@lazy-observe/browser` exports `init`, `startSpan`, `captureException`,
+`setPage`, `setCountry`, `wrapFetch`, configuration/payload/diagnostic/vital
+types, and the independently testable helpers `parseDsn`, `redactDsn`,
+`MAX_ERROR_EVENT_BYTES`, `sanitizeErrorEvent`, `sanitizeUrl`, `parseStack`,
+`isInApp`, `MinuteRateLimiter`, `ReplayRingBuffer`, trace helpers
+(`createTraceContext`, `isTraceparent`, `parseTraceparent`, `traceparent`), and
+Web Vitals dimension helpers (`collectVitalDimensions`, `detectBrowserFamily`,
+`detectDeviceType`, `detectOSFamily`, `normalizeCountryCode`). The client
+returned by `init` exposes `sessionId`, `startSpan`, `captureException`,
+`wrapFetch`, `setPage`, `setCountry`, `diagnostics`, `flush`, and `close`.
 
 `@lazy-observe/react` exports `ErrorBoundary` and `useRouteTracking`. `withProfiler` is intentionally outside this delivery.
 
+## Compatibility
+
+See the [server and client SDK version compatibility matrix](https://github.com/eimsound/lazy-observe/blob/main/docs/version-matrix.md) for supported protocol endpoints, degradation rules, and compatible server versions.
+
 ## Development
 
+On a clean checkout, build `@lazy-observe/bundler-plugin` before installing the
+full workspace so `dist/cli.js` exists when pnpm links workspace binaries:
+
 ```sh
-mise exec -- pnpm install
+mise exec -- pnpm install --frozen-lockfile --filter @lazy-observe/bundler-plugin
+mise exec -- pnpm --filter @lazy-observe/bundler-plugin build
+mise exec -- pnpm install --frozen-lockfile
 mise exec -- pnpm build
 mise exec -- pnpm test
 LO_E2E_PLATFORM_URL=http://127.0.0.1:3100 \
@@ -146,9 +173,12 @@ LO_E2E_ADMIN_PASSWORD=... \
   mise exec -- ./e2e.sh
 ```
 
+You can also run `mise run sdk-browser` from the repository root to execute the
+two-step install, build, typecheck, unit tests, and license check.
+
 `mise run sdk-browser` and the CI `Browser SDK` job only run unit tests. The real-platform
 journey is `./e2e.sh`. The standard way to run it is `mise run sdk-journeys` from the
-repository root: it starts a throwaway platform (temporary data dir, free ports, known
+repository root. It starts a throwaway platform (temporary data dir, free ports, known
 admin password) and runs the Go, Node, Python and Browser journeys in turn; the CI
 `SDK journeys` job runs the same task. To run only this journey, point it at an
 already running lazy-observe platform. It builds and starts the Go Fiber and Node Express examples
@@ -157,16 +187,19 @@ and Replay ingest, W3C trace propagation, React ErrorBoundary capture, and
 platform-side query persistence.
 
 - `LO_E2E_PLATFORM_URL`: base URL of the running platform.
-- `LO_E2E_TOKEN`: the `default` project's API token (`lo_…`). It only builds the
+- `LO_E2E_TOKEN`: the `default` project's API token (`lo_...`). It only builds the
   ingest DSN; project tokens are ingest-only and get `403` on read routes.
 - `LO_E2E_ADMIN_PASSWORD`: the `admin` password. Every read in the journey uses the
   admin session cookie plus `X-LO-Project: default`.
 
 On a fresh data directory the platform writes the bootstrap admin password to
 `<data_dir>/initial-admin-password` (mode 0600) and logs only that path, plus the
-`default` project token once on first start. The script also runs
-`playwright install --with-deps`, which installs system packages through the OS
-package manager.
+`default` project token once on first start. When not running as root, `./e2e.sh`
+checks `sudo -n true` first and only invokes `sudo` (`apt-get update`) and passes
+`--with-deps` (`playwright install --with-deps --only-shell chromium`, falling
+back to browser-only installation if system package installation fails) when
+running as root or when passwordless `sudo` succeeds. Otherwise it skips
+`--with-deps` and runs `playwright install --only-shell chromium`.
 
 See `examples/vanilla` and `examples/react` for Vite demos that can report to a
 local gateway.

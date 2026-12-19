@@ -4,11 +4,17 @@ Explicit Express, Pino, and Winston instrumentation backed by manually assembled
 
 ## Requirements
 
-Node.js `>=22.15` (declared in `engines.node`). The SDK is built on OpenTelemetry JS 3.x (`@opentelemetry/api` 1.10, stable SDK packages 3.1, OTLP exporters 0.302), whose packages all require Node.js `>=22.15.0`. Node.js 20 and Node.js 22.0–22.14 are not supported.
+Node.js `>=22.15` (declared in `engines.node`). The SDK is built on OpenTelemetry JS 3.x (`@opentelemetry/api` 1.10, stable SDK packages 3.1, OTLP exporters 0.302), whose packages all require Node.js `>=22.15.0`. Node.js 20 and Node.js 22.0 through 22.14 are not supported.
 
 The SDK uses `@opentelemetry/api` 1.10 and its built-in Logs API; it no longer depends on `@opentelemetry/api-logs` or `@opentelemetry/sdk-trace-node`. The OTel 3.x trace SDK no longer reads `OTEL_BSP_*` environment variables as batch span processor fallbacks; sampling has always been configured only through `sampleRate`.
 
-## Three-line setup
+## Quick start
+
+```sh
+pnpm add @lazy-observe/node
+```
+
+To build from a local repository checkout, run `mise exec -- pnpm install --frozen-lockfile` and `mise exec -- pnpm build` in `sdk/node`.
 
 ```ts
 import { init } from "@lazy-observe/node";
@@ -34,7 +40,7 @@ await lo.shutdown({ timeoutMs: 10_000 });
 
 | Field | Default | Meaning |
 |---|---|---|
-| `dsn` | required | `http(s)://host:port/p/<slug>@<token>`; the token is sent as `Authorization: Bearer <token>`. The token is a project API token (`lo_...`) and can only ingest: every read route answers it with `403 ingest_only_token`, so querying needs a user API token (`lou_...`) plus `X-LO-Project` ([deployment guide](https://github.com/eimsound/lazy-observe/blob/main/docs/deployment.md#query-api-mcp-and-grafana)) |
+| `dsn` | required | `http(s)://host:port/p/<slug>@<token>`; the token is sent as `Authorization: Bearer <token>`. The token is a project API token (`lo_...`) and can only ingest. Every read route answers it with `403 ingest_only_token`, so querying needs a user API token (`lou_...`) plus `X-LO-Project` ([deployment guide](https://github.com/eimsound/lazy-observe/blob/main/docs/deployment.md#query-api-mcp-and-grafana)) |
 | `serviceName` | `process.title` | OTel `service.name` and logger field |
 | `serviceVersion` | unset | OTel `service.version` |
 | `metrics`, `logs`, `traces` | `true` each | Independent signal switches |
@@ -60,7 +66,7 @@ await lo.shutdown({ timeoutMs: 10_000 });
 - `lo.expressError()` records the exception on the request span and sends error protocol v1 events with `platform: "node"`. V8 frames are outermost-first and dependency frames have `in_app: false`.
 - `lo.pino(options?)` returns a configured Pino logger. `lo.winston()` returns a Winston transport. Both add `service.name`, `trace_id`, and `span_id`, export through OTLP logs, and tee to stdout by default.
 - Runtime metrics cover mean event-loop delay, heap used/total, and active handles. Collection uses `perf_hooks` and an explicit unref'd timer.
-- Continuous profiling uses Node's inspector sampler without opening a debug port: 1ms CPU sampling for 10 seconds per cycle plus one sampled-heap profile. Collection and upload are decoupled; profiles retain one stable `upload_id` across retries. Inspector setup failure disables profiling with one warning.
+- Continuous profiling uses Node's inspector sampler without opening a debug port. Each cycle runs 1 ms CPU sampling for 10 seconds plus one sampled-heap profile. Collection and upload are decoupled; profiles retain one stable `upload_id` across retries. Inspector setup failure disables profiling with one warning.
 - `lo.reportError(error)` constructs and enqueues an application error, then resolves without waiting for export.
 - `lo.wrapLLMFetch(fetch?)` explicitly wraps a Fetch implementation for OpenAI-compatible `/chat/completions`, Anthropic `/v1/messages`, and Ollama `/api/chat` calls. It records `gen_ai.*` model and token attributes, including usage from final SSE chunks, without patching Fetch or a provider SDK.
 
@@ -73,7 +79,7 @@ const tracedFetch = lo.wrapLLMFetch();
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY, fetch: tracedFetch });
 ```
 
-By default spans contain operation, current `gen_ai.provider.name` (plus deprecated `gen_ai.system` for compatibility), request/response model, and input/output token counts only. OpenAI streaming usage is recorded only when returned by the server (for example with `stream_options.include_usage`); otherwise `gen_ai.usage.missing=true` is recorded and no value is guessed.
+By default spans record `gen_ai.operation.name`, current `gen_ai.provider.name` (plus deprecated `gen_ai.system` for compatibility), request/response model, and provider-returned token usage attributes for input (`gen_ai.usage.input_tokens`), output (`gen_ai.usage.output_tokens`), cache-read (`gen_ai.usage.cache_read.input_tokens`), cache-creation (`gen_ai.usage.cache_creation.input_tokens`), and reasoning (`gen_ai.usage.reasoning_tokens`) tokens, without capturing prompt or completion content. OpenAI streaming usage is recorded only when returned by the server (for example with `stream_options.include_usage`); otherwise `gen_ai.usage.missing=true` is recorded and no value is guessed.
 
 Set `captureLLMContent: true` only after reviewing your privacy requirements. This records `gen_ai.prompt` and `gen_ai.completion`, each truncated to 4 KiB. **The application is responsible for redacting secrets, personal data, and other sensitive content before it reaches the SDK.**
 
@@ -100,16 +106,24 @@ when metrics are enabled, the same drops are exported as
 `lazy_observe_sdk_dropped_telemetry` with only `signal` and `reason` attributes.
 
 `shutdown({timeoutMs})` stops accepting new custom telemetry, drains both queues
-within the caller budget, and rejects with the latest terminal export error or
-timeout. OTel traces and logs keep their native bounded processors (queue 2048,
-maximum export batch 512), without another wrapper queue. There is no disk spool.
+and shuts down the OTel providers within the caller budget, and rejects with the
+export error or timeout. When multiple queues or OTel providers fail,
+`shutdown()` rejects with an `AggregateError`. OTel traces and logs keep their
+native bounded processors (queue 2048, maximum export batch 512), without
+another wrapper queue. There is no disk spool.
 
 ## Public API
 
-`init`, `parseDSN`, `parseV8Stack`, `extractTraceparent`, and the configuration,
-diagnostic, shutdown, DSN, error, and stack-frame types are exported. A client
-exposes `express`, `expressError`, `pino`, `winston`, `wrapLLMFetch`,
+`init`, `parseDSN`, `redactDSN`, `MAX_ERROR_EVENT_BYTES`, `parseV8Stack`,
+`sanitizeErrorEvent`, `sanitizeUrl`, `extractTraceparent`,
+`resolveCompression`, `resolveSignals`, and the configuration, compression,
+delivery, diagnostic, shutdown, DSN, error, and stack-frame types are exported.
+A client exposes `express`, `expressError`, `pino`, `winston`, `wrapLLMFetch`,
 `reportError`, `diagnostics`, `signals`, and `shutdown`.
+
+## Compatibility
+
+See the [server and client SDK version compatibility matrix](https://github.com/eimsound/lazy-observe/blob/main/docs/version-matrix.md) for supported protocol endpoints, degradation rules, and compatible server versions.
 
 ## Dependency policy
 
