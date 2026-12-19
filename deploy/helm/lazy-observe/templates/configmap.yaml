@@ -49,6 +49,12 @@ data:
     {{- $adminMounted := include "lazy-observe.adminPassword.mounted" . }}
     security:
       session_secure_cookie: {{ .Values.security.sessionSecureCookie }}
+      {{- with .Values.security.trustedProxies }}
+      trusted_proxies:
+        {{- range . }}
+        - {{ . | quote }}
+        {{- end }}
+      {{- end }}
       {{- if $keyMounted }}
       secret_key_file: {{ printf "%s/secret.key" (include "lazy-observe.encryptionKey.mountPath" .) | quote }}
       {{- end }}

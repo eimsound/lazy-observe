@@ -22,7 +22,10 @@ fi
 
 TMPDIR_ROOT=${TMPDIR:-/tmp}
 WORK=$(mktemp -d "$TMPDIR_ROOT/lazy-observe-helm.XXXXXX")
-trap 'rm -rf "$WORK"' EXIT HUP INT TERM
+trap 'rm -rf "$WORK"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 assert_contains() {
   file=$1
@@ -84,6 +87,9 @@ assert_render_fails() {
   --set 'topologySpreadConstraints[0].whenUnsatisfiable=DoNotSchedule' >"$WORK/hard-anti-affinity.yaml"
 "$HELM" template test "$CHART" --set externalURL=https://observe.example.com >"$WORK/external-url.yaml"
 "$HELM" template test "$CHART" --set errorInbox.receiptRetention=30d >"$WORK/receipt-retention.yaml"
+"$HELM" template test "$CHART" \
+  --set 'security.trustedProxies[0]=10.0.0.0/8' \
+  --set 'security.trustedProxies[1]=192.168.1.10' >"$WORK/trusted-proxies.yaml"
 
 extract_kind() {
   kind=$1
@@ -190,6 +196,12 @@ assert_contains "$WORK/standalone.yaml" '^[[:space:]]*external_url: ""$' \
   'default ConfigMap must render external_url: ""'
 assert_contains "$WORK/external-url.yaml" '^[[:space:]]*external_url: "https://observe\.example\.com"$' \
   'externalURL must render external_url in ConfigMap'
+assert_not_contains "$WORK/standalone.yaml" '^[[:space:]]*trusted_proxies:' \
+  'default ConfigMap must omit empty trusted_proxies'
+assert_contains "$WORK/trusted-proxies.yaml" '^[[:space:]]*trusted_proxies:$' \
+  'security.trustedProxies must render trusted_proxies in ConfigMap'
+assert_contains "$WORK/trusted-proxies.yaml" '^[[:space:]]*- "10\.0\.0\.0/8"$' \
+  'security.trustedProxies CIDR entry must render in ConfigMap'
 
 # error_inbox.receipt_retention 默认不渲染（继承 retention.logs），显式设置时透传到 ConfigMap。
 assert_not_contains "$WORK/standalone.yaml" '^[[:space:]]*receipt_retention:' \
@@ -253,6 +265,8 @@ assert_render_fails 'schema must reject invalid podAntiAffinity' '/podAntiAffini
   --set podAntiAffinity=strict
 assert_render_fails 'schema must reject a malformed receipt retention' '/errorInbox/receiptRetention' \
   --set errorInbox.receiptRetention=soon
+assert_render_fails 'schema must reject empty security.trustedProxies entries' '/security/trustedProxies' \
+  --set 'security.trustedProxies[0]='
 assert_render_fails 'schema must reject unknown top-level keys' 'unknownKey' \
   --set unknownKey=true
 
@@ -306,7 +320,8 @@ fi
     "$WORK/image-tag-digest.yaml" \
     "$WORK/image-release-values.yaml" \
     "$WORK/external-url.yaml" \
-    "$WORK/receipt-retention.yaml"
+    "$WORK/receipt-retention.yaml" \
+    "$WORK/trusted-proxies.yaml"
 )
 
 echo "PASS: Helm chart satisfies values.schema.json, security guards, image.digest, and Go config.Load contracts"

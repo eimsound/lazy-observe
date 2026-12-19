@@ -383,6 +383,12 @@
       "properties": {
         "sessionSecureCookie": {
           "type": "boolean"
+        },
+        "trustedProxies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/nonEmptyString"
+          }
         }
       }
     },
