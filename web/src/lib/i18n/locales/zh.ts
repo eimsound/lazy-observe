@@ -1007,6 +1007,7 @@ export const zh = {
     channelsForbiddenDesc: "通知渠道管理仅对成员或管理员开放。",
     settingsForbiddenDesc: "项目告警设置仅对成员或管理员开放。",
     secretStoredPlaceholder: "已配置，留空保持不变",
+    secretReentryPlaceholder: "目标已变更，需重新填写",
     enabledField: "启用规则",
     colFor: "持续",
     colInterval: "间隔",

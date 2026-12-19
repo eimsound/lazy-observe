@@ -27,6 +27,7 @@ import {
   CHANNEL_FIELDS,
   buildChannelConfigPayload,
   formatChannelSummary,
+  hasChannelDestinationChanged,
   initChannelFormConfig,
 } from "@/lib/alerts/channel-summary";
 import { useEffectiveRole } from "@/lib/auth/use-effective-role";
@@ -346,6 +347,8 @@ function ChannelFormDialog({
   const [error, setError] = useState<string | null>(null);
 
   const fields = CHANNEL_FIELDS[type];
+  const savedValues = editing && type === editing.type ? initial.values : undefined;
+  const destinationChanged = hasChannelDestinationChanged(type, config, savedValues);
 
   const mutation = useMutation({
     mutationFn: (input: ChannelInput) =>
@@ -361,7 +364,9 @@ function ChannelFormDialog({
     if (!name.trim()) return setError(t("alerts.channelNameRequired"));
     for (const f of fields) {
       const hasValue = (config[f.key] ?? "").trim() !== "";
-      const hasStoredSecret = Boolean(editing && f.password && storedSecrets[f.key]);
+      const hasStoredSecret = Boolean(
+        editing && f.password && storedSecrets[f.key] && !destinationChanged,
+      );
       if (f.required && !hasValue && !hasStoredSecret) {
         return setError(t("alerts.configRequired"));
       }
@@ -372,7 +377,7 @@ function ChannelFormDialog({
       config,
       storedSecrets,
       Boolean(editing),
-      editing && type === editing.type ? initial.values : undefined,
+      savedValues,
     );
     mutation.mutate({ name: name.trim(), type, config: cleanConfig, enabled });
   }
@@ -438,7 +443,7 @@ function ChannelFormDialog({
                   value={config[f.key] ?? ""}
                   placeholder={
                     f.password && storedSecrets[f.key]
-                      ? t("alerts.secretStoredPlaceholder")
+                      ? t(destinationChanged ? "alerts.secretReentryPlaceholder" : "alerts.secretStoredPlaceholder")
                       : undefined
                   }
                   onChange={(e) => setConfig((prev) => ({ ...prev, [f.key]: e.target.value }))}
