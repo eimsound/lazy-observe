@@ -252,7 +252,9 @@ export class ReplayController {
         this.ring.push(event as TimedReplayEvent, Boolean(isCheckout));
         // rrweb rejects addCustomEvent until recording has produced its initial
         // snapshot. Retry queued markers after each recorder emission.
-        queueMicrotask(() => this.flushPendingCustomEvents());
+        if (this.pendingCustomEvents.length > 0) {
+          queueMicrotask(() => this.flushPendingCustomEvents());
+        }
         if (this.sampled && this.ring.byteLength >= this.config.maxSegmentBytes) this.scheduleUpload(false, true);
       },
       checkoutEveryNms: this.config.checkoutEveryNms,

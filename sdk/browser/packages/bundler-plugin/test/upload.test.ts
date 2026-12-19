@@ -179,4 +179,26 @@ describe("uploadSourceMaps", () => {
       timeoutMs: 50,
     })).rejects.toThrow(/source map upload to .* failed/);
   });
+
+  it("splits large releases (>50 files) into bounded multipart batches and strips only after all batches succeed", async () => {
+    const { server, dir } = await setup();
+    for (let i = 0; i < 55; i++) {
+      await fs.writeFile(
+        path.join(dir, "assets", `chunk-${String(i).padStart(3, "0")}.js.map`),
+        `{"version":3,"sources":["chunk-${i}.ts"],"mappings":"AAAA"}`,
+      );
+    }
+    const result = await uploadSourceMaps({
+      dsn: dsnFor(server.origin),
+      release: "rel-batched",
+      dir,
+      stripSourceMaps: true,
+    });
+    // 2 fixture maps + 55 generated maps = 57 total -> 2 batches (50 + 7)
+    expect(result).toEqual({ uploaded: 57, release: "rel-batched" });
+    expect(server.requests).toHaveLength(2);
+    await expect(fs.stat(path.join(dir, "assets", "chunk-054.js.map"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
 });

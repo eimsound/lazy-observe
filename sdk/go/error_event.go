@@ -614,17 +614,17 @@ func isInAppFrameWithBuildInfo(function, filename, mainModule string, depModules
 	if mainModule != "" && matchesModulePath(pkg, mainModule) {
 		return true
 	}
+	firstSegment, _, _ := strings.Cut(pkg, "/")
+	if !strings.Contains(firstSegment, ".") {
+		return false
+	}
 	for _, dep := range depModules {
 		if matchesModulePath(pkg, dep) {
 			return false
 		}
 	}
 	slashFile := filepath.ToSlash(filename)
-	if strings.Contains(slashFile, "/pkg/mod/") || strings.Contains(slashFile, "/vendor/") {
-		return false
-	}
-	firstSegment, _, _ := strings.Cut(pkg, "/")
-	return strings.Contains(firstSegment, ".")
+	return !strings.Contains(slashFile, "/pkg/mod/") && !strings.Contains(slashFile, "/vendor/")
 }
 
 func matchesModulePath(pkg, modulePath string) bool {
