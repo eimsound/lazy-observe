@@ -826,6 +826,7 @@ func isBrowserSelfMonitoringIngestPath(requestPath string) bool {
 func (g *Gateway) registerPlatformRoutes() {
 	g.route(fiber.MethodGet, "/healthz", routePolicy{auth: authPublic}, g.healthz)
 	if g.metricsEndpoint.enabled {
+		g.app.Use("/metrics", g.serveMetricsPageIfBrowser)
 		g.route(fiber.MethodGet, "/metrics", g.metricsEndpoint.routePolicy(), g.prometheusMetrics)
 	}
 	g.route(
@@ -1364,9 +1365,17 @@ func (g *Gateway) serveWebUI(c fiber.Ctx) error {
 		return c.SendStatus(fiber.StatusNotFound)
 	}
 	requestPath := c.Path()
-	for _, prefix := range []string{"/api", "/v1", "/mcp", "/healthz", "/livez", "/readyz", "/select", "/metrics"} {
-		if requestPath == prefix || strings.HasPrefix(requestPath, prefix+"/") {
+	if requestPath == "/metrics" {
+		c.Vary(fiber.HeaderAccept, "Sec-Fetch-Dest", "Sec-Fetch-Mode")
+		if !isBrowserDocumentNavigation(c) {
 			return c.SendStatus(fiber.StatusNotFound)
+		}
+		c.Locals(surfaceLocal, selfmetrics.SurfacePublic)
+	} else {
+		for _, prefix := range []string{"/api", "/v1", "/mcp", "/healthz", "/livez", "/readyz", "/select", "/metrics"} {
+			if requestPath == prefix || strings.HasPrefix(requestPath, prefix+"/") {
+				return c.SendStatus(fiber.StatusNotFound)
+			}
 		}
 	}
 	name := strings.TrimPrefix(path.Clean("/"+requestPath), "/")

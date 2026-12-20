@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/eimsound/lazy-observe/internal/blob"
 	"github.com/eimsound/lazy-observe/internal/management"
@@ -42,8 +43,17 @@ func TestAllRegisteredRoutesHaveExplicitDeclarativePolicy(t *testing.T) {
 			},
 			wantMetricsAuth: ptrAuthMode(authMetricsScrapeToken),
 		},
+		{
+			name: "metrics-allow-unauthenticated",
+			metricsEndpoint: MetricsEndpointConfig{
+				Enabled:              true,
+				AllowUnauthenticated: true,
+			},
+			wantMetricsAuth: ptrAuthMode(authPublic),
+		},
 	}
 
+	ui := fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<html>SPA</html>")}}
 	for _, tc := range modes {
 		t.Run(tc.name, func(t *testing.T) {
 			store := testStore(t)
@@ -51,6 +61,7 @@ func TestAllRegisteredRoutesHaveExplicitDeclarativePolicy(t *testing.T) {
 				Store:           store,
 				Tokens:          store,
 				Management:      management.New(store),
+				WebUI:           ui,
 				MetricsEndpoint: tc.metricsEndpoint,
 			})
 			t.Cleanup(func() { _ = gw.Shutdown() })
@@ -249,6 +260,9 @@ func samplePathForRoute(pattern string, projectID, missingProjectID, userID int)
 }
 
 func TestFullRoutePermissionMatrix(t *testing.T) {
+	t.Run("metrics-disabled", func(t *testing.T) {
+		runFullRoutePermissionMatrix(t, MetricsEndpointConfig{}, "")
+	})
 	t.Run("default-with-admin-metrics", func(t *testing.T) {
 		runFullRoutePermissionMatrix(t, MetricsEndpointConfig{Enabled: true}, "")
 	})
@@ -258,6 +272,12 @@ func TestFullRoutePermissionMatrix(t *testing.T) {
 			Enabled:     true,
 			BearerToken: scrapeToken,
 		}, scrapeToken)
+	})
+	t.Run("metrics-allow-unauthenticated", func(t *testing.T) {
+		runFullRoutePermissionMatrix(t, MetricsEndpointConfig{
+			Enabled:              true,
+			AllowUnauthenticated: true,
+		}, "")
 	})
 }
 
@@ -386,11 +406,13 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 	if err != nil {
 		t.Fatal(err)
 	}
+	ui := fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<html>SPA</html>")}}
 	gw := newMetadataTestGateway(store, Config{
 		Store:           store,
 		Tokens:          store,
 		Management:      management.New(store),
 		Blobs:           blobs,
+		WebUI:           ui,
 		Metrics:         upstream.URL,
 		Logs:            upstream.URL,
 		Traces:          upstream.URL,
@@ -803,4 +825,20 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 			}
 		})
 	}
+
+	t.Run("GET /metrics browser navigation", func(t *testing.T) {
+		status, _, body := doReq(http.MethodGet, "/metrics", func(req *http.Request) {
+			req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+			req.Header.Set("Sec-Fetch-Dest", "document")
+			req.Header.Set("Sec-Fetch-Mode", "navigate")
+		})
+		if status != http.StatusOK || body != "<html>SPA</html>" {
+			t.Fatalf(
+				"browser navigation GET /metrics: status=%d want=200 body=%q want=%q",
+				status,
+				body,
+				"<html>SPA</html>",
+			)
+		}
+	})
 }

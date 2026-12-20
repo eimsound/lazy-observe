@@ -19,8 +19,13 @@ ingest_rate_limit:
   # Upper bound on concurrently tracked per-project buckets in memory.
   max_tracked_projects: 4096
 # Prometheus text exposition (/metrics) for the gateway's own operational metrics.
-# Disabled by default. When enabled without bearer_token or allow_unauthenticated,
-# GET /metrics requires an authenticated admin session or admin user API token.
+# Disabled by default. When serve_web_ui is true, GET/HEAD browser document
+# navigations on exact /metrics whose Accept explicitly lists text/html and
+# negotiates text/html; charset=utf-8 ahead of text/plain; version=0.0.4; charset=utf-8
+# still load the web console SPA (scrapers must not list text/html in Accept),
+# while scrapers and all other clients follow metrics_endpoint (404 when
+# disabled; when enabled without bearer_token or allow_unauthenticated, requires
+# an authenticated admin session or admin user API token).
 metrics_endpoint:
   enabled: false
   # Optional static Authorization: Bearer <token> credential for scrapers.
