@@ -101,7 +101,7 @@ This starts real pinned Victoria components. The root orchestrator supplies the 
 mise run web-e2e-real
 ```
 
-This builds the gateway with the embedded web UI, prepares the pinned Victoria storage binaries, and starts a temporary `lazy-observe` instance with an isolated SQLite data directory, free ports below 30000, and an auto-generated bootstrap admin password. It then runs `web/e2e-real` (`pnpm test:e2e:real`) in Chromium without `VITE_MOCK=1`. The existing mock Playwright suite (`cd web && pnpm test:e2e`) stays unchanged.
+This builds the gateway with the embedded web UI, prepares the pinned Victoria storage binaries, and starts a temporary `lazy-observe` instance with an isolated SQLite data directory, free ports below 30000, and an auto-generated bootstrap admin password. It then runs `web/e2e-real` (`pnpm test:e2e:real`) in Chromium without `VITE_MOCK=1`. The existing mock Playwright suite (`cd web && pnpm test:e2e`) stays unchanged. This suite does not run in per-PR CI; `.github/workflows/web-e2e-real.yml` runs it on a daily schedule on `main` and on manual dispatch, uploading the Playwright report, traces/screenshots, and redacted server log when a run fails.
 
 ### SDK journeys
 
@@ -164,6 +164,7 @@ CI runs on GitHub-hosted runners. A `changes` job classifies the diff, each busi
 | `v*` tag or manual release dispatch | `release.yml` | Runs `amd64`/`arm64` container smoke, a Trivy image scan, a Trivy scan of the embedded Victoria binaries (`mise run storage-bin-vulns`), and the performance gates before building archives. Fixable `CRITICAL` or `HIGH` findings fail the image scan. Findings in the embedded upstream binaries only warn (ADR 0014: upstream binaries are embedded as released and never rebuilt), and that scan fails only on scanner or integrity errors (Trivy error, not analyzing exactly four Go binaries, or report and exit-code mismatch) |
 | `sdk/go/v*`, `sdk-node-v*`, `sdk-browser-v*`, or `sdk-python-v*` tag, or manual dry-run dispatch | `sdk-release.yml` | Verifies and publishes the matching SDK (Go module proxy warm-up, npm, or PyPI trusted publishing). Manual dispatch runs a dry run without publishing |
 | Manual dispatch, weekly schedule on `main` | `bench.yml` | Runs ingest, release, query, and HA performance gates on demand and weekly |
+| Manual dispatch, daily schedule on `main` | `web-e2e-real.yml` | Runs `mise run web-e2e-real` against a real temporary server with embedded web assets, uploading Playwright report, traces, and redacted server log on failure |
 
 Performance gates are noisy on shared runners, so they run only on manual dispatch, on the weekly `bench.yml` schedule, and before a release. The PR job runs only the functional HA assertions of `e2e-ha`, never `perf-ha`. Run performance gates locally when your change is performance-sensitive.
 

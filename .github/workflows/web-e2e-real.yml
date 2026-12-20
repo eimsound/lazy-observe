@@ -1,0 +1,105 @@
+name: Web real-backend E2E
+
+# 真实后端 Web 控制台 Playwright 套件（mise run web-e2e-real）不跟 PR 跑（耗时较长且需下载
+# Victoria 存储二进制与 Chromium）；改为每日在 main 上定时运行一次并保留手动触发入口，
+# 持续守护嵌入前端与真实服务端之间的端到端回归。失败时直接标红并上传 Playwright 报告、
+# trace/截图与脱敏后的服务端日志。
+on:
+  workflow_dispatch:
+  schedule:
+    # 每日 UTC 21:17（北京时间 05:17），避开 bench.yml（周日 UTC 17:00）、Renovate（北京时间周一 03:00 起）与整点排队高峰。
+    - cron: "17 21 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-e2e-real-${{ github.ref }}
+  cancel-in-progress: false
+
+# mise 在 job 中途按需安装 task 工具时也要带 token，否则 GitHub API 匿名限流会让安装 403。
+env:
+  MISE_GITHUB_TOKEN: ${{ github.token }}
+
+jobs:
+  web-e2e-real:
+    name: Web real-backend Playwright E2E
+    # 定时触发仅在上游主仓库运行，避免 Fork 启用 schedule 后空跑；手动触发不限制。
+    if: github.event_name != 'schedule' || github.repository == 'eimsound/lazy-observe'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Calculate cache keys
+        id: cache-keys
+        run: bash scripts/ci-cache-keys.sh
+      # mise-bin、mise-base、gomod、gobuild、pnpm-web、storage-native 全部只读复用 ci.yml 在 main 上保存的缓存；
+      # Playwright 浏览器按 web/pnpm-lock.yaml 的 playwright-core 精确版本键控，并回退匹配同版本的
+      # playwright-sdk-journeys-*，仅当两者均未命中时才在 main 上保存 playwright-web-*，避免同版本重复占配额。
+      - name: Restore mise binary cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/bin/mise
+          key: mise-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-keys.outputs.mise-bin }}
+      - name: Restore mise cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/mise
+          key: mise-base-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-keys.outputs.mise }}
+          restore-keys: mise-base-${{ runner.os }}-${{ runner.arch }}-
+      - name: Install mise toolchain
+        run: bash scripts/ci-setup-mise.sh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Restore Go module cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: gomod-${{ steps.cache-keys.outputs.go }}
+          restore-keys: gomod-
+      - name: Restore Go build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-keys.outputs.go-toolchain }}-${{ steps.cache-keys.outputs.go }}
+          restore-keys: gobuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-keys.outputs.go-toolchain }}-
+      - name: Restore pnpm cache (web)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.pnpm-store
+          key: pnpm-web-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-keys.outputs.pnpm-web }}
+          restore-keys: pnpm-web-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore storage archives cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/storage-bin/.archives
+          key: storage-native-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-keys.outputs.storage }}
+          restore-keys: storage-native-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore Playwright browser cache
+        id: playwright-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-web-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-keys.outputs.playwright-web }}
+          restore-keys: playwright-sdk-journeys-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-keys.outputs.playwright-web }}
+      - name: Run real-backend Playwright E2E suite
+        run: mise run web-e2e-real
+        env:
+          LO_WEB_REAL_E2E_SERVER_LOG: .cache/web-e2e-real/server.log
+      - name: Save Playwright browser cache
+        if: github.ref == 'refs/heads/main' && steps.playwright-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.playwright-cache.outputs.cache-primary-key }}
+      - name: Upload Playwright report, traces, and server log on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-e2e-real-failure
+          path: |
+            web/playwright-report/real/
+            web/test-results/real/
+            .cache/web-e2e-real/server.log
+          if-no-files-found: ignore
+          retention-days: 7

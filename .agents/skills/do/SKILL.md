@@ -171,6 +171,7 @@ CI 跑在 GitHub 托管 runner 上（`ubuntu-24.04`、原生 arm64 `ubuntu-24.04
 | `v*` tag、手动 release | `release.yml` | 双架构容器冒烟、镜像漏洞扫描（Trivy，有修复的 CRITICAL/HIGH 即失败）、`storage-bin-scan`（对下载并校验过 sha256 的嵌入 Victoria 上游二进制做 Trivy 扫描，参数与镜像扫描一致；ADR 0014：有命中只 `::warning::` 并写 step summary、不阻塞，扫描没跑成才失败）、性能门禁，全过才出包 |
 | `sdk/go/v*`、`sdk-*-v*` tag、手动 dry-run | `sdk-release.yml` | 按语言校验并发布 SDK（Go module proxy 预热、npm、PyPI）；手动触发只做 dry-run |
 | 手动、每周定时（`main`） | `bench.yml` | 依次跑 `bench`（30 秒摄入基准 + 基线门禁）、`perf-release`（双架构产物门禁 + 零配置 release smoke）、`perf-ha`（`e2e-ha` 全部 HA 断言 + 查询 P95 与弱扩展门禁）、`perf-results-check` |
+| 手动、每日定时（`main`） | `web-e2e-real.yml` | 跑 `mise run web-e2e-real`（真实后端 + 嵌入前端 Playwright 套件，不进 PR 门禁；失败上传 Playwright 报告、trace 与脱敏服务端日志） |
 
 切片分支没有 push 触发的 run，PR run 是唯一一遍。性能门禁在共享 runner 上噪声大，只在手动、每周定时和发版前跑，不挡普通 PR：改了性能敏感路径就本地跑「性能」那行。`mise run ci-changes-test` 守「CI 自身、工具链、未分类路径、取不到 base 一律全量」的 fail-closed 兜底，以及安全/供应链/数据库/Helm/SDK/文档站/`DESIGN.md` 等真实输入路径到对应 job 标志的映射；调整这些分组时同步更新 `scripts/ci-changes-test.sh`。
 
@@ -179,6 +180,7 @@ CI 跑在 GitHub 托管 runner 上（`ubuntu-24.04`、原生 arm64 `ubuntu-24.04
 | 要补的门禁 | 手动入口 |
 | --- | --- |
 | `bench`、`perf-release`（含 `check-release-smoke.sh`）、`perf-ha`（含 `e2e-ha`）、`perf-results-check`；`performance-gates` = `perf-release` + `perf-ha` | `bench.yml` |
+| `web-e2e-real`（真实后端 + 嵌入前端 Playwright 套件） | `web-e2e-real.yml` |
 | 双架构容器冒烟、性能门禁、snapshot 归档 | `release.yml`（手动只出 snapshot，不发布） |
 | `ci.yml` 业务 job（e2e、e2e-restart、meta-pg、web、SDK 等） | `ci.yml`（手动触发即全量） |
 
