@@ -160,6 +160,20 @@ archive_needs=$(sed -n '/^  archive:$/,/^    runs-on:/p' "$release")
 [[ $archive_needs == *container-check* && $archive_needs == *performance-gates* ]] || \
   fail 'release archive must wait for container-check and performance-gates'
 
+# 真实后端 Web Playwright 套件不进 PR 门禁，由独立 workflow 每日定时（仅主仓）与手动触发执行，且不得用 continue-on-error 吞掉失败。
+web_e2e_real_wf=.github/workflows/web-e2e-real.yml
+[[ -f $web_e2e_real_wf ]] || fail "$web_e2e_real_wf is missing"
+if rg -n 'mise run web-e2e-real' "$ci"; then
+  fail 'push/PR CI must not run web-e2e-real'
+fi
+rg -Fq 'mise run web-e2e-real' "$web_e2e_real_wf" ||
+  fail "$web_e2e_real_wf must run mise run web-e2e-real"
+if rg -n '^[[:space:]]*continue-on-error:' "$web_e2e_real_wf"; then
+  fail "$web_e2e_real_wf must not set continue-on-error (real-backend regressions must fail visibly)"
+fi
+rg -Fq "github.event_name != 'schedule' || github.repository == 'eimsound/lazy-observe'" "$web_e2e_real_wf" ||
+  fail "$web_e2e_real_wf must guard schedule runs so they do not run in forks"
+
 for platform in linux/amd64 linux/arm64; do
   rg -Fq "PASS artifact: $platform zero-config" scripts/check-container-smoke.sh || \
     fail "container smoke lacks evidence marker for $platform"

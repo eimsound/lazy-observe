@@ -29,7 +29,9 @@ export default defineConfig({
   expect: {
     timeout: 15_000,
   },
-  reporter: process.env.CI ? "line" : "list",
+  reporter: process.env.CI
+    ? [["line"], ["html", { outputFolder: "./playwright-report/real", open: "never" }]]
+    : "list",
   use: {
     baseURL,
     locale: "zh-CN",

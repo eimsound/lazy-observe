@@ -11,6 +11,7 @@ set -euo pipefail
 #   LO_WEB_REAL_E2E_READY_TIMEOUT 等 /readyz 就绪的秒数，默认 120
 #   LO_REAL_E2E_SELF_MONITORING   设为 true/1 时开启自观测并运行 Web 自观测真实后端回归用例（默认 false）
 #   LO_REAL_E2E_SELF_MONITORING_WEB 搭配 LO_REAL_E2E_SELF_MONITORING=true 使用，默认 true；设为 false 可测 web=false 禁用行为
+#   LO_WEB_REAL_E2E_SERVER_LOG    可选，退出时将脱敏后的服务端日志写入该路径（便于 CI 失败归档）
 #   LO_E2E_KEEP=1                 保留临时目录（含 server.log）
 
 root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -64,14 +65,27 @@ server_pid=
 runner_pid=
 log_dumped=0
 
+redact_log() {
+  sed -E \
+    -e 's/(password|project_api_token)=[^[:space:]]+/\1=[REDACTED]/g' \
+    -e 's/(^|[^A-Za-z0-9_])l(o[su]?|ss)_[A-Za-z0-9_-]{16,}/\1[REDACTED_TOKEN]/g'
+}
+
 dump_log() {
   if [[ $log_dumped -eq 0 && -s $log ]]; then
     log_dumped=1
     printf '%s\n' '--- lazy-observe platform log (last 200 lines) ---' >&2
     # tail 读完文件才结束，sed 读到 EOF，管道两端都不会提前退出。
-    tail -n 200 "$log" | sed -E 's/(password|project_api_token)=[^ ]+/\1=[REDACTED]/g' >&2 || true
+    tail -n 200 "$log" | redact_log >&2 || true
     printf '%s\n' '--- end lazy-observe platform log ---' >&2
   fi
+}
+
+export_server_log() {
+  local dest=${LO_WEB_REAL_E2E_SERVER_LOG:-}
+  [[ -n $dest && -f $log ]] || return 0
+  mkdir -p "$(dirname -- "$dest")" 2>/dev/null || return 0
+  redact_log <"$log" >"$dest" || true
 }
 
 group_alive() {
@@ -113,6 +127,7 @@ cleanup() {
     # shellcheck disable=SC2086
     [[ -z $leftovers ]] || kill -KILL $leftovers 2>/dev/null || true
   fi
+  export_server_log
   if ((rc != 0)); then
     dump_log
   fi
