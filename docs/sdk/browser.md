@@ -40,7 +40,7 @@ Call `await client.close()` when the owning application tears down. A second `in
 
 | Option | Default | Behavior |
 | --- | --- | --- |
-| `dsn` | required | `<origin>/p/<project>@<token>`. This `lo_...` project API token ships inside the public page, so any visitor can read it. It can only ingest, and read routes reject it with `403 ingest_only_token`. Querying requires a `lou_...` user API token and the `X-LO-Project` header. See the [deployment guide](../deployment.md#query-api-mcp-and-grafana). |
+| `dsn` | required | `<origin>/p/<project>@<token>[/]` (at most one optional trailing `/`). This `lo_...` project API token ships inside the public page, so any visitor can read it. It can only ingest, and read routes reject it with `403 ingest_only_token`. Querying requires a `lou_...` user API token and the `X-LO-Project` header. See the [deployment guide](../deployment.md#query-api-mcp-and-grafana). |
 | `serviceName` | `location.hostname \|\| "browser"` | Service name attached to browser traces and drop diagnostics. |
 | `errors` | `true` | Window error and unhandled rejection capture. |
 | `vitals` | `true` | LCP, CLS, INP, TTFB, and FCP with low-cardinality `device_type`, `browser_family`, and `os_family` dimensions. Object form `{ country: "US" }` attaches an explicit 2-letter ISO country code. |

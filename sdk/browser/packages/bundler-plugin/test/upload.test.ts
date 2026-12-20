@@ -1,8 +1,17 @@
-import { promises as fs } from "node:fs";
+import { promises as fs, readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseDsn, redactDsn, uploadSourceMaps } from "../src/index";
 import { dsnFor, makeOutputDir, startServer } from "./helpers";
+
+interface SharedDsnCorpus {
+  valid: Array<{ name: string; dsn: string; endpoint: string; project: string; token: string }>;
+  invalid: Array<{ name: string; dsn: string; secret?: string }>;
+}
+
+const SHARED_DSN_CORPUS = JSON.parse(
+  readFileSync(path.resolve(__dirname, "../../../../testdata/dsn/cases.json"), "utf8"),
+) as SharedDsnCorpus;
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { await Promise.all(cleanups.splice(0).map((cleanup) => cleanup())); });
@@ -140,6 +149,38 @@ describe("uploadSourceMaps", () => {
       "https://observe.example/p/app@los_%ZZ",
     ]) {
       expect(() => parseDsn(bad)).toThrow(/DSN must match/);
+    }
+  });
+
+  it("matches shared cross-language DSN conformance corpus (sdk/testdata/dsn/cases.json)", () => {
+    const toUploadToken = (value: string) => value.replaceAll("lo_", "los_");
+    expect(SHARED_DSN_CORPUS.valid.length).toBeGreaterThan(0);
+    expect(SHARED_DSN_CORPUS.invalid.length).toBeGreaterThan(0);
+    for (const tc of SHARED_DSN_CORPUS.valid) {
+      expect(parseDsn(toUploadToken(tc.dsn)), `valid/${tc.name}`).toEqual({
+        origin: tc.endpoint,
+        project: tc.project,
+        token: toUploadToken(tc.token),
+      });
+    }
+    for (const tc of SHARED_DSN_CORPUS.invalid) {
+      const variants = tc.dsn.includes("lo_") ? [tc.dsn, toUploadToken(tc.dsn)] : [tc.dsn];
+      for (const candidate of variants) {
+        let caught: unknown;
+        try {
+          parseDsn(candidate);
+        } catch (error) {
+          caught = error;
+        }
+        expect(caught, `invalid/${tc.name}`).toBeInstanceOf(Error);
+        const err = caught as Error & { cause?: unknown };
+        expect(err.message, `invalid/${tc.name} grammar error`).toMatch(/DSN must match/);
+        expect(err.cause, `invalid/${tc.name} cause`).toBeUndefined();
+        if (tc.secret) {
+          expect(err.message, `invalid/${tc.name} raw secret`).not.toContain(tc.secret);
+          expect(err.message, `invalid/${tc.name} upload secret`).not.toContain(toUploadToken(tc.secret));
+        }
+      }
     }
   });
 

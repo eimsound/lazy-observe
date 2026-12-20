@@ -40,7 +40,7 @@ const client = init({
 
 | 选项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `dsn` | 必填 | `<origin>/p/<project>@<token>`。该 Token 为嵌入公开页面的 `lo_...` 项目 API Token，任何访客都可见。它仅能用于摄取，读取路由会返回 `403 ingest_only_token`。查询需使用 `lou_...` 用户 API Token 并携带 `X-LO-Project` 请求头，见[部署指南（查询 API、MCP 与 Grafana）](../deployment.md)。 |
+| `dsn` | 必填 | `<origin>/p/<project>@<token>[/]`（允许至多一个可选末尾 `/`）。该 Token 为嵌入公开页面的 `lo_...` 项目 API Token，任何访客都可见。它仅能用于摄取，读取路由会返回 `403 ingest_only_token`。查询需使用 `lou_...` 用户 API Token 并携带 `X-LO-Project` 请求头，见[部署指南（查询 API、MCP 与 Grafana）](../deployment.md)。 |
 | `serviceName` | `location.hostname \|\| "browser"` | 附加到浏览器链路与丢弃诊断的服务名。 |
 | `errors` | `true` | 采集窗口错误与未处理的 Promise 拒绝。 |
 | `vitals` | `true` | 采集 LCP、CLS、INP、TTFB、FCP，并附带低基数的 `device_type`、`browser_family` 和 `os_family` 维度；传入对象形式 `{ country: "US" }` 可显式附加两位 ISO 国家/地区代码。 |

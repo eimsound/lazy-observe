@@ -400,7 +400,7 @@ lazy-observe mcp --dsn-file /run/secrets/lazy-observe-mcp.dsn
 
 避免在命令行直接使用 `--dsn`：它会在进程列表中暴露 `lou_...` Token，并向标准错误输出警告。
 
-该 DSN 沿用 SDK 格式（`/p/<slug>@<token>`），有两处差异：`<token>` 必须为用户 API Token（`lou_...`），CLI 在启动时即做检查，无需等到首次调用工具才报错；`<slug>` 会作为 `X-LO-Project` 请求头发出。启动校验只检查前缀，已吊销的 `lou_...` 仍能启动代理，并在后续调用工具时失败。`/mcp` 端点本身会以 `403 ingest_only_token` 拒绝 `lo_...`。暴露的 MCP 工具均为只读，包含有界的会话回放元数据，不暴露原始回放事件和 URL 查询参数。
+该 DSN 沿用 SDK 格式（`/p/<slug>@<token>[/]`，允许至多一个可选末尾 `/`），有两处差异：`<token>` 必须为用户 API Token（`lou_...`），CLI 在启动时即做检查，无需等到首次调用工具才报错；`<slug>` 会作为 `X-LO-Project` 请求头发出。启动校验只检查前缀，已吊销的 `lou_...` 仍能启动代理，并在后续调用工具时失败。`/mcp` 端点本身会以 `403 ingest_only_token` 拒绝 `lo_...`。暴露的 MCP 工具均为只读，包含有界的会话回放元数据，不暴露原始回放事件和 URL 查询参数。
 
 ## Kubernetes 与 Helm 部署
 

@@ -400,7 +400,7 @@ lazy-observe mcp --dsn-file /run/secrets/lazy-observe-mcp.dsn
 
 Avoid passing `--dsn` on the command line: it exposes the `lou_...` token in process listings and writes a warning to stderr.
 
-The DSN uses the SDK shape (`/p/<slug>@<token>`) with two differences. First, `<token>` must be a user API token (`lou_...`), which the CLI validates at startup instead of waiting for the first tool call. Second, `<slug>` is sent in the `X-LO-Project` header. Startup validation checks only the prefix, so a revoked `lou_...` token still starts the proxy and fails when a tool runs. `/mcp` rejects `lo_...` tokens with `403 ingest_only_token`. Exposed tools are read-only and include bounded Replay metadata; raw Replay events and URL queries are excluded.
+The DSN uses the SDK shape (`/p/<slug>@<token>[/]`, with at most one optional trailing `/`) with two differences. First, `<token>` must be a user API token (`lou_...`), which the CLI validates at startup instead of waiting for the first tool call. Second, `<slug>` is sent in the `X-LO-Project` header. Startup validation checks only the prefix, so a revoked `lou_...` token still starts the proxy and fails when a tool runs. `/mcp` rejects `lo_...` tokens with `403 ingest_only_token`. Exposed tools are read-only and include bounded Replay metadata; raw Replay events and URL queries are excluded.
 
 ## Kubernetes with Helm
 

@@ -98,8 +98,10 @@
 用户 DSN 格式为：
 
 ```
-http(s)://<host>/p/<project-slug>@<token>
+http(s)://<host>/p/<project-slug>@<token>[/]
 ```
+
+所有 SDK、`@lazy-observe/bundler-plugin` 与 `lazy-observe mcp` 均接受至多一个可选末尾 `/`，解析出的端点、项目标识与 Token 与不带末尾 `/` 的形式完全一致；多个末尾斜杠、额外路径段、userinfo、查询参数与片段均会被拒绝。
 
 其中 `<token>` 是 `lo_...` 前缀的项目 API Token，SDK 将其解析为项目标识与鉴权凭据，但只通过 `Authorization: Bearer <token>` 请求头发送，不得把完整 DSN 作为请求明文。使用原生 OTLP/gRPC（默认 `:4317`）时，同样通过 gRPC incoming metadata `authorization: Bearer <token>`（scheme 大小写无关）携带项目 API Token：缺失、格式错误或无效/已吊销 Token 返回 `Unauthenticated`；用户 API Token（`lou_...`）与 Source Map 上传 Token（`los_...`）返回 `PermissionDenied`；认证存储或上游存储故障返回 `Unavailable`（错误信息脱敏）。
 
@@ -107,7 +109,7 @@ http(s)://<host>/p/<project-slug>@<token>
 
 全局账号角色收口为 `admin` 与 `user` 两档。所有项目（包括 `default` 与受保护的自观测项目 `lazy-observe`）对 `user` 均采用显式授权：须由管理员通过 `/api/projects/:id/members/:userID` 分配项目级 `member` 或 `viewer`。请求目标项目不存在返回 `404 project_not_found`，无权限访问返回 `403 project_forbidden`（绝不返回 `401`）；`GET /api/system/info` 在已登录且无项目权限时仍可读。用户 API Token（`lou_...`）默认 `project_scope: "all_accessible"`，创建时（`POST /api/auth/tokens`）可选设置为 `project_scope: "selected_projects"` 与 `project_ids`；实际生效始终取用户当前可访问项目与 `project_ids` 的交集（含全局 `admin` 持有的范围限定 Token），当绑定项目全部被删除时严格降为 0 个可访问项目（fail-closed）。此外，`selected_projects` 作用域的 `lou_` Token 即使归属全局 `admin`，在全局管理员端点（包括 `/api/users*`、`/api/audit`、`/api/ai/settings`、`POST /api/ai/test`、`POST /api/projects`、`/api/system/error-inbox` 以及 `/metrics`）上也会被拒绝（返回 `403` 与 `code: project_forbidden`）。
 
-Source Map 上传使用独立的项目级保密凭据 Source Map 上传 Token（`los_...`）。DSN 形状不变（`http(s)://<host>/p/<project-slug>@<los_...>`），bundler-plugin 与 `lazy-observe-sourcemaps` CLI 照常解析 DSN，只是其中放的是上传 Token；它只放进 CI secret，不下发给浏览器。admin（全局角色，与项目 API Token 的管理权限相同）在 Web UI“系统 → 项目 → 管理令牌”创建与吊销（`GET|POST /api/projects/:id/source-map-upload-tokens`、`DELETE /api/projects/:id/source-map-upload-tokens/:tokenID`，均需 admin；值只在创建响应里返回一次，创建与吊销写审计 `source_map_upload_token.create` / `source_map_upload_token.revoke`）。鉴权规则如下：
+Source Map 上传使用独立的项目级保密凭据 Source Map 上传 Token（`los_...`）。DSN 形状不变（`http(s)://<host>/p/<project-slug>@<los_...>[/]`），bundler-plugin 与 `lazy-observe-sourcemaps` CLI 照常解析 DSN，只是其中放的是上传 Token；它只放进 CI secret，不下发给浏览器。admin（全局角色，与项目 API Token 的管理权限相同）在 Web UI“系统 → 项目 → 管理令牌”创建与吊销（`GET|POST /api/projects/:id/source-map-upload-tokens`、`DELETE /api/projects/:id/source-map-upload-tokens/:tokenID`，均需 admin；值只在创建响应里返回一次，创建与吊销写审计 `source_map_upload_token.create` / `source_map_upload_token.revoke`）。鉴权规则如下：
 
 - `POST /api/releases/:release/sourcemaps` 只接受 `los_` Token，且只能写入它所属的项目。项目 API Token（`lo_`）与用户 API Token（`lou_`）返回 `403`，`code` 为 `source_map_upload_token_required`；缺失、未知或已吊销的 Token 返回 `401`。
 - `los_` Token 用于其他任何路由（摄取、查询、`/mcp`、管理 API）一律返回 `403`，`code` 为 `upload_only_token`。

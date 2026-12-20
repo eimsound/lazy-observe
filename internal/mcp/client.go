@@ -90,7 +90,7 @@ func ParseDSN(raw string) (*APIClient, error) {
 	if !strings.HasPrefix(escapedPath, prefix) {
 		return nil, errors.New("DSN path must be /p/<slug>@<token>")
 	}
-	rest := strings.TrimPrefix(escapedPath, prefix)
+	rest := strings.TrimSuffix(strings.TrimPrefix(escapedPath, prefix), "/")
 	if strings.Contains(rest, "/") {
 		return nil, errors.New("DSN path must be /p/<slug>@<token>")
 	}
