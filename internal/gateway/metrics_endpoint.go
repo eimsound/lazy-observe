@@ -74,6 +74,80 @@ func (g *Gateway) metricsScrapeTokenMiddleware(c fiber.Ctx) error {
 	return c.Next()
 }
 
+func (g *Gateway) serveMetricsPageIfBrowser(c fiber.Ctx) error {
+	if g.webUI != nil && c.Path() == "/metrics" {
+		c.Vary(fiber.HeaderAccept, "Sec-Fetch-Dest", "Sec-Fetch-Mode")
+		if isBrowserDocumentNavigation(c) {
+			return g.serveWebUI(c)
+		}
+	}
+	return c.Next()
+}
+
+// isBrowserDocumentNavigation conservatively identifies browser top-level
+// document navigations so Prometheus-compatible scrapers (which never list
+// text/html in Accept) can never receive the SPA shell on /metrics.
+func isBrowserDocumentNavigation(c fiber.Ctx) bool {
+	if c.Method() != fiber.MethodGet && c.Method() != fiber.MethodHead {
+		return false
+	}
+	if dest := strings.TrimSpace(c.Get("Sec-Fetch-Dest")); dest != "" && !strings.EqualFold(dest, "document") {
+		return false
+	}
+	if mode := strings.TrimSpace(c.Get("Sec-Fetch-Mode")); mode != "" && !strings.EqualFold(mode, "navigate") {
+		return false
+	}
+	if !acceptHeaderListsHTML(c) {
+		return false
+	}
+	return c.Accepts(selfmetrics.ContentType, fiber.MIMETextHTMLCharsetUTF8) == fiber.MIMETextHTMLCharsetUTF8
+}
+
+// acceptHeaderListsHTML reports whether any Accept header line explicitly lists
+// a text/html media range (not merely matched by */* or text/*).
+func acceptHeaderListsHTML(c fiber.Ctx) bool {
+	for _, raw := range c.Request().Header.PeekAll(fiber.HeaderAccept) {
+		s := string(raw)
+		for len(s) > 0 {
+			var elem string
+			elem, s = nextAcceptElement(s)
+			mediaType, _, _ := strings.Cut(elem, ";")
+			if strings.EqualFold(strings.TrimSpace(mediaType), fiber.MIMETextHTML) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func nextAcceptElement(s string) (string, string) {
+	inQuotes := false
+	escaped := false
+	for i := range len(s) {
+		ch := s[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if inQuotes {
+			switch ch {
+			case '\\':
+				escaped = true
+			case '"':
+				inQuotes = false
+			}
+			continue
+		}
+		switch ch {
+		case '"':
+			inQuotes = true
+		case ',':
+			return s[:i], s[i+1:]
+		}
+	}
+	return s, ""
+}
+
 func (g *Gateway) prometheusMetrics(c fiber.Ctx) error {
 	var buf bytes.Buffer
 	if err := g.selfMetrics.WritePrometheus(&buf); err != nil {
@@ -81,6 +155,7 @@ func (g *Gateway) prometheusMetrics(c fiber.Ctx) error {
 	}
 	c.Set(fiber.HeaderContentType, selfmetrics.ContentType)
 	c.Set(fiber.HeaderCacheControl, "no-store")
+	c.Vary(fiber.HeaderAccept, "Sec-Fetch-Dest", "Sec-Fetch-Mode")
 	return c.Status(fiber.StatusOK).Send(buf.Bytes())
 }
 

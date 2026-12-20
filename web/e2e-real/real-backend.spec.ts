@@ -358,7 +358,7 @@ test("5. 告警抑制规则（/alerts/inhibitions）真实 CRUD 与持久化闭�
   await nameInputs.nth(1).fill("severity");
   await valueInputs.nth(1).fill("warning");
 
-  const equalLabelInput = dialog.getByLabel("相同标签");
+  const equalLabelInput = dialog.getByLabel("相同标签", { exact: true });
   await equalLabelInput.fill("service");
   await equalLabelInput.press("Enter");
   await expect(dialog.getByText("service", { exact: true })).toBeVisible();
