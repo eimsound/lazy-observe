@@ -218,7 +218,7 @@ func buildRetentionJanitor(
 	retentionJanitor.Register(
 		"sourcemaps",
 		cfg.Retention.SourceMaps.Value(),
-		&janitor.SourceMaps{Metadata: metadata.store, Blobs: metadata.blobs},
+		&janitor.SourceMaps{Metadata: metadata.store, Blobs: metadata.blobs, Logger: logger},
 	)
 	retentionJanitor.Register(
 		"error_receipts",

@@ -131,25 +131,36 @@ func (s *Store) DeleteProfile(ctx context.Context, id int) error {
 	return s.client.ProfileMeta.DeleteOneID(id).Exec(ctx)
 }
 
-// ReferencedProfileBlobKeys returns the set of blob keys referenced by active
-// profile_metas rows for a project so retention can sweep orphaned profile blobs.
-func (s *Store) ReferencedProfileBlobKeys(ctx context.Context, projectID int) (map[string]bool, error) {
-	rows, err := s.db.QueryContext(
-		ctx,
-		bind(s.dialect, `SELECT blob_key FROM profile_metas WHERE project_id = ?`),
-		projectID,
-	)
-	if err != nil {
-		return nil, err
+// ReferencedProfileBlobKeys returns the subset of candidate blobKeys referenced
+// by active profile_metas rows for projectID so retention can sweep orphaned
+// profile blobs without scanning the whole project per page. Queries are chunked
+// and served by profile_metas_project_blob_key(project_id, blob_key).
+func (s *Store) ReferencedProfileBlobKeys(
+	ctx context.Context,
+	projectID int,
+	blobKeys []string,
+) (map[string]bool, error) {
+	unique := deduplicateNonEmptyStrings(blobKeys)
+	keys := make(map[string]bool, len(unique))
+	if len(unique) == 0 {
+		return keys, nil
 	}
-	defer rows.Close()
-	keys := make(map[string]bool)
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
+	for start := 0; start < len(unique); start += candidateLookupChunkSize {
+		chunk := unique[start:min(start+candidateLookupChunkSize, len(unique))]
+		if err := queryStringSetChunk(
+			ctx,
+			s.db,
+			bind(
+				s.dialect,
+				`SELECT blob_key FROM profile_metas WHERE project_id = ? AND blob_key IN (`+
+					inPlaceholders(len(chunk))+`)`,
+			),
+			projectID,
+			chunk,
+			keys,
+		); err != nil {
 			return nil, err
 		}
-		keys[key] = true
 	}
-	return keys, rows.Err()
+	return keys, nil
 }

@@ -70,6 +70,7 @@ func TestBaselineSQLDeclarationsMatchAcrossDialects(t *testing.T) {
 		"deleted_project_slugs",
 		"notification_outbox",
 		"source_map_upload_pins",
+		"source_map_sweep_claims",
 		"project_members",
 		"user_api_token_projects",
 	} {

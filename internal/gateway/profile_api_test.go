@@ -997,8 +997,16 @@ func TestProfileIngestSampleTypeIPLimitAndRollback(t *testing.T) {
 		validData,
 		http.StatusInternalServerError,
 	).Body.Close()
-	objects, err := blobs.List(ctx, "profiles/default/rollback-svc/")
-	if err != nil {
+	var objects []blob.Object
+	if err := blobs.ListPages(
+		ctx,
+		"profiles/default/rollback-svc/",
+		blob.DefaultListPageSize,
+		func(page []blob.Object) (bool, error) {
+			objects = append(objects, page...)
+			return true, nil
+		},
+	); err != nil {
 		t.Fatal(err)
 	}
 	if len(objects) != 0 {

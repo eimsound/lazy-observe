@@ -591,6 +591,14 @@ func TestDeleteProjectCleansAlertLeasesStatesOutboxAndReplays(t *testing.T) {
 		); err != nil {
 			t.Fatal(err)
 		}
+		if _, _, err := store.ClaimSourceMapOrphans(
+			ctx,
+			p.ID,
+			[]string{"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
+			5*time.Minute,
+		); err != nil {
+			t.Fatal(err)
+		}
 
 		if _, err := store.db.ExecContext(
 			ctx,
@@ -638,6 +646,7 @@ func TestDeleteProjectCleansAlertLeasesStatesOutboxAndReplays(t *testing.T) {
 			{"replay_segments", `SELECT COUNT(*) FROM replay_segments WHERE project_id = ?`, p.ID},
 			{"replay_sessions", `SELECT COUNT(*) FROM replay_sessions WHERE project_id = ?`, p.ID},
 			{"source_map_upload_pins", `SELECT COUNT(*) FROM source_map_upload_pins WHERE project_id = ?`, p.ID},
+			{"source_map_sweep_claims", `SELECT COUNT(*) FROM source_map_sweep_claims WHERE project_id = ?`, p.ID},
 		} {
 			var count int
 			if err := store.db.QueryRowContext(ctx, bind(store.dialect, check.query), check.arg).

@@ -15,12 +15,31 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/sourcemapartifact"
 )
 
-const sourceMapAdvisoryLockNamespace = 7301
+const (
+	sourceMapAdvisoryLockNamespace = 7301
+	candidateLookupChunkSize       = 500
+)
 
 var (
 	ErrSourceMapQuotaExceeded    = errors.New("source map release archive limit exceeded")
 	ErrSourceMapUploadPinExpired = errors.New("source map upload pin expired")
+	ErrSourceMapSweepInProgress  = errors.New("source map orphan sweep in progress")
 )
+
+// SourceMapSweepInProgressError wraps ErrSourceMapSweepInProgress with the
+// specific SHA-256 revision digests fenced by active orphan sweep claims
+// (never including any claim token).
+type SourceMapSweepInProgressError struct {
+	Digests []string
+}
+
+func (e *SourceMapSweepInProgressError) Error() string {
+	return ErrSourceMapSweepInProgress.Error()
+}
+
+func (e *SourceMapSweepInProgressError) Unwrap() error {
+	return ErrSourceMapSweepInProgress
+}
 
 type SourceMapRelease struct {
 	Release   string    `json:"release"`
@@ -87,6 +106,9 @@ func (s *Store) PinSourceMapUploads(
 	}
 	defer func() { _ = tx.Rollback() }()
 	if err := s.lockSourceMapProjectTx(ctx, tx, projectID); err != nil {
+		return "", err
+	}
+	if err := s.rejectIfSourceMapSweepClaimedTx(ctx, tx, projectID, uniqueDigests); err != nil {
 		return "", err
 	}
 	insertQuery := s.alertClockSQL(`INSERT INTO source_map_upload_pins(
@@ -189,6 +211,13 @@ func (s *Store) commitSourceMapArtifacts(
 	}
 	defer func() { _ = tx.Rollback() }()
 	if err := s.lockSourceMapProjectTx(ctx, tx, projectID); err != nil {
+		return err
+	}
+	itemDigests := make([]string, 0, len(items))
+	for _, item := range items {
+		itemDigests = append(itemDigests, item.SHA256)
+	}
+	if err := s.rejectIfSourceMapSweepClaimedTx(ctx, tx, projectID, itemDigests); err != nil {
 		return err
 	}
 	if pinToken != "" {
@@ -299,6 +328,55 @@ func (s *Store) consumeSourceMapUploadPinsTx(
 		return nil, fmt.Errorf("iterate source map upload pins: %w", err)
 	}
 	return pinned, nil
+}
+
+type sqlRowQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func queryStringSetChunk(
+	ctx context.Context,
+	q sqlRowQuerier,
+	query string,
+	projectID int,
+	chunk []string,
+	dest map[string]bool,
+) error {
+	args := make([]any, 0, len(chunk)+1)
+	args = append(args, projectID)
+	for _, value := range chunk {
+		args = append(args, value)
+	}
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var value string
+		if err := rows.Scan(&value); err != nil {
+			return err
+		}
+		dest[value] = true
+	}
+	return rows.Err()
+}
+
+func inPlaceholders(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strings.TrimRight(strings.Repeat("?,", n), ",")
+}
+
+func unreferencedDigests(candidates []string, referenced map[string]bool) []string {
+	remaining := make([]string, 0, len(candidates))
+	for _, digest := range candidates {
+		if !referenced[digest] {
+			remaining = append(remaining, digest)
+		}
+	}
+	return remaining
 }
 
 func deduplicateNonEmptyStrings(values []string) []string {
@@ -479,13 +557,22 @@ func (s *Store) DeleteExpiredSourceMapRelease(
 	return affected > 0, nil
 }
 
-// ReferencedSourceMapDigests returns every revision digest of a project that is
-// still needed: referenced by a stored artifact, pinned by an active in-flight
-// upload (evaluated against the database clock per ADR 0010), or captured in
-// the snapshot of Inbox work that may still be symbolicated (ADR 0006). All
-// reads share one repeatable-read snapshot transaction so retention sees a
-// single consistent view.
-func (s *Store) ReferencedSourceMapDigests(ctx context.Context, projectID int) (map[string]bool, error) {
+// ReferencedSourceMapDigests returns the subset of candidate revision digests
+// for a project that are still needed: referenced by a stored artifact, pinned
+// by an active in-flight upload (evaluated against the database clock per ADR
+// 0010), or captured in the snapshot of Inbox work that may still be symbolicated
+// (ADR 0006). All reads share one repeatable-read snapshot transaction so
+// retention sees a single consistent view without scanning the entire project
+// per page.
+func (s *Store) ReferencedSourceMapDigests(
+	ctx context.Context,
+	projectID int,
+	candidates []string,
+) (map[string]bool, error) {
+	unique := deduplicateNonEmptyStrings(candidates)
+	if len(unique) == 0 {
+		return map[string]bool{}, nil
+	}
 	txOpts := &sql.TxOptions{ReadOnly: true}
 	if s.dialect == dialect.Postgres {
 		txOpts.Isolation = sql.LevelRepeatableRead
@@ -495,97 +582,258 @@ func (s *Store) ReferencedSourceMapDigests(ctx context.Context, projectID int) (
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	referenced, err := s.readAllReferencedSourceMapDigestsTx(ctx, tx, projectID)
+	referenced, err := s.readReferencedSourceMapDigestsTx(ctx, tx, projectID, unique)
 	if err != nil {
 		return nil, err
 	}
 	return referenced, tx.Commit()
 }
 
-// WithSourceMapSweepLock serializes a project's orphan blob reclamation against
-// concurrent upload pin registration, metadata commits, and release deletions
-// across both SQLite and multi-replica PostgreSQL deployments. Expired upload
-// pins for the project are purged using the database clock (ADR 0010) before
-// taking the consistent reference snapshot; fn runs with no open database
-// transaction while the project's source map lock remains held.
-func (s *Store) WithSourceMapSweepLock(
+// ClaimSourceMapOrphans atomically decides which candidate digests for a
+// project are unreferenced (neither referenced by stored artifacts, captured by
+// pending Inbox snapshots, nor actively pinned by an in-flight upload) and
+// records bounded DB-clocked (ADR 0010) reclaim claims for those digests.
+//
+// The project lock is held ONLY for this metadata transaction and released
+// before returning, so slow object-store deletions execute completely outside
+// any database lock or reserved connection. Concurrent uploads of unrelated
+// digests proceed without blocking, while uploads targeting a claimed digest
+// observe ErrSourceMapSweepInProgress until the deletion finishes and releases
+// its claim (or until the claim TTL expires after a crash).
+func (s *Store) ClaimSourceMapOrphans(
 	ctx context.Context,
 	projectID int,
-	fn func(referenced map[string]bool) error,
-) (err error) {
-	if fn == nil {
-		return nil
+	digests []string,
+	ttl time.Duration,
+) (string, []string, error) {
+	if ttl <= 0 {
+		return "", nil, errors.New("source map sweep claim TTL must be positive")
+	}
+	uniqueDigests := deduplicateNonEmptyStrings(digests)
+	if len(uniqueDigests) == 0 {
+		return "", nil, nil
+	}
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", nil, fmt.Errorf("generate source map sweep claim token: %w", err)
+	}
+	token := hex.EncodeToString(raw[:])
+	expiry, expiryArg := s.alertLeaseExpiry(ttl)
+	if s.dialect != dialect.Postgres {
+		s.sourceMapMu.Lock()
+		defer s.sourceMapMu.Unlock()
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", nil, fmt.Errorf("begin source map sweep claim: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := s.lockSourceMapProjectTx(ctx, tx, projectID); err != nil {
+		return "", nil, err
+	}
+	if _, err := tx.ExecContext(
+		ctx,
+		s.alertClockSQL(
+			`DELETE FROM source_map_upload_pins WHERE project_id = ? AND expires_at <= CURRENT_TIMESTAMP`,
+		),
+		projectID,
+	); err != nil {
+		return "", nil, fmt.Errorf("prune expired source map upload pins: %w", err)
+	}
+	if err := s.pruneExpiredSourceMapSweepClaimsForCandidatesTx(ctx, tx, projectID, uniqueDigests); err != nil {
+		return "", nil, err
+	}
+	referenced, err := s.readReferencedSourceMapDigestsTx(ctx, tx, projectID, uniqueDigests)
+	if err != nil {
+		return "", nil, err
+	}
+	unreferenced := unreferencedDigests(uniqueDigests, referenced)
+	if len(unreferenced) == 0 {
+		if err := tx.Commit(); err != nil {
+			return "", nil, fmt.Errorf("commit source map sweep claim: %w", err)
+		}
+		return "", nil, nil
+	}
+	activeClaims, err := s.readActiveSourceMapSweepClaimsTx(ctx, tx, projectID, unreferenced)
+	if err != nil {
+		return "", nil, err
+	}
+	claimed := make([]string, 0, len(unreferenced))
+	insertQuery := s.alertClockSQL(`INSERT INTO source_map_sweep_claims(
+		token, project_id, sha256, expires_at
+	) VALUES (?, ?, ?, ` + expiry + `)`)
+	for _, digest := range unreferenced {
+		if activeClaims[digest] {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, insertQuery, token, projectID, digest, expiryArg); err != nil {
+			return "", nil, fmt.Errorf("claim source map orphan %q: %w", digest, err)
+		}
+		claimed = append(claimed, digest)
+	}
+	if err := tx.Commit(); err != nil {
+		return "", nil, fmt.Errorf("commit source map sweep claim: %w", err)
+	}
+	if len(claimed) == 0 {
+		return "", nil, nil
+	}
+	return token, claimed, nil
+}
+
+// ReleaseSourceMapSweepClaims releases specific claimed digests owned by token
+// after their object-store deletions finish (or were never started). It returns
+// the subset of requested digests whose claim rows were no longer owned by
+// token (for example because the fence expired before release).
+func (s *Store) ReleaseSourceMapSweepClaims(
+	ctx context.Context,
+	projectID int,
+	token string,
+	digests []string,
+) ([]string, error) {
+	if token == "" {
+		return nil, nil
+	}
+	uniqueDigests := deduplicateNonEmptyStrings(digests)
+	if len(uniqueDigests) == 0 {
+		return nil, nil
 	}
 	if s.dialect != dialect.Postgres {
 		s.sourceMapMu.Lock()
 		defer s.sourceMapMu.Unlock()
-		tx, err := s.db.BeginTx(ctx, nil)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin source map sweep claim release: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := s.lockSourceMapProjectTx(ctx, tx, projectID); err != nil {
+		return nil, err
+	}
+	deleteQuery := bind(
+		s.dialect,
+		`DELETE FROM source_map_sweep_claims WHERE project_id = ? AND token = ? AND sha256 = ?`,
+	)
+	var missing []string
+	for _, digest := range uniqueDigests {
+		res, err := tx.ExecContext(ctx, deleteQuery, projectID, token, digest)
 		if err != nil {
-			return fmt.Errorf("begin source map sweep snapshot: %w", err)
+			return nil, fmt.Errorf("release source map sweep claim %q: %w", digest, err)
 		}
-		if _, err := tx.ExecContext(
-			ctx,
-			s.alertClockSQL(
-				`DELETE FROM source_map_upload_pins WHERE project_id = ? AND expires_at <= CURRENT_TIMESTAMP`,
-			),
-			projectID,
-		); err != nil {
-			_ = tx.Rollback()
-			return fmt.Errorf("prune expired source map upload pins: %w", err)
-		}
-		referenced, err := s.readAllReferencedSourceMapDigestsTx(ctx, tx, projectID)
+		affected, err := res.RowsAffected()
 		if err != nil {
-			_ = tx.Rollback()
-			return err
+			return nil, fmt.Errorf("count released source map sweep claim %q: %w", digest, err)
 		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("commit source map sweep snapshot: %w", err)
+		if affected == 0 {
+			missing = append(missing, digest)
 		}
-		return fn(referenced)
-	}
-	conn, err := s.db.Conn(ctx)
-	if err != nil {
-		return fmt.Errorf("reserve source map sweep connection: %w", err)
-	}
-	if _, err := conn.ExecContext(
-		ctx,
-		`SELECT pg_advisory_lock($1, $2)`,
-		sourceMapAdvisoryLockNamespace,
-		projectID,
-	); err != nil {
-		_ = conn.Close()
-		return fmt.Errorf("lock source map sweep: %w", err)
-	}
-	defer func() {
-		unlockErr := releasePostgresAdvisoryLock2(
-			conn,
-			sourceMapAdvisoryLockNamespace,
-			projectID,
-			"PostgreSQL source map sweep",
-		)
-		closeErr := conn.Close()
-		err = errors.Join(err, unlockErr, closeErr)
-	}()
-	if _, err := conn.ExecContext(
-		ctx,
-		s.alertClockSQL(`DELETE FROM source_map_upload_pins WHERE project_id = ? AND expires_at <= CURRENT_TIMESTAMP`),
-		projectID,
-	); err != nil {
-		return fmt.Errorf("prune expired source map upload pins: %w", err)
-	}
-	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
-	if err != nil {
-		return fmt.Errorf("begin source map sweep snapshot: %w", err)
-	}
-	referenced, err := s.readAllReferencedSourceMapDigestsTx(ctx, tx, projectID)
-	if err != nil {
-		_ = tx.Rollback()
-		return err
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit source map sweep snapshot: %w", err)
+		return nil, fmt.Errorf("commit source map sweep claim release: %w", err)
 	}
-	return fn(referenced)
+	return missing, nil
+}
+
+// PruneExpiredSourceMapSweepClaims removes leftover expired sweep claims in
+// bounded batches using the database clock (ADR 0010).
+func (s *Store) PruneExpiredSourceMapSweepClaims(ctx context.Context) (int, error) {
+	stmt := s.alertClockSQL(`DELETE FROM source_map_sweep_claims WHERE (project_id, sha256) IN (
+		SELECT project_id, sha256 FROM source_map_sweep_claims
+		WHERE expires_at <= CURRENT_TIMESTAMP
+		ORDER BY expires_at, project_id, sha256
+		LIMIT ?
+	)`)
+	total := 0
+	for {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		result, err := s.db.ExecContext(ctx, stmt, retentionDeleteBatchSize)
+		if err != nil {
+			return total, fmt.Errorf("delete expired source map sweep claims: %w", err)
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return total, fmt.Errorf("count deleted expired source map sweep claims: %w", err)
+		}
+		total += int(affected)
+		if affected < retentionDeleteBatchSize {
+			return total, nil
+		}
+	}
+}
+
+func (s *Store) rejectIfSourceMapSweepClaimedTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	projectID int,
+	digests []string,
+) error {
+	unique := deduplicateNonEmptyStrings(digests)
+	if len(unique) == 0 {
+		return nil
+	}
+	activeClaims, err := s.readActiveSourceMapSweepClaimsTx(ctx, tx, projectID, unique)
+	if err != nil {
+		return err
+	}
+	if len(activeClaims) > 0 {
+		fenced := make([]string, 0, len(activeClaims))
+		for _, digest := range unique {
+			if activeClaims[digest] {
+				fenced = append(fenced, digest)
+			}
+		}
+		return &SourceMapSweepInProgressError{Digests: fenced}
+	}
+	return nil
+}
+
+func (s *Store) pruneExpiredSourceMapSweepClaimsForCandidatesTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	projectID int,
+	digests []string,
+) error {
+	for start := 0; start < len(digests); start += candidateLookupChunkSize {
+		chunk := digests[start:min(start+candidateLookupChunkSize, len(digests))]
+		args := make([]any, 0, len(chunk)+1)
+		args = append(args, projectID)
+		for _, digest := range chunk {
+			args = append(args, digest)
+		}
+		query := s.alertClockSQL(
+			`DELETE FROM source_map_sweep_claims WHERE project_id = ? AND expires_at <= CURRENT_TIMESTAMP AND sha256 IN (` +
+				inPlaceholders(
+					len(chunk),
+				) + `)`,
+		)
+		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+			return fmt.Errorf("prune expired source map sweep claims: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) readActiveSourceMapSweepClaimsTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	projectID int,
+	digests []string,
+) (map[string]bool, error) {
+	claimed := make(map[string]bool)
+	for start := 0; start < len(digests); start += candidateLookupChunkSize {
+		chunk := digests[start:min(start+candidateLookupChunkSize, len(digests))]
+		query := s.alertClockSQL(
+			`SELECT sha256 FROM source_map_sweep_claims WHERE project_id = ? AND expires_at > CURRENT_TIMESTAMP AND sha256 IN (` +
+				inPlaceholders(
+					len(chunk),
+				) + `)`,
+		)
+		if err := queryStringSetChunk(ctx, tx, query, projectID, chunk, claimed); err != nil {
+			return nil, err
+		}
+	}
+	return claimed, nil
 }
 
 // PruneExpiredSourceMapUploadPins removes any leftover expired upload pins in
@@ -618,19 +866,38 @@ func (s *Store) PruneExpiredSourceMapUploadPins(ctx context.Context) (int, error
 	}
 }
 
-func (s *Store) readAllReferencedSourceMapDigestsTx(
+func (s *Store) readReferencedSourceMapDigestsTx(
 	ctx context.Context,
 	tx *sql.Tx,
 	projectID int,
+	candidates []string,
 ) (map[string]bool, error) {
-	referenced, err := pendingSnapshotDigestsTx(ctx, tx, s.dialect, projectID)
-	if err != nil {
+	referenced := make(map[string]bool, len(candidates))
+	if len(candidates) == 0 {
+		return referenced, nil
+	}
+	if err := readReferencedSourceMapArtifactDigestsTx(
+		ctx,
+		tx,
+		s.dialect,
+		projectID,
+		candidates,
+		referenced,
+	); err != nil {
 		return nil, err
 	}
-	if err := readReferencedSourceMapDigestsTx(ctx, tx, s.dialect, projectID, referenced); err != nil {
+	remaining := unreferencedDigests(candidates, referenced)
+	if len(remaining) == 0 {
+		return referenced, nil
+	}
+	if err := s.readPinnedSourceMapDigestsTx(ctx, tx, projectID, remaining, referenced); err != nil {
 		return nil, err
 	}
-	if err := s.readPinnedSourceMapDigestsTx(ctx, tx, projectID, referenced); err != nil {
+	remaining = unreferencedDigests(remaining, referenced)
+	if len(remaining) == 0 {
+		return referenced, nil
+	}
+	if err := readPendingSnapshotDigestsTx(ctx, tx, s.dialect, projectID, remaining, referenced); err != nil {
 		return nil, err
 	}
 	return referenced, nil
@@ -640,26 +907,22 @@ func (s *Store) readPinnedSourceMapDigestsTx(
 	ctx context.Context,
 	tx *sql.Tx,
 	projectID int,
+	candidates []string,
 	referenced map[string]bool,
 ) error {
-	rows, err := tx.QueryContext(
-		ctx,
-		s.alertClockSQL(`SELECT DISTINCT sha256 FROM source_map_upload_pins
-			WHERE project_id = ? AND expires_at > CURRENT_TIMESTAMP`),
-		projectID,
-	)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var digest string
-		if err := rows.Scan(&digest); err != nil {
+	for start := 0; start < len(candidates); start += candidateLookupChunkSize {
+		chunk := candidates[start:min(start+candidateLookupChunkSize, len(candidates))]
+		query := s.alertClockSQL(
+			`SELECT DISTINCT sha256 FROM source_map_upload_pins WHERE project_id = ? AND expires_at > CURRENT_TIMESTAMP AND sha256 IN (` +
+				inPlaceholders(
+					len(chunk),
+				) + `)`,
+		)
+		if err := queryStringSetChunk(ctx, tx, query, projectID, chunk, referenced); err != nil {
 			return err
 		}
-		referenced[digest] = true
 	}
-	return rows.Err()
+	return nil
 }
 
 func readExistingSourceMapReleaseQuotaTx(
@@ -696,54 +959,72 @@ func readExistingSourceMapReleaseQuotaTx(
 	return existingCount, existingBytes, nil
 }
 
-func readReferencedSourceMapDigestsTx(
+func readReferencedSourceMapArtifactDigestsTx(
 	ctx context.Context,
 	tx *sql.Tx,
 	dbDialect string,
 	projectID int,
+	candidates []string,
 	referenced map[string]bool,
 ) error {
-	rows, err := tx.QueryContext(ctx, bind(dbDialect, `SELECT DISTINCT sha256 FROM source_map_artifacts
-		WHERE project_id = ?`), projectID)
+	for start := 0; start < len(candidates); start += candidateLookupChunkSize {
+		chunk := candidates[start:min(start+candidateLookupChunkSize, len(candidates))]
+		query := bind(
+			dbDialect,
+			`SELECT DISTINCT sha256 FROM source_map_artifacts WHERE project_id = ? AND sha256 IN (`+
+				inPlaceholders(len(chunk))+`)`,
+		)
+		if err := queryStringSetChunk(ctx, tx, query, projectID, chunk, referenced); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readPendingSnapshotDigestsTx checks whether any candidate digest is captured
+// in an unfinished Inbox snapshot for projectID. Queries use
+// telemetry_inbox_project_status(project_id, status), skip completed/terminal
+// receipts, deduplicate identical release snapshots via SELECT DISTINCT, and
+// retain only digests present in candidates.
+func readPendingSnapshotDigestsTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	d string,
+	projectID int,
+	candidates []string,
+	referenced map[string]bool,
+) error {
+	remaining := make(map[string]struct{}, len(candidates))
+	for _, digest := range candidates {
+		remaining[digest] = struct{}{}
+	}
+	rows, err := tx.QueryContext(ctx, bind(d, `SELECT DISTINCT source_map_snapshot FROM telemetry_inbox
+		WHERE project_id = ? AND status IN ('pending', 'processing')`), projectID)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var digest string
-		if err := rows.Scan(&digest); err != nil {
-			return err
-		}
-		referenced[digest] = true
-	}
-	return rows.Err()
-}
-
-// pendingSnapshotDigestsTx collects revision digests captured by Inbox items
-// that may still be symbolicated. The Inbox is capacity-bounded, so reading the
-// project's unfinished snapshots is bounded too.
-func pendingSnapshotDigestsTx(ctx context.Context, tx *sql.Tx, d string, projectID int) (map[string]bool, error) {
-	rows, err := tx.QueryContext(ctx, bind(d, `SELECT source_map_snapshot FROM telemetry_inbox
-		WHERE project_id = ? AND status IN ('pending', 'processing')`), projectID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	pinned := make(map[string]bool)
-	for rows.Next() {
 		var raw []byte
 		if err := rows.Scan(&raw); err != nil {
-			return nil, err
+			return err
 		}
 		var snapshot map[string]string
 		if err := json.Unmarshal(raw, &snapshot); err != nil {
-			return nil, fmt.Errorf("decode pending source map snapshot: %w", err)
+			return fmt.Errorf("decode pending source map snapshot: %w", err)
 		}
 		for key, digest := range snapshot {
-			if strings.HasPrefix(key, "file:") {
-				pinned[digest] = true
+			if !strings.HasPrefix(key, "file:") {
+				continue
+			}
+			if _, wanted := remaining[digest]; wanted {
+				referenced[digest] = true
+				delete(remaining, digest)
 			}
 		}
+		if len(remaining) == 0 {
+			break
+		}
 	}
-	return pinned, rows.Err()
+	return rows.Err()
 }

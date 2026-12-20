@@ -32,9 +32,12 @@ func TestNewS3HonorsCustomCABundle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewS3 with AWS_CA_BUNDLE: %v", err)
 	}
-	objects, err := store.List(context.Background(), "replay")
-	if err != nil {
-		t.Fatalf("List through custom CA: %v", err)
+	var objects []Object
+	if err := store.ListPages(context.Background(), "replay", 10, func(page []Object) (bool, error) {
+		objects = append(objects, page...)
+		return true, nil
+	}); err != nil {
+		t.Fatalf("ListPages through custom CA: %v", err)
 	}
 	if len(objects) != 1 || objects[0].Key != "replay/1.json.gz" {
 		t.Fatalf("unexpected objects: %+v", objects)

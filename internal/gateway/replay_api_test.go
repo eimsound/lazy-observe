@@ -628,9 +628,14 @@ type noListBlobStore struct {
 	listCalls int
 }
 
-func (s *noListBlobStore) List(ctx context.Context, prefix string) ([]blob.Object, error) {
+func (s *noListBlobStore) ListPages(
+	ctx context.Context,
+	prefix string,
+	pageSize int,
+	fn func([]blob.Object) (bool, error),
+) error {
 	s.listCalls++
-	return s.Store.List(ctx, prefix)
+	return s.Store.ListPages(ctx, prefix, pageSize, fn)
 }
 
 type countingIssueStore struct {

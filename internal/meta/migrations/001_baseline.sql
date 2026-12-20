@@ -256,6 +256,7 @@ CREATE TABLE telemetry_inbox (
         FOREIGN KEY (project_id) REFERENCES projects (id) ON DELETE NO ACTION
 );
 CREATE UNIQUE INDEX telemetry_inbox_project_event ON telemetry_inbox (project_id, event_id);
+CREATE INDEX telemetry_inbox_project_status ON telemetry_inbox (project_id, status);
 CREATE INDEX telemetry_inbox_due ON telemetry_inbox (status, available_at, id);
 CREATE INDEX telemetry_inbox_status_accepted_at ON telemetry_inbox (status, accepted_at, id);
 CREATE INDEX telemetry_inbox_claim_until ON telemetry_inbox (claim_until);
@@ -351,6 +352,8 @@ CREATE UNIQUE INDEX source_map_artifacts_project_release_filename
     ON source_map_artifacts (project_id, release, filename);
 CREATE INDEX source_map_artifacts_project_created_at
     ON source_map_artifacts (project_id, created_at);
+CREATE INDEX source_map_artifacts_project_sha256
+    ON source_map_artifacts (project_id, sha256);
 
 CREATE TABLE project_alert_configs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -425,6 +428,7 @@ CREATE INDEX profile_metas_project_service_type_start
     ON profile_metas (project_id, service, type, start);
 CREATE INDEX profile_metas_project_end ON profile_metas (project_id, end);
 CREATE INDEX profile_metas_end ON profile_metas (end);
+CREATE INDEX profile_metas_project_blob_key ON profile_metas (project_id, blob_key);
 
 CREATE TABLE alert_engine_members (
     member_id TEXT PRIMARY KEY,
@@ -601,3 +605,15 @@ CREATE INDEX source_map_upload_pins_project_expires_at
     ON source_map_upload_pins (project_id, expires_at);
 CREATE INDEX source_map_upload_pins_expires_at
     ON source_map_upload_pins (expires_at);
+
+CREATE TABLE source_map_sweep_claims (
+    token TEXT NOT NULL,
+    project_id INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    expires_at TIMESTAMP NOT NULL,
+    PRIMARY KEY (project_id, sha256),
+    CONSTRAINT source_map_sweep_claims_project
+        FOREIGN KEY (project_id) REFERENCES projects (id) ON DELETE CASCADE
+);
+CREATE INDEX source_map_sweep_claims_expires_at
+    ON source_map_sweep_claims (expires_at);

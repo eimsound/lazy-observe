@@ -52,6 +52,7 @@ func (TelemetryInbox) Edges() []ent.Edge {
 func (TelemetryInbox) Indexes() []ent.Index {
 	return []ent.Index{
 		index.Fields("project_id", "event_id").Unique(),
+		index.Fields("project_id", "status"),
 		index.Fields("status", "available_at", "id"),
 		index.Fields("status", "accepted_at", "id"),
 		index.Fields("claim_until"),

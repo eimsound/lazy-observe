@@ -45,5 +45,6 @@ func (ProfileMeta) Indexes() []ent.Index {
 		index.Fields("project_id", "service", "type", "start"),
 		index.Fields("project_id", "end"),
 		index.Fields("end"),
+		index.Fields("project_id", "blob_key"),
 	}
 }

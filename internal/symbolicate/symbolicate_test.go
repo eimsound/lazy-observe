@@ -196,8 +196,13 @@ func (s transientErrorBlobStore) Put(context.Context, string, io.Reader) error {
 func (s transientErrorBlobStore) Get(context.Context, string) (io.ReadCloser, error) {
 	return nil, s.err
 }
-func (s transientErrorBlobStore) List(context.Context, string) ([]blob.Object, error) {
-	return nil, s.err
+func (s transientErrorBlobStore) ListPages(
+	context.Context,
+	string,
+	int,
+	func([]blob.Object) (bool, error),
+) error {
+	return s.err
 }
 func (s transientErrorBlobStore) Delete(context.Context, string) error       { return s.err }
 func (s transientErrorBlobStore) DeletePrefix(context.Context, string) error { return s.err }
@@ -430,8 +435,13 @@ func (s *blockingCountBlobStore) Get(ctx context.Context, _ string) (io.ReadClos
 		return nil, ctx.Err()
 	}
 }
-func (s *blockingCountBlobStore) List(context.Context, string) ([]blob.Object, error) {
-	return nil, nil
+func (s *blockingCountBlobStore) ListPages(
+	context.Context,
+	string,
+	int,
+	func([]blob.Object) (bool, error),
+) error {
+	return nil
 }
 func (s *blockingCountBlobStore) Delete(context.Context, string) error       { return nil }
 func (s *blockingCountBlobStore) DeletePrefix(context.Context, string) error { return nil }

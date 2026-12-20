@@ -15,6 +15,7 @@ import (
 
 	"github.com/eimsound/lazy-observe/internal/account"
 	"github.com/eimsound/lazy-observe/internal/ai"
+	"github.com/eimsound/lazy-observe/internal/blob"
 	appconfig "github.com/eimsound/lazy-observe/internal/config"
 	"github.com/eimsound/lazy-observe/internal/errortrack"
 	"github.com/eimsound/lazy-observe/internal/gateway"
@@ -381,7 +382,9 @@ func serverReadiness(
 	}
 	if cfg.Blob.Backend == "s3" {
 		readiness = append(readiness, healthFunc(func(ctx context.Context) map[string]error {
-			_, err := metadata.blobs.List(ctx, "readiness/")
+			err := metadata.blobs.ListPages(ctx, "readiness/", 1, func([]blob.Object) (bool, error) {
+				return false, nil
+			})
 			return map[string]error{"s3": err}
 		}))
 	}

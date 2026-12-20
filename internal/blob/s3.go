@@ -36,7 +36,10 @@ type S3 struct {
 	bucket string
 }
 
-const defaultS3OperationTimeout = 30 * time.Second
+const (
+	defaultS3OperationTimeout = 30 * time.Second
+	maxS3ListPageSize         = 1000
+)
 
 // newS3HTTPClient tunes the AWS SDK's own client instead of replacing it: the SDK
 // rejects AWS_CA_BUNDLE for any other client type and relies on its redirect policy.
@@ -122,14 +125,24 @@ func (s *S3) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	return out.Body, nil
 }
 
-func (s *S3) List(ctx context.Context, prefix string) ([]Object, error) {
+func (s *S3) ListPages(
+	ctx context.Context,
+	prefix string,
+	pageSize int,
+	fn func([]Object) (bool, error),
+) error {
 	normalized, err := normalizePrefix(prefix)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var result []Object
+	if pageSize <= 0 || pageSize > maxS3ListPageSize {
+		pageSize = DefaultListPageSize
+	}
 	var token *string
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		pageCtx, cancel := withDefaultS3Timeout(ctx)
 		out, err := s.client.ListObjectsV2(
 			pageCtx,
@@ -137,29 +150,47 @@ func (s *S3) List(ctx context.Context, prefix string) ([]Object, error) {
 				Bucket:            aws.String(s.bucket),
 				Prefix:            aws.String(normalized),
 				ContinuationToken: token,
+				MaxKeys:           aws.Int32(int32(pageSize)),
 			},
 		)
 		cancel()
 		if err != nil {
-			return nil, fmt.Errorf("list S3 blobs: %w", err)
+			return fmt.Errorf("list S3 blobs: %w", err)
 		}
-		for _, obj := range out.Contents {
-			item := Object{Key: aws.ToString(obj.Key), Size: aws.ToInt64(obj.Size)}
-			if obj.LastModified != nil {
-				item.ModTime = obj.LastModified.UTC()
+		if fn == nil {
+			return nil
+		}
+		truncated := aws.ToBool(out.IsTruncated)
+		var next string
+		if truncated {
+			next = aws.ToString(out.NextContinuationToken)
+			if next == "" || (token != nil && next == *token) {
+				return errors.New("list S3 blobs: truncated response missing advancing continuation token")
 			}
-			result = append(result, item)
 		}
-		if !aws.ToBool(out.IsTruncated) {
-			break
+		for start := 0; start < len(out.Contents); start += pageSize {
+			end := min(start+pageSize, len(out.Contents))
+			page := make([]Object, 0, end-start)
+			for _, obj := range out.Contents[start:end] {
+				item := Object{Key: aws.ToString(obj.Key), Size: aws.ToInt64(obj.Size)}
+				if obj.LastModified != nil {
+					item.ModTime = obj.LastModified.UTC()
+				}
+				page = append(page, item)
+			}
+			cont, err := fn(page)
+			if err != nil {
+				return err
+			}
+			if !cont {
+				return nil
+			}
 		}
-		next := aws.ToString(out.NextContinuationToken)
-		if next == "" || (token != nil && next == *token) {
-			return nil, errors.New("list S3 blobs: truncated response missing advancing continuation token")
+		if !truncated {
+			return nil
 		}
 		token = aws.String(next)
 	}
-	return result, nil
 }
 
 func (s *S3) Delete(ctx context.Context, key string) error {
@@ -176,14 +207,12 @@ func (s *S3) Delete(ctx context.Context, key string) error {
 }
 
 func (s *S3) DeletePrefix(ctx context.Context, prefix string) error {
-	objects, err := s.List(ctx, prefix)
-	if err != nil {
-		return err
-	}
-	for start := 0; start < len(objects); start += 1000 {
-		end := min(start+1000, len(objects))
-		ids := make([]types.ObjectIdentifier, 0, end-start)
-		for _, obj := range objects[start:end] {
+	return s.ListPages(ctx, prefix, maxS3ListPageSize, func(page []Object) (bool, error) {
+		if len(page) == 0 {
+			return true, nil
+		}
+		ids := make([]types.ObjectIdentifier, 0, len(page))
+		for _, obj := range page {
 			ids = append(ids, types.ObjectIdentifier{Key: aws.String(obj.Key)})
 		}
 		batchCtx, cancel := withDefaultS3Timeout(ctx)
@@ -196,13 +225,13 @@ func (s *S3) DeletePrefix(ctx context.Context, prefix string) error {
 		)
 		cancel()
 		if err != nil {
-			return fmt.Errorf("delete S3 blob prefix: %w", err)
+			return false, fmt.Errorf("delete S3 blob prefix: %w", err)
 		}
 		if len(out.Errors) != 0 {
-			return fmt.Errorf("delete S3 blob prefix: %s", aws.ToString(out.Errors[0].Code))
+			return false, fmt.Errorf("delete S3 blob prefix: %s", aws.ToString(out.Errors[0].Code))
 		}
-	}
-	return nil
+		return true, nil
+	})
 }
 
 func isS3NotFound(err error) bool {

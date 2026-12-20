@@ -284,19 +284,20 @@ type gatewayLifecycle struct {
 }
 
 type domainStores struct {
-	store                   ManagementStore
-	management              *management.Manager
-	alerts                  *alert.Service
-	issues                  IssueStore
-	errorTracker            ErrorIntake
-	notifications           NotificationStore
-	replays                 ReplayStore
-	blobs                   blob.Store
-	sourceMaps              SourceMapStore
-	sourceMapUploadPinTTL   time.Duration
-	profiles                ProfileStore
-	scrapes                 *scrape.Service
-	scrapeUnavailableReason string
+	store                        ManagementStore
+	management                   *management.Manager
+	alerts                       *alert.Service
+	issues                       IssueStore
+	errorTracker                 ErrorIntake
+	notifications                NotificationStore
+	replays                      ReplayStore
+	blobs                        blob.Store
+	sourceMaps                   SourceMapStore
+	sourceMapUploadPinTTL        time.Duration
+	sourceMapPinSweepRetryWindow time.Duration
+	profiles                     ProfileStore
+	scrapes                      *scrape.Service
+	scrapeUnavailableReason      string
 }
 
 type gatewayAI struct {

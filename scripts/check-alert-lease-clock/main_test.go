@@ -74,6 +74,35 @@ func TestCheckFile(t *testing.T) {
 			want: []string{"reads CURRENT_TIMESTAMP without alertClockSQL"},
 		},
 		{
+			name: "source_map_sweep_claims wrapped by clock helper",
+			body: "db.Exec(s.alertClockSQL(`DELETE FROM source_map_sweep_claims WHERE expires_at <= CURRENT_TIMESTAMP`))",
+		},
+		{
+			name: "source_map_sweep_claims without clock helper",
+			body: "db.Exec(bind(d, `SELECT sha256 FROM source_map_sweep_claims WHERE expires_at > CURRENT_TIMESTAMP`))",
+			want: []string{"reads CURRENT_TIMESTAMP without alertClockSQL"},
+		},
+		{
+			name: "source_map_sweep_claims second precision expiry",
+			body: "db.Exec(s.alertClockSQL(`UPDATE source_map_sweep_claims SET expires_at = datetime('now', ?) WHERE token = ?`))",
+			want: []string{"second-precision datetime('now', ...)"},
+		},
+		{
+			name: "source_map_sweep_claims bound caller timestamp on expires_at",
+			body: "db.Exec(bind(d, `SELECT sha256 FROM source_map_sweep_claims WHERE project_id = ? AND expires_at > ?`))",
+			want: []string{"binds caller timestamp"},
+		},
+		{
+			name: "INSERT VALUES binding placeholder to expires_at on source_map_sweep_claims",
+			body: "db.Exec(s.alertClockSQL(`INSERT INTO source_map_sweep_claims(token, project_id, sha256, expires_at) VALUES (?, ?, ?, ?)`))",
+			want: []string{"INSERT binds caller timestamp to expires_at"},
+		},
+		{
+			name: "INSERT VALUES using alertLeaseExpiry wrapped in alertClockSQL on source_map_sweep_claims is allowed",
+			body: "expiry, _ := s.alertLeaseExpiry(ttl)\n" +
+				"db.Exec(s.alertClockSQL(`INSERT INTO source_map_sweep_claims(token, project_id, sha256, expires_at) VALUES (?, ?, ?, ` + expiry + `)`))",
+		},
+		{
 			name: "platform_alert_transitions wrapped by clock helper",
 			body: "db.Exec(s.alertClockSQL(`SELECT id FROM platform_alert_transitions AS tr WHERE tr.claim_until <= CURRENT_TIMESTAMP`))",
 		},
@@ -224,6 +253,55 @@ func TestCheckFile(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAllGuardedTablesCoveredByQueryAndInsertChecks(t *testing.T) {
+	foundSweepClaims := false
+	for _, table := range guardedLeaseTables {
+		if table == "source_map_sweep_claims" {
+			foundSweepClaims = true
+		}
+		t.Run(table, func(t *testing.T) {
+			checks := []struct {
+				name string
+				body string
+				want string
+			}{
+				{
+					name: "unwrapped CURRENT_TIMESTAMP",
+					body: "db.Exec(bind(d, `SELECT 1 FROM " + table + " WHERE expires_at > CURRENT_TIMESTAMP`))",
+					want: "reads CURRENT_TIMESTAMP without alertClockSQL",
+				},
+				{
+					name: "bound placeholder on expires_at",
+					body: "db.Exec(bind(d, `SELECT 1 FROM " + table + " WHERE expires_at > ?`))",
+					want: "binds caller timestamp",
+				},
+				{
+					name: "INSERT binding placeholder to expires_at",
+					body: "db.Exec(s.alertClockSQL(`INSERT INTO " + table + "(token, expires_at) VALUES (?, ?)`))",
+					want: "INSERT binds caller timestamp to expires_at",
+				},
+			}
+			for _, tc := range checks {
+				t.Run(tc.name, func(t *testing.T) {
+					fset := token.NewFileSet()
+					src := "package meta\nfunc (s *Store) f() {\n" + tc.body + "\n}\n"
+					file, err := parser.ParseFile(fset, "case.go", src, parser.SkipObjectResolution)
+					if err != nil {
+						t.Fatalf("parse: %v", err)
+					}
+					got := checkFile(fset, file)
+					if len(got) != 1 || !strings.Contains(got[0].message, tc.want) {
+						t.Fatalf("violations = %v, want 1 matching %q", got, tc.want)
+					}
+				})
+			}
+		})
+	}
+	if !foundSweepClaims {
+		t.Fatalf("source_map_sweep_claims missing from guardedLeaseTables: %v", guardedLeaseTables)
 	}
 }
 

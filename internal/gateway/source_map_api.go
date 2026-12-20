@@ -20,11 +20,16 @@ import (
 )
 
 const (
-	maxSourceMapFiles            = 200
-	maxSourceMapBytes            = 50 << 20
-	maxSourceMapFilenameSize     = 512
-	defaultSourceMapUploadPinTTL = 15 * time.Minute
-	sourceMapPinReleaseTimeout   = 5 * time.Second
+	maxSourceMapFiles                  = 200
+	maxSourceMapBytes                  = 50 << 20
+	maxSourceMapFilenameSize           = 512
+	defaultSourceMapUploadPinTTL       = 15 * time.Minute
+	sourceMapPinReleaseTimeout         = 5 * time.Second
+	sourceMapPinSweepRetryWindow       = 5 * time.Second
+	sourceMapPinSweepRetryInitial      = 10 * time.Millisecond
+	sourceMapPinSweepRetryMaxBackoff   = 100 * time.Millisecond
+	maxLoggedFencedSourceMapDigests    = 5
+	shortSourceMapDigestLogPrefixBytes = 12
 )
 
 type sourceMapPinnedUploadStore interface {
@@ -130,14 +135,34 @@ func (g *Gateway) uploadSourceMaps(c fiber.Ctx) error {
 	var pinToken string
 	committed := false
 	if hasPinStore {
+		retryWindow := g.sourceMapPinSweepRetryWindow
+		if retryWindow <= 0 {
+			retryWindow = sourceMapPinSweepRetryWindow
+		}
 		var pinErr error
-		pinToken, pinErr = pinStore.PinSourceMapUploads(
+		pinToken, pinErr = pinSourceMapUploadsWithRetry(
 			c.Context(),
+			pinStore,
 			p.ID,
 			uniqueDigests,
 			pinTTL,
+			retryWindow,
 		)
 		if pinErr != nil {
+			if errors.Is(pinErr, meta.ErrSourceMapSweepInProgress) {
+				fencedDigests, fencedCount := fencedSourceMapDigestLogFields(pinErr)
+				g.logger.Warn(
+					"source map upload fenced by active orphan sweep",
+					"project", p.Slug,
+					"project_id", p.ID,
+					"release", release,
+					"unique_digests", len(uniqueDigests),
+					"fenced_digests", fencedDigests,
+					"fenced_digest_count", fencedCount,
+				)
+				return c.Status(http.StatusServiceUnavailable).
+					JSON(fiber.Map{"error": "source map cleanup in progress; retry upload"})
+			}
 			g.logger.Warn("pin source map upload failed", "project", p.Slug, "release", release, "error", pinErr)
 			return fiber.NewError(http.StatusInternalServerError, "persist source map metadata failed")
 		}
@@ -193,6 +218,21 @@ func (g *Gateway) uploadSourceMaps(c fiber.Ctx) error {
 	if persistErr != nil {
 		if errors.Is(persistErr, meta.ErrSourceMapQuotaExceeded) {
 			return c.Status(http.StatusRequestEntityTooLarge).JSON(fiber.Map{"error": "release archive limit exceeded"})
+		}
+		if errors.Is(persistErr, meta.ErrSourceMapSweepInProgress) {
+			fencedDigests, fencedCount := fencedSourceMapDigestLogFields(persistErr)
+			g.logger.Warn(
+				"source map upload commit fenced by active orphan sweep",
+				"project", p.Slug,
+				"project_id", p.ID,
+				"release", release,
+				"files", len(items),
+				"unique_digests", len(uniqueDigests),
+				"fenced_digests", fencedDigests,
+				"fenced_digest_count", fencedCount,
+			)
+			return c.Status(http.StatusServiceUnavailable).
+				JSON(fiber.Map{"error": "source map cleanup in progress; retry upload"})
 		}
 		if errors.Is(persistErr, meta.ErrSourceMapUploadPinExpired) {
 			g.logger.Warn(
@@ -279,6 +319,55 @@ func (g *Gateway) deleteSourceMaps(c fiber.Ctx) error {
 	audit.Success = true
 	g.auditManagement(c, audit)
 	return c.SendStatus(http.StatusNoContent)
+}
+
+func fencedSourceMapDigestLogFields(err error) ([]string, int) {
+	var sweepErr *meta.SourceMapSweepInProgressError
+	if !errors.As(err, &sweepErr) || len(sweepErr.Digests) == 0 {
+		return nil, 0
+	}
+	total := len(sweepErr.Digests)
+	limit := min(total, maxLoggedFencedSourceMapDigests)
+	short := make([]string, 0, limit)
+	for _, digest := range sweepErr.Digests[:limit] {
+		if len(digest) > shortSourceMapDigestLogPrefixBytes {
+			short = append(short, digest[:shortSourceMapDigestLogPrefixBytes])
+		} else {
+			short = append(short, digest)
+		}
+	}
+	return short, total
+}
+
+func pinSourceMapUploadsWithRetry(
+	ctx context.Context,
+	store sourceMapPinnedUploadStore,
+	projectID int,
+	digests []string,
+	ttl time.Duration,
+	retryWindow time.Duration,
+) (string, error) {
+	deadline := time.Now().Add(retryWindow)
+	backoff := sourceMapPinSweepRetryInitial
+	for {
+		token, err := store.PinSourceMapUploads(ctx, projectID, digests, ttl)
+		if !errors.Is(err, meta.ErrSourceMapSweepInProgress) {
+			return token, err
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return "", err
+		}
+		wait := min(backoff, remaining)
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return "", ctx.Err()
+		case <-timer.C:
+		}
+		backoff = min(backoff*2, sourceMapPinSweepRetryMaxBackoff)
+	}
 }
 
 func sourceMapRevisionKey(project, digest string) string {

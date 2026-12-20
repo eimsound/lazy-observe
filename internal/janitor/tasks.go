@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 	"unicode"
@@ -17,31 +18,96 @@ type SourceMapStore interface {
 	ListExpiredSourceMapReleases(context.Context, time.Time, int) ([]meta.ExpiredSourceMapRelease, error)
 	DeleteSourceMapArtifacts(context.Context, int, string) error
 	ProjectBySlug(context.Context, string) (meta.ProjectInfo, error)
-	ReferencedSourceMapDigests(context.Context, int) (map[string]bool, error)
+	ReferencedSourceMapDigests(context.Context, int, []string) (map[string]bool, error)
 }
 
 type conditionalSourceMapReleaseDeleter interface {
 	DeleteExpiredSourceMapRelease(context.Context, int, string, time.Time) (bool, error)
 }
 
-type sourceMapSweepStore interface {
-	WithSourceMapSweepLock(context.Context, int, func(map[string]bool) error) error
+type sourceMapSweepClaimStore interface {
+	ClaimSourceMapOrphans(context.Context, int, []string, time.Duration) (string, []string, error)
+	ReleaseSourceMapSweepClaims(context.Context, int, string, []string) ([]string, error)
 }
 
 type sourceMapPinPruner interface {
 	PruneExpiredSourceMapUploadPins(context.Context) (int, error)
 }
 
+type sourceMapSweepClaimPruner interface {
+	PruneExpiredSourceMapSweepClaims(context.Context) (int, error)
+}
+
 const (
 	DefaultSourceMapGracePeriod   = 15 * time.Minute
+	DefaultSourceMapSweepClaimTTL = 5 * time.Minute
 	sourceMapSweepDeleteBatchSize = 16
+	sourceMapSweepReleaseTimeout  = 5 * time.Second
+	// sourceMapSweepMaxErrors caps the number of individual errors retained in
+	// the joined error returned by a source-map sweep so a store failing every
+	// delete cannot produce an unbounded error string or log line.
+	sourceMapSweepMaxErrors = 8
 )
 
+type boundedErrors struct {
+	limit   int
+	errs    []error
+	omitted int
+	ctxErr  error
+}
+
+func (b *boundedErrors) add(err error) {
+	if err == nil {
+		return
+	}
+	if len(b.errs) < b.limit {
+		b.errs = append(b.errs, err)
+		return
+	}
+	if b.ctxErr == nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		b.ctxErr = err
+		return
+	}
+	b.omitted++
+}
+
+func (b *boundedErrors) err() error {
+	if len(b.errs) == 0 && b.ctxErr == nil && b.omitted == 0 {
+		return nil
+	}
+	all := make([]error, 0, len(b.errs)+2)
+	all = append(all, b.errs...)
+	if b.ctxErr != nil {
+		all = append(all, b.ctxErr)
+	}
+	if b.omitted > 0 {
+		all = append(all, fmt.Errorf("... (%d more source map sweep errors omitted)", b.omitted))
+	}
+	return errors.Join(all...)
+}
+
 type SourceMaps struct {
-	Metadata    SourceMapStore
-	Blobs       blob.Store
-	GracePeriod time.Duration
-	Now         func() time.Time
+	Metadata      SourceMapStore
+	Blobs         blob.Store
+	Logger        *slog.Logger
+	GracePeriod   time.Duration
+	ListPageSize  int
+	SweepClaimTTL time.Duration
+	Now           func() time.Time
+}
+
+func (c *SourceMaps) logger() *slog.Logger {
+	if c.Logger != nil {
+		return c.Logger
+	}
+	return slog.Default()
+}
+
+func claimTokenPrefix(token string) string {
+	if len(token) <= 8 {
+		return token
+	}
+	return token[:8]
 }
 
 // Clean deletes expired releases' metadata, then reclaims revision blobs that
@@ -98,10 +164,6 @@ func (c *SourceMaps) Clean(ctx context.Context, cutoff time.Time) (int, error) {
 }
 
 func (c *SourceMaps) sweepRevisions(ctx context.Context) error {
-	objects, err := c.Blobs.List(ctx, "sourcemaps/")
-	if err != nil {
-		return fmt.Errorf("list source map revisions: %w", err)
-	}
 	nowFn := c.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -111,90 +173,203 @@ func (c *SourceMaps) sweepRevisions(ctx context.Context) error {
 	if grace == 0 {
 		grace = DefaultSourceMapGracePeriod
 	}
-	byProject := make(map[string][]string)
-	for _, object := range objects {
-		parts := strings.Split(object.Key, "/")
-		if len(parts) != 4 || parts[2] != "revisions" || !strings.HasSuffix(parts[3], ".map") {
-			continue
-		}
-		// Skip recently written blobs so an unpinned upload between blob Put
-		// and metadata Upsert commit is never reclaimed as an orphan.
-		if grace > 0 && !object.ModTime.IsZero() && now.Sub(object.ModTime.UTC()) < grace {
-			continue
-		}
-		byProject[parts[1]] = append(byProject[parts[1]], strings.TrimSuffix(parts[3], ".map"))
+	pageSize := c.ListPageSize
+	if pageSize <= 0 {
+		pageSize = blob.DefaultListPageSize
 	}
-	sweepStore, hasSweepLock := c.Metadata.(sourceMapSweepStore)
-	for slug, digests := range byProject {
-		project, err := c.Metadata.ProjectBySlug(ctx, slug)
-		if err != nil {
-			if !meta.IsNotFound(err) {
-				return fmt.Errorf("resolve source map project %s: %w", slug, err)
-			}
-			// Project no longer exists; every past-grace revision under this
-			// slug is orphaned and must be reclaimed.
-			for _, digest := range digests {
-				key := symbolicate.RevisionKey(slug, digest)
-				if err := c.Blobs.Delete(ctx, key); err != nil && !errors.Is(err, blob.ErrNotFound) {
-					return fmt.Errorf("delete source map revision %s: %w", key, err)
-				}
-			}
-			continue
+	claimTTL := c.SweepClaimTTL
+	if claimTTL <= 0 {
+		claimTTL = DefaultSourceMapSweepClaimTTL
+	}
+	claimStore, hasSweepClaim := c.Metadata.(sourceMapSweepClaimStore)
+	sweepErrs := boundedErrors{limit: sourceMapSweepMaxErrors}
+
+	listErr := c.Blobs.ListPages(ctx, "sourcemaps/", pageSize, func(page []blob.Object) (bool, error) {
+		if err := ctx.Err(); err != nil {
+			return false, err
 		}
-		if !hasSweepLock {
-			referenced, err := c.Metadata.ReferencedSourceMapDigests(ctx, project.ID)
-			if err != nil {
-				return fmt.Errorf("list referenced source map revisions for %s: %w", slug, err)
+		byProject := make(map[string][]string)
+		for _, object := range page {
+			parts := strings.Split(object.Key, "/")
+			if len(parts) != 4 || parts[2] != "revisions" || !strings.HasSuffix(parts[3], ".map") {
+				continue
 			}
-			for _, digest := range digests {
-				if referenced[digest] {
+			// Skip recently written blobs so an unpinned upload between blob Put
+			// and metadata Upsert commit is never reclaimed as an orphan.
+			if grace > 0 && !object.ModTime.IsZero() && now.Sub(object.ModTime.UTC()) < grace {
+				continue
+			}
+			byProject[parts[1]] = append(byProject[parts[1]], strings.TrimSuffix(parts[3], ".map"))
+		}
+		for slug, digests := range byProject {
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+			project, err := c.Metadata.ProjectBySlug(ctx, slug)
+			if err != nil {
+				if !meta.IsNotFound(err) {
+					if ctx.Err() != nil {
+						return false, ctx.Err()
+					}
+					sweepErrs.add(fmt.Errorf("resolve source map project %s: %w", slug, err))
 					continue
 				}
-				key := symbolicate.RevisionKey(slug, digest)
-				if err := c.Blobs.Delete(ctx, key); err != nil && !errors.Is(err, blob.ErrNotFound) {
-					return fmt.Errorf("delete source map revision %s: %w", key, err)
+				// Project no longer exists; every past-grace revision under this
+				// slug is orphaned and must be reclaimed.
+				for _, digest := range digests {
+					if err := ctx.Err(); err != nil {
+						return false, err
+					}
+					key := symbolicate.RevisionKey(slug, digest)
+					if err := c.Blobs.Delete(ctx, key); err != nil && !errors.Is(err, blob.ErrNotFound) {
+						if ctx.Err() != nil {
+							return false, ctx.Err()
+						}
+						sweepErrs.add(fmt.Errorf("delete source map revision %s: %w", key, err))
+						continue
+					}
 				}
+				continue
+			}
+			referenced, err := c.Metadata.ReferencedSourceMapDigests(ctx, project.ID, digests)
+			if err != nil {
+				if ctx.Err() != nil {
+					return false, ctx.Err()
+				}
+				sweepErrs.add(fmt.Errorf("list referenced source map revisions for %s: %w", slug, err))
+				continue
+			}
+			candidates := make([]string, 0, len(digests))
+			for _, digest := range digests {
+				if !referenced[digest] {
+					candidates = append(candidates, digest)
+				}
+			}
+			if !hasSweepClaim {
+				for _, digest := range candidates {
+					if err := ctx.Err(); err != nil {
+						return false, err
+					}
+					key := symbolicate.RevisionKey(slug, digest)
+					if err := c.Blobs.Delete(ctx, key); err != nil && !errors.Is(err, blob.ErrNotFound) {
+						if ctx.Err() != nil {
+							return false, ctx.Err()
+						}
+						sweepErrs.add(fmt.Errorf("delete source map revision %s: %w", key, err))
+						continue
+					}
+				}
+				continue
+			}
+			for start := 0; start < len(candidates); start += sourceMapSweepDeleteBatchSize {
+				if err := ctx.Err(); err != nil {
+					return false, err
+				}
+				batch := candidates[start:min(start+sourceMapSweepDeleteBatchSize, len(candidates))]
+				c.reclaimSourceMapBatch(ctx, claimStore, project.ID, slug, batch, claimTTL, &sweepErrs)
+				if err := ctx.Err(); err != nil {
+					return false, err
+				}
+			}
+		}
+		return true, nil
+	})
+	if listErr != nil {
+		sweepErrs.add(fmt.Errorf("list source map revisions: %w", listErr))
+	}
+	if ctx.Err() == nil {
+		if pruner, ok := c.Metadata.(sourceMapPinPruner); ok {
+			if _, err := pruner.PruneExpiredSourceMapUploadPins(ctx); err != nil {
+				sweepErrs.add(fmt.Errorf("prune expired source map upload pins: %w", err))
+			}
+		}
+		if pruner, ok := c.Metadata.(sourceMapSweepClaimPruner); ok {
+			if _, err := pruner.PruneExpiredSourceMapSweepClaims(ctx); err != nil {
+				sweepErrs.add(fmt.Errorf("prune expired source map sweep claims: %w", err))
+			}
+		}
+	}
+	return sweepErrs.err()
+}
+
+func (c *SourceMaps) reclaimSourceMapBatch(
+	ctx context.Context,
+	claimStore sourceMapSweepClaimStore,
+	projectID int,
+	slug string,
+	batch []string,
+	claimTTL time.Duration,
+	errs *boundedErrors,
+) {
+	claimStarted := time.Now()
+	claimToken, claimed, err := claimStore.ClaimSourceMapOrphans(ctx, projectID, batch, claimTTL)
+	if err != nil {
+		if ctx.Err() == nil {
+			errs.add(fmt.Errorf("sweep source map revisions for %s: %w", slug, err))
+		}
+		return
+	}
+	if len(claimed) == 0 {
+		return
+	}
+	// Stop starting new deletes strictly before claimTTL expires so no object
+	// deletion can outlive its DB-clocked sweep fence.
+	margin := min(time.Minute, claimTTL/2)
+	deleteBudget := claimTTL - margin
+	if deleteBudget <= 0 {
+		deleteBudget = max(claimTTL/2, time.Millisecond)
+	}
+	deleteCtx, cancel := context.WithDeadline(ctx, claimStarted.Add(deleteBudget))
+	defer cancel()
+
+	releasable := make([]string, 0, len(claimed))
+	for i, digest := range claimed {
+		if err := deleteCtx.Err(); err != nil {
+			releasable = append(releasable, claimed[i:]...)
+			if ctx.Err() == nil {
+				errs.add(fmt.Errorf("sweep source map revisions for %s: %w", slug, err))
+			}
+			break
+		}
+		key := symbolicate.RevisionKey(slug, digest)
+		if err := c.Blobs.Delete(deleteCtx, key); err != nil && !errors.Is(err, blob.ErrNotFound) {
+			// Keep claimed[i] fenced until claimTTL expires in case its delete
+			// RPC is still in flight; continue with the remaining digests in
+			// the batch so one failing key cannot starve healthy orphans.
+			if ctx.Err() == nil {
+				errs.add(
+					fmt.Errorf("sweep source map revisions for %s: delete source map revision %s: %w", slug, key, err),
+				)
 			}
 			continue
 		}
-		referenced, err := c.Metadata.ReferencedSourceMapDigests(ctx, project.ID)
-		if err != nil {
-			return fmt.Errorf("list referenced source map revisions for %s: %w", slug, err)
+		releasable = append(releasable, digest)
+	}
+	if len(releasable) > 0 {
+		releaseCtx, releaseCancel := context.WithTimeout(
+			context.WithoutCancel(ctx),
+			sourceMapSweepReleaseTimeout,
+		)
+		missing, releaseErr := claimStore.ReleaseSourceMapSweepClaims(releaseCtx, projectID, claimToken, releasable)
+		releaseCancel()
+		if releaseErr != nil {
+			errs.add(
+				fmt.Errorf("sweep source map revisions for %s: release source map sweep claims: %w", slug, releaseErr),
+			)
+			return
 		}
-		candidates := make([]string, 0)
-		for _, digest := range digests {
-			if !referenced[digest] {
-				candidates = append(candidates, digest)
-			}
-		}
-		for start := 0; start < len(candidates); start += sourceMapSweepDeleteBatchSize {
-			batch := candidates[start:min(start+sourceMapSweepDeleteBatchSize, len(candidates))]
-			if err := sweepStore.WithSourceMapSweepLock(
-				ctx,
-				project.ID,
-				func(lockedReferenced map[string]bool) error {
-					for _, digest := range batch {
-						if lockedReferenced[digest] {
-							continue
-						}
-						key := symbolicate.RevisionKey(slug, digest)
-						if err := c.Blobs.Delete(ctx, key); err != nil && !errors.Is(err, blob.ErrNotFound) {
-							return fmt.Errorf("delete source map revision %s: %w", key, err)
-						}
-					}
-					return nil
-				},
-			); err != nil {
-				return fmt.Errorf("sweep source map revisions for %s: %w", slug, err)
-			}
+		if len(missing) > 0 {
+			c.logger().Warn(
+				"source map sweep claim lost before release",
+				"project", slug,
+				"project_id", projectID,
+				"digests", missing,
+				"missing_count", len(missing),
+				"requested_count", len(releasable),
+				"claim_token_prefix", claimTokenPrefix(claimToken),
+			)
 		}
 	}
-	if pruner, ok := c.Metadata.(sourceMapPinPruner); ok {
-		if _, err := pruner.PruneExpiredSourceMapUploadPins(ctx); err != nil {
-			return fmt.Errorf("prune expired source map upload pins: %w", err)
-		}
-	}
-	return nil
 }
 
 type AlertEventStore interface {
@@ -243,7 +418,7 @@ type ProfileStore interface {
 
 type profileOrphanStore interface {
 	ProjectBySlug(context.Context, string) (meta.ProjectInfo, error)
-	ReferencedProfileBlobKeys(context.Context, int) (map[string]bool, error)
+	ReferencedProfileBlobKeys(context.Context, int, []string) (map[string]bool, error)
 }
 
 const DefaultProfileGracePeriod = 15 * time.Minute
@@ -262,10 +437,11 @@ func (c AuditEvents) Clean(ctx context.Context, cutoff time.Time) (int, error) {
 }
 
 type Profiles struct {
-	Metadata    ProfileStore
-	Blobs       blob.Store
-	GracePeriod time.Duration
-	Now         func() time.Time
+	Metadata     ProfileStore
+	Blobs        blob.Store
+	GracePeriod  time.Duration
+	ListPageSize int
+	Now          func() time.Time
 }
 
 func (c *Profiles) Clean(ctx context.Context, cutoff time.Time) (int, error) {
@@ -287,6 +463,10 @@ func (c *Profiles) Clean(ctx context.Context, cutoff time.Time) (int, error) {
 		}
 		progressed := false
 		for _, row := range rows {
+			if err := ctx.Err(); err != nil {
+				errs = append(errs, err)
+				return deleted, errors.Join(errs...)
+			}
 			if _, skip := failed[row.ID]; skip {
 				continue
 			}
@@ -318,10 +498,6 @@ func (c *Profiles) Clean(ctx context.Context, cutoff time.Time) (int, error) {
 }
 
 func (c *Profiles) sweepOrphans(ctx context.Context, store profileOrphanStore) (int, error) {
-	objects, err := c.Blobs.List(ctx, "profiles/")
-	if err != nil {
-		return 0, fmt.Errorf("list profile blobs for orphan sweep: %w", err)
-	}
 	nowFn := c.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -331,44 +507,72 @@ func (c *Profiles) sweepOrphans(ctx context.Context, store profileOrphanStore) (
 	if grace == 0 {
 		grace = DefaultProfileGracePeriod
 	}
-	bySlug := make(map[string][]string)
-	for _, object := range objects {
-		parts := strings.Split(object.Key, "/")
-		if len(parts) < 3 {
-			continue
-		}
-		if grace > 0 && !object.ModTime.IsZero() && now.Sub(object.ModTime.UTC()) < grace {
-			continue
-		}
-		bySlug[parts[1]] = append(bySlug[parts[1]], object.Key)
+	pageSize := c.ListPageSize
+	if pageSize <= 0 {
+		pageSize = blob.DefaultListPageSize
 	}
 	swept := 0
 	var errs []error
-	for slug, keys := range bySlug {
-		var referenced map[string]bool
-		project, err := store.ProjectBySlug(ctx, slug)
-		if err != nil {
-			if !meta.IsNotFound(err) {
-				errs = append(errs, fmt.Errorf("resolve profile project %s: %w", slug, err))
+	listErr := c.Blobs.ListPages(ctx, "profiles/", pageSize, func(page []blob.Object) (bool, error) {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		bySlug := make(map[string][]string)
+		for _, object := range page {
+			parts := strings.Split(object.Key, "/")
+			if len(parts) < 3 {
 				continue
 			}
-		} else {
-			referenced, err = store.ReferencedProfileBlobKeys(ctx, project.ID)
+			if grace > 0 && !object.ModTime.IsZero() && now.Sub(object.ModTime.UTC()) < grace {
+				continue
+			}
+			bySlug[parts[1]] = append(bySlug[parts[1]], object.Key)
+		}
+		for slug, keys := range bySlug {
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+			var referenced map[string]bool
+			project, err := store.ProjectBySlug(ctx, slug)
 			if err != nil {
-				errs = append(errs, fmt.Errorf("list referenced profile blobs for %s: %w", slug, err))
-				continue
+				if !meta.IsNotFound(err) {
+					if ctx.Err() != nil {
+						return false, ctx.Err()
+					}
+					errs = append(errs, fmt.Errorf("resolve profile project %s: %w", slug, err))
+					continue
+				}
+			} else {
+				referenced, err = store.ReferencedProfileBlobKeys(ctx, project.ID, keys)
+				if err != nil {
+					if ctx.Err() != nil {
+						return false, ctx.Err()
+					}
+					errs = append(errs, fmt.Errorf("list referenced profile blobs for %s: %w", slug, err))
+					continue
+				}
+			}
+			for _, key := range keys {
+				if err := ctx.Err(); err != nil {
+					return false, err
+				}
+				if referenced[key] {
+					continue
+				}
+				if err := c.Blobs.Delete(ctx, key); err != nil && !errors.Is(err, blob.ErrNotFound) {
+					if ctx.Err() != nil {
+						return false, ctx.Err()
+					}
+					errs = append(errs, fmt.Errorf("delete orphan profile blob %s: %w", key, err))
+					continue
+				}
+				swept++
 			}
 		}
-		for _, key := range keys {
-			if referenced[key] {
-				continue
-			}
-			if err := c.Blobs.Delete(ctx, key); err != nil && !errors.Is(err, blob.ErrNotFound) {
-				errs = append(errs, fmt.Errorf("delete orphan profile blob %s: %w", key, err))
-				continue
-			}
-			swept++
-		}
+		return true, nil
+	})
+	if listErr != nil {
+		errs = append(errs, fmt.Errorf("list profile blobs for orphan sweep: %w", listErr))
 	}
 	return swept, errors.Join(errs...)
 }
@@ -447,6 +651,10 @@ func (c *DeletedProjectBlobs) Clean(ctx context.Context, _ time.Time) (int, erro
 		}
 		progressed := false
 		for _, slug := range slugs {
+			if err := ctx.Err(); err != nil {
+				errs = append(errs, err)
+				return cleaned, errors.Join(errs...)
+			}
 			if _, skip := failed[slug]; skip {
 				continue
 			}

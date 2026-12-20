@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 )
 
@@ -71,58 +70,127 @@ func (s *Local) Get(_ context.Context, key string) (io.ReadCloser, error) {
 	return f, nil
 }
 
-func (s *Local) List(ctx context.Context, prefix string) ([]Object, error) {
+func (s *Local) ListPages(
+	ctx context.Context,
+	prefix string,
+	pageSize int,
+	fn func([]Object) (bool, error),
+) error {
 	normalized, err := normalizePrefix(prefix)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	base, err := s.path(normalized, true)
 	if err != nil {
-		return nil, err
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	info, err := os.Stat(base)
 	if errors.Is(err, os.ErrNotExist) {
-		return []Object{}, nil
+		return nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("list blobs: %w", err)
+		return fmt.Errorf("list blobs: %w", err)
 	}
-	if !info.IsDir() {
-		return []Object{}, nil
+	if !info.IsDir() || fn == nil {
+		return nil
 	}
-	objects := []Object{}
-	err = filepath.WalkDir(base, func(path string, d os.DirEntry, walkErr error) error {
-		if errors.Is(walkErr, os.ErrNotExist) {
-			return filepath.SkipDir
-		}
-		if walkErr != nil {
-			return walkErr
-		}
+	if pageSize <= 0 {
+		pageSize = DefaultListPageSize
+	}
+	page := make([]Object, 0, pageSize)
+	cont, err := s.walkDirPaged(ctx, base, pageSize, &page, fn)
+	if err != nil {
+		return err
+	}
+	if cont && len(page) > 0 {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if d.IsDir() || strings.HasPrefix(d.Name(), ".blob-") {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return nil
-			}
+		if _, err := fn(page); err != nil {
 			return err
 		}
-		rel, err := filepath.Rel(s.root, path)
-		if err != nil {
-			return err
-		}
-		objects = append(objects, Object{Key: filepath.ToSlash(rel), Size: info.Size(), ModTime: info.ModTime().UTC()})
-		return nil
-	})
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("list blobs: %w", err)
 	}
-	sort.Slice(objects, func(i, j int) bool { return objects[i].Key < objects[j].Key })
-	return objects, nil
+	return nil
+}
+
+func (s *Local) walkDirPaged(
+	ctx context.Context,
+	dir string,
+	pageSize int,
+	page *[]Object,
+	fn func([]Object) (bool, error),
+) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	f, err := os.Open(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("list blobs: %w", err)
+	}
+	defer f.Close()
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		entries, readErr := f.ReadDir(pageSize)
+		for _, entry := range entries {
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+			name := entry.Name()
+			fullPath := filepath.Join(dir, name)
+			if entry.IsDir() {
+				cont, err := s.walkDirPaged(ctx, fullPath, pageSize, page, fn)
+				if err != nil || !cont {
+					return cont, err
+				}
+				continue
+			}
+			if strings.HasPrefix(name, ".blob-") {
+				continue
+			}
+			info, infoErr := entry.Info()
+			if infoErr != nil {
+				if errors.Is(infoErr, os.ErrNotExist) {
+					continue
+				}
+				return false, fmt.Errorf("list blobs: %w", infoErr)
+			}
+			rel, relErr := filepath.Rel(s.root, fullPath)
+			if relErr != nil {
+				return false, fmt.Errorf("list blobs: %w", relErr)
+			}
+			*page = append(*page, Object{
+				Key:     filepath.ToSlash(rel),
+				Size:    info.Size(),
+				ModTime: info.ModTime().UTC(),
+			})
+			if len(*page) >= pageSize {
+				batch := *page
+				*page = make([]Object, 0, pageSize)
+				cont, err := fn(batch)
+				if err != nil || !cont {
+					return false, err
+				}
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			return true, nil
+		}
+		if readErr != nil {
+			if errors.Is(readErr, os.ErrNotExist) {
+				return true, nil
+			}
+			return false, fmt.Errorf("list blobs: %w", readErr)
+		}
+	}
 }
 
 func (s *Local) Delete(_ context.Context, key string) error {

@@ -143,7 +143,9 @@ func runDoctor(cfg appconfig.Config) error {
 			},
 		)
 		if openErr == nil {
-			_, openErr = blobs.List(s3Ctx, "doctor/")
+			openErr = blobs.ListPages(s3Ctx, "doctor/", 1, func([]blob.Object) (bool, error) {
+				return false, nil
+			})
 		}
 		cancelS3()
 		check("blob-s3", openErr)
