@@ -25,6 +25,20 @@ const (
 	FieldAPIKeyCiphertext = "api_key_ciphertext"
 	// FieldMaxTokens holds the string denoting the max_tokens field in the database.
 	FieldMaxTokens = "max_tokens"
+	// FieldIssueAnalysisRetryCount holds the string denoting the issue_analysis_retry_count field in the database.
+	FieldIssueAnalysisRetryCount = "issue_analysis_retry_count"
+	// FieldIssueAnalysisContextBudgetBytes holds the string denoting the issue_analysis_context_budget_bytes field in the database.
+	FieldIssueAnalysisContextBudgetBytes = "issue_analysis_context_budget_bytes"
+	// FieldIssueAnalysisHistoryRetentionDays holds the string denoting the issue_analysis_history_retention_days field in the database.
+	FieldIssueAnalysisHistoryRetentionDays = "issue_analysis_history_retention_days"
+	// FieldIssueAnalysisMaxOutputTokens holds the string denoting the issue_analysis_max_output_tokens field in the database.
+	FieldIssueAnalysisMaxOutputTokens = "issue_analysis_max_output_tokens"
+	// FieldIssueAnalysisConnectTimeoutSeconds holds the string denoting the issue_analysis_connect_timeout_seconds field in the database.
+	FieldIssueAnalysisConnectTimeoutSeconds = "issue_analysis_connect_timeout_seconds"
+	// FieldIssueAnalysisTotalTimeoutSeconds holds the string denoting the issue_analysis_total_timeout_seconds field in the database.
+	FieldIssueAnalysisTotalTimeoutSeconds = "issue_analysis_total_timeout_seconds"
+	// FieldProviderSettings holds the string denoting the provider_settings field in the database.
+	FieldProviderSettings = "provider_settings"
 	// FieldUpdatedAt holds the string denoting the updated_at field in the database.
 	FieldUpdatedAt = "updated_at"
 	// FieldUpdatedBy holds the string denoting the updated_by field in the database.
@@ -42,6 +56,13 @@ var Columns = []string{
 	FieldModel,
 	FieldAPIKeyCiphertext,
 	FieldMaxTokens,
+	FieldIssueAnalysisRetryCount,
+	FieldIssueAnalysisContextBudgetBytes,
+	FieldIssueAnalysisHistoryRetentionDays,
+	FieldIssueAnalysisMaxOutputTokens,
+	FieldIssueAnalysisConnectTimeoutSeconds,
+	FieldIssueAnalysisTotalTimeoutSeconds,
+	FieldProviderSettings,
 	FieldUpdatedAt,
 	FieldUpdatedBy,
 }
@@ -69,6 +90,28 @@ var (
 	DefaultAPIKeyCiphertext string
 	// DefaultMaxTokens holds the default value on creation for the "max_tokens" field.
 	DefaultMaxTokens int
+	// DefaultIssueAnalysisRetryCount holds the default value on creation for the "issue_analysis_retry_count" field.
+	DefaultIssueAnalysisRetryCount int
+	// IssueAnalysisRetryCountValidator is a validator for the "issue_analysis_retry_count" field. It is called by the builders before save.
+	IssueAnalysisRetryCountValidator func(int) error
+	// DefaultIssueAnalysisContextBudgetBytes holds the default value on creation for the "issue_analysis_context_budget_bytes" field.
+	DefaultIssueAnalysisContextBudgetBytes int
+	// IssueAnalysisContextBudgetBytesValidator is a validator for the "issue_analysis_context_budget_bytes" field. It is called by the builders before save.
+	IssueAnalysisContextBudgetBytesValidator func(int) error
+	// IssueAnalysisHistoryRetentionDaysValidator is a validator for the "issue_analysis_history_retention_days" field. It is called by the builders before save.
+	IssueAnalysisHistoryRetentionDaysValidator func(int) error
+	// IssueAnalysisMaxOutputTokensValidator is a validator for the "issue_analysis_max_output_tokens" field. It is called by the builders before save.
+	IssueAnalysisMaxOutputTokensValidator func(int64) error
+	// DefaultIssueAnalysisConnectTimeoutSeconds holds the default value on creation for the "issue_analysis_connect_timeout_seconds" field.
+	DefaultIssueAnalysisConnectTimeoutSeconds int
+	// IssueAnalysisConnectTimeoutSecondsValidator is a validator for the "issue_analysis_connect_timeout_seconds" field. It is called by the builders before save.
+	IssueAnalysisConnectTimeoutSecondsValidator func(int) error
+	// DefaultIssueAnalysisTotalTimeoutSeconds holds the default value on creation for the "issue_analysis_total_timeout_seconds" field.
+	DefaultIssueAnalysisTotalTimeoutSeconds int
+	// IssueAnalysisTotalTimeoutSecondsValidator is a validator for the "issue_analysis_total_timeout_seconds" field. It is called by the builders before save.
+	IssueAnalysisTotalTimeoutSecondsValidator func(int) error
+	// DefaultProviderSettings holds the default value on creation for the "provider_settings" field.
+	DefaultProviderSettings func() map[string]interface{}
 	// DefaultUpdatedAt holds the default value on creation for the "updated_at" field.
 	DefaultUpdatedAt func() time.Time
 	// UpdateDefaultUpdatedAt holds the default value on update for the "updated_at" field.
@@ -113,6 +156,36 @@ func ByAPIKeyCiphertext(opts ...sql.OrderTermOption) OrderOption {
 // ByMaxTokens orders the results by the max_tokens field.
 func ByMaxTokens(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldMaxTokens, opts...).ToFunc()
+}
+
+// ByIssueAnalysisRetryCount orders the results by the issue_analysis_retry_count field.
+func ByIssueAnalysisRetryCount(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldIssueAnalysisRetryCount, opts...).ToFunc()
+}
+
+// ByIssueAnalysisContextBudgetBytes orders the results by the issue_analysis_context_budget_bytes field.
+func ByIssueAnalysisContextBudgetBytes(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldIssueAnalysisContextBudgetBytes, opts...).ToFunc()
+}
+
+// ByIssueAnalysisHistoryRetentionDays orders the results by the issue_analysis_history_retention_days field.
+func ByIssueAnalysisHistoryRetentionDays(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldIssueAnalysisHistoryRetentionDays, opts...).ToFunc()
+}
+
+// ByIssueAnalysisMaxOutputTokens orders the results by the issue_analysis_max_output_tokens field.
+func ByIssueAnalysisMaxOutputTokens(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldIssueAnalysisMaxOutputTokens, opts...).ToFunc()
+}
+
+// ByIssueAnalysisConnectTimeoutSeconds orders the results by the issue_analysis_connect_timeout_seconds field.
+func ByIssueAnalysisConnectTimeoutSeconds(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldIssueAnalysisConnectTimeoutSeconds, opts...).ToFunc()
+}
+
+// ByIssueAnalysisTotalTimeoutSeconds orders the results by the issue_analysis_total_timeout_seconds field.
+func ByIssueAnalysisTotalTimeoutSeconds(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldIssueAnalysisTotalTimeoutSeconds, opts...).ToFunc()
 }
 
 // ByUpdatedAt orders the results by the updated_at field.

@@ -11,6 +11,8 @@ import (
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issue"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijob"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijobrequest"
 	"github.com/eimsound/lazy-observe/internal/db/ent/project"
 )
 
@@ -153,6 +155,20 @@ func (_c *IssueCreate) SetNillableAiAnalysisAt(v *time.Time) *IssueCreate {
 	return _c
 }
 
+// SetAiAnalysisJobID sets the "ai_analysis_job_id" field.
+func (_c *IssueCreate) SetAiAnalysisJobID(v int) *IssueCreate {
+	_c.mutation.SetAiAnalysisJobID(v)
+	return _c
+}
+
+// SetNillableAiAnalysisJobID sets the "ai_analysis_job_id" field if the given value is not nil.
+func (_c *IssueCreate) SetNillableAiAnalysisJobID(v *int) *IssueCreate {
+	if v != nil {
+		_c.SetAiAnalysisJobID(*v)
+	}
+	return _c
+}
+
 // SetProjectID sets the "project_id" field.
 func (_c *IssueCreate) SetProjectID(v int) *IssueCreate {
 	_c.mutation.SetProjectID(v)
@@ -162,6 +178,41 @@ func (_c *IssueCreate) SetProjectID(v int) *IssueCreate {
 // SetProject sets the "project" edge to the Project entity.
 func (_c *IssueCreate) SetProject(v *Project) *IssueCreate {
 	return _c.SetProjectID(v.ID)
+}
+
+// AddAiJobIDs adds the "ai_jobs" edge to the IssueAIJob entity by IDs.
+func (_c *IssueCreate) AddAiJobIDs(ids ...int) *IssueCreate {
+	_c.mutation.AddAiJobIDs(ids...)
+	return _c
+}
+
+// AddAiJobs adds the "ai_jobs" edges to the IssueAIJob entity.
+func (_c *IssueCreate) AddAiJobs(v ...*IssueAIJob) *IssueCreate {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _c.AddAiJobIDs(ids...)
+}
+
+// AddAiJobRequestIDs adds the "ai_job_requests" edge to the IssueAIJobRequest entity by IDs.
+func (_c *IssueCreate) AddAiJobRequestIDs(ids ...int) *IssueCreate {
+	_c.mutation.AddAiJobRequestIDs(ids...)
+	return _c
+}
+
+// AddAiJobRequests adds the "ai_job_requests" edges to the IssueAIJobRequest entity.
+func (_c *IssueCreate) AddAiJobRequests(v ...*IssueAIJobRequest) *IssueCreate {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _c.AddAiJobRequestIDs(ids...)
+}
+
+// SetAiAnalysisJob sets the "ai_analysis_job" edge to the IssueAIJob entity.
+func (_c *IssueCreate) SetAiAnalysisJob(v *IssueAIJob) *IssueCreate {
+	return _c.SetAiAnalysisJobID(v.ID)
 }
 
 // Mutation returns the IssueMutation object of the builder.
@@ -380,6 +431,55 @@ func (_c *IssueCreate) createSpec() (*Issue, *sqlgraph.CreateSpec) {
 			edge.Target.Nodes = append(edge.Target.Nodes, k)
 		}
 		_node.ProjectID = nodes[0]
+		_spec.Edges = append(_spec.Edges, edge)
+	}
+	if nodes := _c.mutation.AiJobsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   issue.AiJobsTable,
+			Columns: []string{issue.AiJobsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(issueaijob.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges = append(_spec.Edges, edge)
+	}
+	if nodes := _c.mutation.AiJobRequestsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   issue.AiJobRequestsTable,
+			Columns: []string{issue.AiJobRequestsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(issueaijobrequest.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges = append(_spec.Edges, edge)
+	}
+	if nodes := _c.mutation.AiAnalysisJobIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2O,
+			Inverse: false,
+			Table:   issue.AiAnalysisJobTable,
+			Columns: []string{issue.AiAnalysisJobColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(issueaijob.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_node.AiAnalysisJobID = &nodes[0]
 		_spec.Edges = append(_spec.Edges, edge)
 	}
 	return _node, _spec

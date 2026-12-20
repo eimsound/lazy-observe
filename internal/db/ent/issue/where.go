@@ -115,6 +115,11 @@ func AiAnalysisAt(v time.Time) predicate.Issue {
 	return predicate.Issue(sql.FieldEQ(FieldAiAnalysisAt, v))
 }
 
+// AiAnalysisJobID applies equality check predicate on the "ai_analysis_job_id" field. It's identical to AiAnalysisJobIDEQ.
+func AiAnalysisJobID(v int) predicate.Issue {
+	return predicate.Issue(sql.FieldEQ(FieldAiAnalysisJobID, v))
+}
+
 // ProjectID applies equality check predicate on the "project_id" field. It's identical to ProjectIDEQ.
 func ProjectID(v int) predicate.Issue {
 	return predicate.Issue(sql.FieldEQ(FieldProjectID, v))
@@ -750,6 +755,36 @@ func AiAnalysisAtNotNil() predicate.Issue {
 	return predicate.Issue(sql.FieldNotNull(FieldAiAnalysisAt))
 }
 
+// AiAnalysisJobIDEQ applies the EQ predicate on the "ai_analysis_job_id" field.
+func AiAnalysisJobIDEQ(v int) predicate.Issue {
+	return predicate.Issue(sql.FieldEQ(FieldAiAnalysisJobID, v))
+}
+
+// AiAnalysisJobIDNEQ applies the NEQ predicate on the "ai_analysis_job_id" field.
+func AiAnalysisJobIDNEQ(v int) predicate.Issue {
+	return predicate.Issue(sql.FieldNEQ(FieldAiAnalysisJobID, v))
+}
+
+// AiAnalysisJobIDIn applies the In predicate on the "ai_analysis_job_id" field.
+func AiAnalysisJobIDIn(vs ...int) predicate.Issue {
+	return predicate.Issue(sql.FieldIn(FieldAiAnalysisJobID, vs...))
+}
+
+// AiAnalysisJobIDNotIn applies the NotIn predicate on the "ai_analysis_job_id" field.
+func AiAnalysisJobIDNotIn(vs ...int) predicate.Issue {
+	return predicate.Issue(sql.FieldNotIn(FieldAiAnalysisJobID, vs...))
+}
+
+// AiAnalysisJobIDIsNil applies the IsNil predicate on the "ai_analysis_job_id" field.
+func AiAnalysisJobIDIsNil() predicate.Issue {
+	return predicate.Issue(sql.FieldIsNull(FieldAiAnalysisJobID))
+}
+
+// AiAnalysisJobIDNotNil applies the NotNil predicate on the "ai_analysis_job_id" field.
+func AiAnalysisJobIDNotNil() predicate.Issue {
+	return predicate.Issue(sql.FieldNotNull(FieldAiAnalysisJobID))
+}
+
 // ProjectIDEQ applies the EQ predicate on the "project_id" field.
 func ProjectIDEQ(v int) predicate.Issue {
 	return predicate.Issue(sql.FieldEQ(FieldProjectID, v))
@@ -785,6 +820,75 @@ func HasProject() predicate.Issue {
 func HasProjectWith(preds ...predicate.Project) predicate.Issue {
 	return predicate.Issue(func(s *sql.Selector) {
 		step := newProjectStep()
+		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
+			for _, p := range preds {
+				p(s)
+			}
+		})
+	})
+}
+
+// HasAiJobs applies the HasEdge predicate on the "ai_jobs" edge.
+func HasAiJobs() predicate.Issue {
+	return predicate.Issue(func(s *sql.Selector) {
+		step := sqlgraph.NewStep(
+			sqlgraph.From(Table, FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, AiJobsTable, AiJobsColumn),
+		)
+		sqlgraph.HasNeighbors(s, step)
+	})
+}
+
+// HasAiJobsWith applies the HasEdge predicate on the "ai_jobs" edge with a given conditions (other predicates).
+func HasAiJobsWith(preds ...predicate.IssueAIJob) predicate.Issue {
+	return predicate.Issue(func(s *sql.Selector) {
+		step := newAiJobsStep()
+		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
+			for _, p := range preds {
+				p(s)
+			}
+		})
+	})
+}
+
+// HasAiJobRequests applies the HasEdge predicate on the "ai_job_requests" edge.
+func HasAiJobRequests() predicate.Issue {
+	return predicate.Issue(func(s *sql.Selector) {
+		step := sqlgraph.NewStep(
+			sqlgraph.From(Table, FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, AiJobRequestsTable, AiJobRequestsColumn),
+		)
+		sqlgraph.HasNeighbors(s, step)
+	})
+}
+
+// HasAiJobRequestsWith applies the HasEdge predicate on the "ai_job_requests" edge with a given conditions (other predicates).
+func HasAiJobRequestsWith(preds ...predicate.IssueAIJobRequest) predicate.Issue {
+	return predicate.Issue(func(s *sql.Selector) {
+		step := newAiJobRequestsStep()
+		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
+			for _, p := range preds {
+				p(s)
+			}
+		})
+	})
+}
+
+// HasAiAnalysisJob applies the HasEdge predicate on the "ai_analysis_job" edge.
+func HasAiAnalysisJob() predicate.Issue {
+	return predicate.Issue(func(s *sql.Selector) {
+		step := sqlgraph.NewStep(
+			sqlgraph.From(Table, FieldID),
+			sqlgraph.Edge(sqlgraph.M2O, false, AiAnalysisJobTable, AiAnalysisJobColumn),
+		)
+		sqlgraph.HasNeighbors(s, step)
+	})
+}
+
+// HasAiAnalysisJobWith applies the HasEdge predicate on the "ai_analysis_job" edge with a given conditions (other predicates).
+func HasAiAnalysisJobWith(preds ...predicate.IssueAIJob) predicate.Issue {
+	return predicate.Issue(func(s *sql.Selector) {
+		step := newAiAnalysisJobStep()
 		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
 			for _, p := range preds {
 				p(s)

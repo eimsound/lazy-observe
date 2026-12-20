@@ -4,6 +4,7 @@ package ent
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"sync"
@@ -11,18 +12,26 @@ import (
 
 	"entgo.io/ent"
 	"entgo.io/ent/dialect/sql"
+	"github.com/eimsound/lazy-observe/internal/db/ent/aiagent"
+	"github.com/eimsound/lazy-observe/internal/db/ent/aiagenttoken"
 	"github.com/eimsound/lazy-observe/internal/db/ent/aisetting"
 	"github.com/eimsound/lazy-observe/internal/db/ent/alertevent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/alertrule"
 	"github.com/eimsound/lazy-observe/internal/db/ent/auditevent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/inhibitionrule"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issue"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattempt"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattemptevent"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaicontextsnapshot"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijob"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijobrequest"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issuelifecycleevent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/notificationchannel"
 	"github.com/eimsound/lazy-observe/internal/db/ent/platformkeyfingerprint"
 	"github.com/eimsound/lazy-observe/internal/db/ent/predicate"
 	"github.com/eimsound/lazy-observe/internal/db/ent/profilemeta"
 	"github.com/eimsound/lazy-observe/internal/db/ent/project"
+	"github.com/eimsound/lazy-observe/internal/db/ent/projectaiconfig"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectalertconfig"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectapitoken"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectmember"
@@ -49,17 +58,25 @@ const (
 	OpUpdateOne = ent.OpUpdateOne
 
 	// Node types.
+	TypeAIAgent                = "AIAgent"
+	TypeAIAgentToken           = "AIAgentToken"
 	TypeAISetting              = "AISetting"
 	TypeAlertEvent             = "AlertEvent"
 	TypeAlertRule              = "AlertRule"
 	TypeAuditEvent             = "AuditEvent"
 	TypeInhibitionRule         = "InhibitionRule"
 	TypeIssue                  = "Issue"
+	TypeIssueAIAttempt         = "IssueAIAttempt"
+	TypeIssueAIAttemptEvent    = "IssueAIAttemptEvent"
+	TypeIssueAIContextSnapshot = "IssueAIContextSnapshot"
+	TypeIssueAIJob             = "IssueAIJob"
+	TypeIssueAIJobRequest      = "IssueAIJobRequest"
 	TypeIssueLifecycleEvent    = "IssueLifecycleEvent"
 	TypeNotificationChannel    = "NotificationChannel"
 	TypePlatformKeyFingerprint = "PlatformKeyFingerprint"
 	TypeProfileMeta            = "ProfileMeta"
 	TypeProject                = "Project"
+	TypeProjectAIConfig        = "ProjectAIConfig"
 	TypeProjectAPIToken        = "ProjectAPIToken"
 	TypeProjectAlertConfig     = "ProjectAlertConfig"
 	TypeProjectMember          = "ProjectMember"
@@ -77,25 +94,1692 @@ const (
 	TypeUserAPITokenProject    = "UserAPITokenProject"
 )
 
+// AIAgentMutation represents an operation that mutates the AIAgent nodes in the graph.
+type AIAgentMutation struct {
+	config
+	op                Op
+	typ               string
+	id                *int
+	instance_id       *string
+	name              *string
+	mode              *aiagent.Mode
+	version           *string
+	protocol_version  *string
+	concurrency       *int
+	addconcurrency    *int
+	registered_at     *time.Time
+	last_heartbeat_at *time.Time
+	clearedFields     map[string]struct{}
+	token             *int
+	clearedtoken      bool
+	done              bool
+	oldValue          func(context.Context) (*AIAgent, error)
+	predicates        []predicate.AIAgent
+}
+
+var _ ent.Mutation = (*AIAgentMutation)(nil)
+
+// aiagentOption allows management of the mutation configuration using functional options.
+type aiagentOption func(*AIAgentMutation)
+
+// newAIAgentMutation creates new mutation for the AIAgent entity.
+func newAIAgentMutation(c config, op Op, opts ...aiagentOption) *AIAgentMutation {
+	m := &AIAgentMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeAIAgent,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withAIAgentID sets the ID field of the mutation.
+func withAIAgentID(id int) aiagentOption {
+	return func(m *AIAgentMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *AIAgent
+		)
+		m.oldValue = func(ctx context.Context) (*AIAgent, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().AIAgent.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withAIAgent sets the old AIAgent of the mutation.
+func withAIAgent(node *AIAgent) aiagentOption {
+	return func(m *AIAgentMutation) {
+		m.oldValue = func(context.Context) (*AIAgent, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m AIAgentMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m AIAgentMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *AIAgentMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *AIAgentMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().AIAgent.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetInstanceID sets the "instance_id" field.
+func (m *AIAgentMutation) SetInstanceID(s string) {
+	m.instance_id = &s
+}
+
+// InstanceID returns the value of the "instance_id" field in the mutation.
+func (m *AIAgentMutation) InstanceID() (r string, exists bool) {
+	v := m.instance_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldInstanceID returns the old "instance_id" field's value of the AIAgent entity.
+// If the AIAgent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AIAgentMutation) OldInstanceID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldInstanceID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldInstanceID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldInstanceID: %w", err)
+	}
+	return oldValue.InstanceID, nil
+}
+
+// ResetInstanceID resets all changes to the "instance_id" field.
+func (m *AIAgentMutation) ResetInstanceID() {
+	m.instance_id = nil
+}
+
+// SetTokenID sets the "token_id" field.
+func (m *AIAgentMutation) SetTokenID(i int) {
+	m.token = &i
+}
+
+// TokenID returns the value of the "token_id" field in the mutation.
+func (m *AIAgentMutation) TokenID() (r int, exists bool) {
+	v := m.token
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTokenID returns the old "token_id" field's value of the AIAgent entity.
+// If the AIAgent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AIAgentMutation) OldTokenID(ctx context.Context) (v *int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTokenID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTokenID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTokenID: %w", err)
+	}
+	return oldValue.TokenID, nil
+}
+
+// ClearTokenID clears the value of the "token_id" field.
+func (m *AIAgentMutation) ClearTokenID() {
+	m.token = nil
+	m.clearedFields[aiagent.FieldTokenID] = struct{}{}
+}
+
+// TokenIDCleared returns if the "token_id" field was cleared in this mutation.
+func (m *AIAgentMutation) TokenIDCleared() bool {
+	_, ok := m.clearedFields[aiagent.FieldTokenID]
+	return ok
+}
+
+// ResetTokenID resets all changes to the "token_id" field.
+func (m *AIAgentMutation) ResetTokenID() {
+	m.token = nil
+	delete(m.clearedFields, aiagent.FieldTokenID)
+}
+
+// SetName sets the "name" field.
+func (m *AIAgentMutation) SetName(s string) {
+	m.name = &s
+}
+
+// Name returns the value of the "name" field in the mutation.
+func (m *AIAgentMutation) Name() (r string, exists bool) {
+	v := m.name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldName returns the old "name" field's value of the AIAgent entity.
+// If the AIAgent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AIAgentMutation) OldName(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldName: %w", err)
+	}
+	return oldValue.Name, nil
+}
+
+// ResetName resets all changes to the "name" field.
+func (m *AIAgentMutation) ResetName() {
+	m.name = nil
+}
+
+// SetMode sets the "mode" field.
+func (m *AIAgentMutation) SetMode(a aiagent.Mode) {
+	m.mode = &a
+}
+
+// Mode returns the value of the "mode" field in the mutation.
+func (m *AIAgentMutation) Mode() (r aiagent.Mode, exists bool) {
+	v := m.mode
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMode returns the old "mode" field's value of the AIAgent entity.
+// If the AIAgent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AIAgentMutation) OldMode(ctx context.Context) (v aiagent.Mode, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMode is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMode requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMode: %w", err)
+	}
+	return oldValue.Mode, nil
+}
+
+// ResetMode resets all changes to the "mode" field.
+func (m *AIAgentMutation) ResetMode() {
+	m.mode = nil
+}
+
+// SetVersion sets the "version" field.
+func (m *AIAgentMutation) SetVersion(s string) {
+	m.version = &s
+}
+
+// Version returns the value of the "version" field in the mutation.
+func (m *AIAgentMutation) Version() (r string, exists bool) {
+	v := m.version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldVersion returns the old "version" field's value of the AIAgent entity.
+// If the AIAgent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AIAgentMutation) OldVersion(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldVersion is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldVersion requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldVersion: %w", err)
+	}
+	return oldValue.Version, nil
+}
+
+// ResetVersion resets all changes to the "version" field.
+func (m *AIAgentMutation) ResetVersion() {
+	m.version = nil
+}
+
+// SetProtocolVersion sets the "protocol_version" field.
+func (m *AIAgentMutation) SetProtocolVersion(s string) {
+	m.protocol_version = &s
+}
+
+// ProtocolVersion returns the value of the "protocol_version" field in the mutation.
+func (m *AIAgentMutation) ProtocolVersion() (r string, exists bool) {
+	v := m.protocol_version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProtocolVersion returns the old "protocol_version" field's value of the AIAgent entity.
+// If the AIAgent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AIAgentMutation) OldProtocolVersion(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProtocolVersion is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProtocolVersion requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProtocolVersion: %w", err)
+	}
+	return oldValue.ProtocolVersion, nil
+}
+
+// ResetProtocolVersion resets all changes to the "protocol_version" field.
+func (m *AIAgentMutation) ResetProtocolVersion() {
+	m.protocol_version = nil
+}
+
+// SetConcurrency sets the "concurrency" field.
+func (m *AIAgentMutation) SetConcurrency(i int) {
+	m.concurrency = &i
+	m.addconcurrency = nil
+}
+
+// Concurrency returns the value of the "concurrency" field in the mutation.
+func (m *AIAgentMutation) Concurrency() (r int, exists bool) {
+	v := m.concurrency
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldConcurrency returns the old "concurrency" field's value of the AIAgent entity.
+// If the AIAgent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AIAgentMutation) OldConcurrency(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldConcurrency is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldConcurrency requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldConcurrency: %w", err)
+	}
+	return oldValue.Concurrency, nil
+}
+
+// AddConcurrency adds i to the "concurrency" field.
+func (m *AIAgentMutation) AddConcurrency(i int) {
+	if m.addconcurrency != nil {
+		*m.addconcurrency += i
+	} else {
+		m.addconcurrency = &i
+	}
+}
+
+// AddedConcurrency returns the value that was added to the "concurrency" field in this mutation.
+func (m *AIAgentMutation) AddedConcurrency() (r int, exists bool) {
+	v := m.addconcurrency
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetConcurrency resets all changes to the "concurrency" field.
+func (m *AIAgentMutation) ResetConcurrency() {
+	m.concurrency = nil
+	m.addconcurrency = nil
+}
+
+// SetRegisteredAt sets the "registered_at" field.
+func (m *AIAgentMutation) SetRegisteredAt(t time.Time) {
+	m.registered_at = &t
+}
+
+// RegisteredAt returns the value of the "registered_at" field in the mutation.
+func (m *AIAgentMutation) RegisteredAt() (r time.Time, exists bool) {
+	v := m.registered_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRegisteredAt returns the old "registered_at" field's value of the AIAgent entity.
+// If the AIAgent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AIAgentMutation) OldRegisteredAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRegisteredAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRegisteredAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRegisteredAt: %w", err)
+	}
+	return oldValue.RegisteredAt, nil
+}
+
+// ResetRegisteredAt resets all changes to the "registered_at" field.
+func (m *AIAgentMutation) ResetRegisteredAt() {
+	m.registered_at = nil
+}
+
+// SetLastHeartbeatAt sets the "last_heartbeat_at" field.
+func (m *AIAgentMutation) SetLastHeartbeatAt(t time.Time) {
+	m.last_heartbeat_at = &t
+}
+
+// LastHeartbeatAt returns the value of the "last_heartbeat_at" field in the mutation.
+func (m *AIAgentMutation) LastHeartbeatAt() (r time.Time, exists bool) {
+	v := m.last_heartbeat_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLastHeartbeatAt returns the old "last_heartbeat_at" field's value of the AIAgent entity.
+// If the AIAgent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AIAgentMutation) OldLastHeartbeatAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLastHeartbeatAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLastHeartbeatAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLastHeartbeatAt: %w", err)
+	}
+	return oldValue.LastHeartbeatAt, nil
+}
+
+// ResetLastHeartbeatAt resets all changes to the "last_heartbeat_at" field.
+func (m *AIAgentMutation) ResetLastHeartbeatAt() {
+	m.last_heartbeat_at = nil
+}
+
+// ClearToken clears the "token" edge to the AIAgentToken entity.
+func (m *AIAgentMutation) ClearToken() {
+	m.clearedtoken = true
+	m.clearedFields[aiagent.FieldTokenID] = struct{}{}
+}
+
+// TokenCleared reports if the "token" edge to the AIAgentToken entity was cleared.
+func (m *AIAgentMutation) TokenCleared() bool {
+	return m.TokenIDCleared() || m.clearedtoken
+}
+
+// TokenIDs returns the "token" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// TokenID instead. It exists only for internal usage by the builders.
+func (m *AIAgentMutation) TokenIDs() (ids []int) {
+	if id := m.token; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetToken resets all changes to the "token" edge.
+func (m *AIAgentMutation) ResetToken() {
+	m.token = nil
+	m.clearedtoken = false
+}
+
+// Where appends a list predicates to the AIAgentMutation builder.
+func (m *AIAgentMutation) Where(ps ...predicate.AIAgent) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the AIAgentMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *AIAgentMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.AIAgent, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *AIAgentMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *AIAgentMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (AIAgent).
+func (m *AIAgentMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *AIAgentMutation) Fields() []string {
+	fields := make([]string, 0, 9)
+	if m.instance_id != nil {
+		fields = append(fields, aiagent.FieldInstanceID)
+	}
+	if m.token != nil {
+		fields = append(fields, aiagent.FieldTokenID)
+	}
+	if m.name != nil {
+		fields = append(fields, aiagent.FieldName)
+	}
+	if m.mode != nil {
+		fields = append(fields, aiagent.FieldMode)
+	}
+	if m.version != nil {
+		fields = append(fields, aiagent.FieldVersion)
+	}
+	if m.protocol_version != nil {
+		fields = append(fields, aiagent.FieldProtocolVersion)
+	}
+	if m.concurrency != nil {
+		fields = append(fields, aiagent.FieldConcurrency)
+	}
+	if m.registered_at != nil {
+		fields = append(fields, aiagent.FieldRegisteredAt)
+	}
+	if m.last_heartbeat_at != nil {
+		fields = append(fields, aiagent.FieldLastHeartbeatAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *AIAgentMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case aiagent.FieldInstanceID:
+		return m.InstanceID()
+	case aiagent.FieldTokenID:
+		return m.TokenID()
+	case aiagent.FieldName:
+		return m.Name()
+	case aiagent.FieldMode:
+		return m.Mode()
+	case aiagent.FieldVersion:
+		return m.Version()
+	case aiagent.FieldProtocolVersion:
+		return m.ProtocolVersion()
+	case aiagent.FieldConcurrency:
+		return m.Concurrency()
+	case aiagent.FieldRegisteredAt:
+		return m.RegisteredAt()
+	case aiagent.FieldLastHeartbeatAt:
+		return m.LastHeartbeatAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *AIAgentMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case aiagent.FieldInstanceID:
+		return m.OldInstanceID(ctx)
+	case aiagent.FieldTokenID:
+		return m.OldTokenID(ctx)
+	case aiagent.FieldName:
+		return m.OldName(ctx)
+	case aiagent.FieldMode:
+		return m.OldMode(ctx)
+	case aiagent.FieldVersion:
+		return m.OldVersion(ctx)
+	case aiagent.FieldProtocolVersion:
+		return m.OldProtocolVersion(ctx)
+	case aiagent.FieldConcurrency:
+		return m.OldConcurrency(ctx)
+	case aiagent.FieldRegisteredAt:
+		return m.OldRegisteredAt(ctx)
+	case aiagent.FieldLastHeartbeatAt:
+		return m.OldLastHeartbeatAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown AIAgent field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *AIAgentMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case aiagent.FieldInstanceID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetInstanceID(v)
+		return nil
+	case aiagent.FieldTokenID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTokenID(v)
+		return nil
+	case aiagent.FieldName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetName(v)
+		return nil
+	case aiagent.FieldMode:
+		v, ok := value.(aiagent.Mode)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMode(v)
+		return nil
+	case aiagent.FieldVersion:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetVersion(v)
+		return nil
+	case aiagent.FieldProtocolVersion:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProtocolVersion(v)
+		return nil
+	case aiagent.FieldConcurrency:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetConcurrency(v)
+		return nil
+	case aiagent.FieldRegisteredAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRegisteredAt(v)
+		return nil
+	case aiagent.FieldLastHeartbeatAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLastHeartbeatAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown AIAgent field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *AIAgentMutation) AddedFields() []string {
+	var fields []string
+	if m.addconcurrency != nil {
+		fields = append(fields, aiagent.FieldConcurrency)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *AIAgentMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case aiagent.FieldConcurrency:
+		return m.AddedConcurrency()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *AIAgentMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case aiagent.FieldConcurrency:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddConcurrency(v)
+		return nil
+	}
+	return fmt.Errorf("unknown AIAgent numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *AIAgentMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(aiagent.FieldTokenID) {
+		fields = append(fields, aiagent.FieldTokenID)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *AIAgentMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *AIAgentMutation) ClearField(name string) error {
+	switch name {
+	case aiagent.FieldTokenID:
+		m.ClearTokenID()
+		return nil
+	}
+	return fmt.Errorf("unknown AIAgent nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *AIAgentMutation) ResetField(name string) error {
+	switch name {
+	case aiagent.FieldInstanceID:
+		m.ResetInstanceID()
+		return nil
+	case aiagent.FieldTokenID:
+		m.ResetTokenID()
+		return nil
+	case aiagent.FieldName:
+		m.ResetName()
+		return nil
+	case aiagent.FieldMode:
+		m.ResetMode()
+		return nil
+	case aiagent.FieldVersion:
+		m.ResetVersion()
+		return nil
+	case aiagent.FieldProtocolVersion:
+		m.ResetProtocolVersion()
+		return nil
+	case aiagent.FieldConcurrency:
+		m.ResetConcurrency()
+		return nil
+	case aiagent.FieldRegisteredAt:
+		m.ResetRegisteredAt()
+		return nil
+	case aiagent.FieldLastHeartbeatAt:
+		m.ResetLastHeartbeatAt()
+		return nil
+	}
+	return fmt.Errorf("unknown AIAgent field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *AIAgentMutation) AddedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.token != nil {
+		edges = append(edges, aiagent.EdgeToken)
+	}
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *AIAgentMutation) AddedIDs(name string) []ent.Value {
+	switch name {
+	case aiagent.EdgeToken:
+		if id := m.token; id != nil {
+			return []ent.Value{*id}
+		}
+	}
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *AIAgentMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 1)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *AIAgentMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *AIAgentMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.clearedtoken {
+		edges = append(edges, aiagent.EdgeToken)
+	}
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *AIAgentMutation) EdgeCleared(name string) bool {
+	switch name {
+	case aiagent.EdgeToken:
+		return m.clearedtoken
+	}
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *AIAgentMutation) ClearEdge(name string) error {
+	switch name {
+	case aiagent.EdgeToken:
+		m.ClearToken()
+		return nil
+	}
+	return fmt.Errorf("unknown AIAgent unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *AIAgentMutation) ResetEdge(name string) error {
+	switch name {
+	case aiagent.EdgeToken:
+		m.ResetToken()
+		return nil
+	}
+	return fmt.Errorf("unknown AIAgent edge %s", name)
+}
+
+// AIAgentTokenMutation represents an operation that mutates the AIAgentToken nodes in the graph.
+type AIAgentTokenMutation struct {
+	config
+	op            Op
+	typ           string
+	id            *int
+	name          *string
+	token_hash    *string
+	prefix        *string
+	created_by    *string
+	created_at    *time.Time
+	revoked_at    *time.Time
+	last_used_at  *time.Time
+	clearedFields map[string]struct{}
+	agents        map[int]struct{}
+	removedagents map[int]struct{}
+	clearedagents bool
+	done          bool
+	oldValue      func(context.Context) (*AIAgentToken, error)
+	predicates    []predicate.AIAgentToken
+}
+
+var _ ent.Mutation = (*AIAgentTokenMutation)(nil)
+
+// aiagenttokenOption allows management of the mutation configuration using functional options.
+type aiagenttokenOption func(*AIAgentTokenMutation)
+
+// newAIAgentTokenMutation creates new mutation for the AIAgentToken entity.
+func newAIAgentTokenMutation(c config, op Op, opts ...aiagenttokenOption) *AIAgentTokenMutation {
+	m := &AIAgentTokenMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeAIAgentToken,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withAIAgentTokenID sets the ID field of the mutation.
+func withAIAgentTokenID(id int) aiagenttokenOption {
+	return func(m *AIAgentTokenMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *AIAgentToken
+		)
+		m.oldValue = func(ctx context.Context) (*AIAgentToken, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().AIAgentToken.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withAIAgentToken sets the old AIAgentToken of the mutation.
+func withAIAgentToken(node *AIAgentToken) aiagenttokenOption {
+	return func(m *AIAgentTokenMutation) {
+		m.oldValue = func(context.Context) (*AIAgentToken, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m AIAgentTokenMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m AIAgentTokenMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *AIAgentTokenMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *AIAgentTokenMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().AIAgentToken.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetName sets the "name" field.
+func (m *AIAgentTokenMutation) SetName(s string) {
+	m.name = &s
+}
+
+// Name returns the value of the "name" field in the mutation.
+func (m *AIAgentTokenMutation) Name() (r string, exists bool) {
+	v := m.name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldName returns the old "name" field's value of the AIAgentToken entity.
+// If the AIAgentToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AIAgentTokenMutation) OldName(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldName: %w", err)
+	}
+	return oldValue.Name, nil
+}
+
+// ResetName resets all changes to the "name" field.
+func (m *AIAgentTokenMutation) ResetName() {
+	m.name = nil
+}
+
+// SetTokenHash sets the "token_hash" field.
+func (m *AIAgentTokenMutation) SetTokenHash(s string) {
+	m.token_hash = &s
+}
+
+// TokenHash returns the value of the "token_hash" field in the mutation.
+func (m *AIAgentTokenMutation) TokenHash() (r string, exists bool) {
+	v := m.token_hash
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTokenHash returns the old "token_hash" field's value of the AIAgentToken entity.
+// If the AIAgentToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AIAgentTokenMutation) OldTokenHash(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTokenHash is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTokenHash requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTokenHash: %w", err)
+	}
+	return oldValue.TokenHash, nil
+}
+
+// ResetTokenHash resets all changes to the "token_hash" field.
+func (m *AIAgentTokenMutation) ResetTokenHash() {
+	m.token_hash = nil
+}
+
+// SetPrefix sets the "prefix" field.
+func (m *AIAgentTokenMutation) SetPrefix(s string) {
+	m.prefix = &s
+}
+
+// Prefix returns the value of the "prefix" field in the mutation.
+func (m *AIAgentTokenMutation) Prefix() (r string, exists bool) {
+	v := m.prefix
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPrefix returns the old "prefix" field's value of the AIAgentToken entity.
+// If the AIAgentToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AIAgentTokenMutation) OldPrefix(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPrefix is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPrefix requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPrefix: %w", err)
+	}
+	return oldValue.Prefix, nil
+}
+
+// ResetPrefix resets all changes to the "prefix" field.
+func (m *AIAgentTokenMutation) ResetPrefix() {
+	m.prefix = nil
+}
+
+// SetCreatedBy sets the "created_by" field.
+func (m *AIAgentTokenMutation) SetCreatedBy(s string) {
+	m.created_by = &s
+}
+
+// CreatedBy returns the value of the "created_by" field in the mutation.
+func (m *AIAgentTokenMutation) CreatedBy() (r string, exists bool) {
+	v := m.created_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedBy returns the old "created_by" field's value of the AIAgentToken entity.
+// If the AIAgentToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AIAgentTokenMutation) OldCreatedBy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedBy: %w", err)
+	}
+	return oldValue.CreatedBy, nil
+}
+
+// ResetCreatedBy resets all changes to the "created_by" field.
+func (m *AIAgentTokenMutation) ResetCreatedBy() {
+	m.created_by = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *AIAgentTokenMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *AIAgentTokenMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the AIAgentToken entity.
+// If the AIAgentToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AIAgentTokenMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *AIAgentTokenMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetRevokedAt sets the "revoked_at" field.
+func (m *AIAgentTokenMutation) SetRevokedAt(t time.Time) {
+	m.revoked_at = &t
+}
+
+// RevokedAt returns the value of the "revoked_at" field in the mutation.
+func (m *AIAgentTokenMutation) RevokedAt() (r time.Time, exists bool) {
+	v := m.revoked_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRevokedAt returns the old "revoked_at" field's value of the AIAgentToken entity.
+// If the AIAgentToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AIAgentTokenMutation) OldRevokedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRevokedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRevokedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRevokedAt: %w", err)
+	}
+	return oldValue.RevokedAt, nil
+}
+
+// ClearRevokedAt clears the value of the "revoked_at" field.
+func (m *AIAgentTokenMutation) ClearRevokedAt() {
+	m.revoked_at = nil
+	m.clearedFields[aiagenttoken.FieldRevokedAt] = struct{}{}
+}
+
+// RevokedAtCleared returns if the "revoked_at" field was cleared in this mutation.
+func (m *AIAgentTokenMutation) RevokedAtCleared() bool {
+	_, ok := m.clearedFields[aiagenttoken.FieldRevokedAt]
+	return ok
+}
+
+// ResetRevokedAt resets all changes to the "revoked_at" field.
+func (m *AIAgentTokenMutation) ResetRevokedAt() {
+	m.revoked_at = nil
+	delete(m.clearedFields, aiagenttoken.FieldRevokedAt)
+}
+
+// SetLastUsedAt sets the "last_used_at" field.
+func (m *AIAgentTokenMutation) SetLastUsedAt(t time.Time) {
+	m.last_used_at = &t
+}
+
+// LastUsedAt returns the value of the "last_used_at" field in the mutation.
+func (m *AIAgentTokenMutation) LastUsedAt() (r time.Time, exists bool) {
+	v := m.last_used_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLastUsedAt returns the old "last_used_at" field's value of the AIAgentToken entity.
+// If the AIAgentToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AIAgentTokenMutation) OldLastUsedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLastUsedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLastUsedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLastUsedAt: %w", err)
+	}
+	return oldValue.LastUsedAt, nil
+}
+
+// ClearLastUsedAt clears the value of the "last_used_at" field.
+func (m *AIAgentTokenMutation) ClearLastUsedAt() {
+	m.last_used_at = nil
+	m.clearedFields[aiagenttoken.FieldLastUsedAt] = struct{}{}
+}
+
+// LastUsedAtCleared returns if the "last_used_at" field was cleared in this mutation.
+func (m *AIAgentTokenMutation) LastUsedAtCleared() bool {
+	_, ok := m.clearedFields[aiagenttoken.FieldLastUsedAt]
+	return ok
+}
+
+// ResetLastUsedAt resets all changes to the "last_used_at" field.
+func (m *AIAgentTokenMutation) ResetLastUsedAt() {
+	m.last_used_at = nil
+	delete(m.clearedFields, aiagenttoken.FieldLastUsedAt)
+}
+
+// AddAgentIDs adds the "agents" edge to the AIAgent entity by ids.
+func (m *AIAgentTokenMutation) AddAgentIDs(ids ...int) {
+	if m.agents == nil {
+		m.agents = make(map[int]struct{})
+	}
+	for i := range ids {
+		m.agents[ids[i]] = struct{}{}
+	}
+}
+
+// ClearAgents clears the "agents" edge to the AIAgent entity.
+func (m *AIAgentTokenMutation) ClearAgents() {
+	m.clearedagents = true
+}
+
+// AgentsCleared reports if the "agents" edge to the AIAgent entity was cleared.
+func (m *AIAgentTokenMutation) AgentsCleared() bool {
+	return m.clearedagents
+}
+
+// RemoveAgentIDs removes the "agents" edge to the AIAgent entity by IDs.
+func (m *AIAgentTokenMutation) RemoveAgentIDs(ids ...int) {
+	if m.removedagents == nil {
+		m.removedagents = make(map[int]struct{})
+	}
+	for i := range ids {
+		delete(m.agents, ids[i])
+		m.removedagents[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedAgents returns the removed IDs of the "agents" edge to the AIAgent entity.
+func (m *AIAgentTokenMutation) RemovedAgentsIDs() (ids []int) {
+	for id := range m.removedagents {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// AgentsIDs returns the "agents" edge IDs in the mutation.
+func (m *AIAgentTokenMutation) AgentsIDs() (ids []int) {
+	for id := range m.agents {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetAgents resets all changes to the "agents" edge.
+func (m *AIAgentTokenMutation) ResetAgents() {
+	m.agents = nil
+	m.clearedagents = false
+	m.removedagents = nil
+}
+
+// Where appends a list predicates to the AIAgentTokenMutation builder.
+func (m *AIAgentTokenMutation) Where(ps ...predicate.AIAgentToken) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the AIAgentTokenMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *AIAgentTokenMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.AIAgentToken, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *AIAgentTokenMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *AIAgentTokenMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (AIAgentToken).
+func (m *AIAgentTokenMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *AIAgentTokenMutation) Fields() []string {
+	fields := make([]string, 0, 7)
+	if m.name != nil {
+		fields = append(fields, aiagenttoken.FieldName)
+	}
+	if m.token_hash != nil {
+		fields = append(fields, aiagenttoken.FieldTokenHash)
+	}
+	if m.prefix != nil {
+		fields = append(fields, aiagenttoken.FieldPrefix)
+	}
+	if m.created_by != nil {
+		fields = append(fields, aiagenttoken.FieldCreatedBy)
+	}
+	if m.created_at != nil {
+		fields = append(fields, aiagenttoken.FieldCreatedAt)
+	}
+	if m.revoked_at != nil {
+		fields = append(fields, aiagenttoken.FieldRevokedAt)
+	}
+	if m.last_used_at != nil {
+		fields = append(fields, aiagenttoken.FieldLastUsedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *AIAgentTokenMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case aiagenttoken.FieldName:
+		return m.Name()
+	case aiagenttoken.FieldTokenHash:
+		return m.TokenHash()
+	case aiagenttoken.FieldPrefix:
+		return m.Prefix()
+	case aiagenttoken.FieldCreatedBy:
+		return m.CreatedBy()
+	case aiagenttoken.FieldCreatedAt:
+		return m.CreatedAt()
+	case aiagenttoken.FieldRevokedAt:
+		return m.RevokedAt()
+	case aiagenttoken.FieldLastUsedAt:
+		return m.LastUsedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *AIAgentTokenMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case aiagenttoken.FieldName:
+		return m.OldName(ctx)
+	case aiagenttoken.FieldTokenHash:
+		return m.OldTokenHash(ctx)
+	case aiagenttoken.FieldPrefix:
+		return m.OldPrefix(ctx)
+	case aiagenttoken.FieldCreatedBy:
+		return m.OldCreatedBy(ctx)
+	case aiagenttoken.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case aiagenttoken.FieldRevokedAt:
+		return m.OldRevokedAt(ctx)
+	case aiagenttoken.FieldLastUsedAt:
+		return m.OldLastUsedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown AIAgentToken field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *AIAgentTokenMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case aiagenttoken.FieldName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetName(v)
+		return nil
+	case aiagenttoken.FieldTokenHash:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTokenHash(v)
+		return nil
+	case aiagenttoken.FieldPrefix:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPrefix(v)
+		return nil
+	case aiagenttoken.FieldCreatedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedBy(v)
+		return nil
+	case aiagenttoken.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case aiagenttoken.FieldRevokedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRevokedAt(v)
+		return nil
+	case aiagenttoken.FieldLastUsedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLastUsedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown AIAgentToken field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *AIAgentTokenMutation) AddedFields() []string {
+	return nil
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *AIAgentTokenMutation) AddedField(name string) (ent.Value, bool) {
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *AIAgentTokenMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	}
+	return fmt.Errorf("unknown AIAgentToken numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *AIAgentTokenMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(aiagenttoken.FieldRevokedAt) {
+		fields = append(fields, aiagenttoken.FieldRevokedAt)
+	}
+	if m.FieldCleared(aiagenttoken.FieldLastUsedAt) {
+		fields = append(fields, aiagenttoken.FieldLastUsedAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *AIAgentTokenMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *AIAgentTokenMutation) ClearField(name string) error {
+	switch name {
+	case aiagenttoken.FieldRevokedAt:
+		m.ClearRevokedAt()
+		return nil
+	case aiagenttoken.FieldLastUsedAt:
+		m.ClearLastUsedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown AIAgentToken nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *AIAgentTokenMutation) ResetField(name string) error {
+	switch name {
+	case aiagenttoken.FieldName:
+		m.ResetName()
+		return nil
+	case aiagenttoken.FieldTokenHash:
+		m.ResetTokenHash()
+		return nil
+	case aiagenttoken.FieldPrefix:
+		m.ResetPrefix()
+		return nil
+	case aiagenttoken.FieldCreatedBy:
+		m.ResetCreatedBy()
+		return nil
+	case aiagenttoken.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case aiagenttoken.FieldRevokedAt:
+		m.ResetRevokedAt()
+		return nil
+	case aiagenttoken.FieldLastUsedAt:
+		m.ResetLastUsedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown AIAgentToken field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *AIAgentTokenMutation) AddedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.agents != nil {
+		edges = append(edges, aiagenttoken.EdgeAgents)
+	}
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *AIAgentTokenMutation) AddedIDs(name string) []ent.Value {
+	switch name {
+	case aiagenttoken.EdgeAgents:
+		ids := make([]ent.Value, 0, len(m.agents))
+		for id := range m.agents {
+			ids = append(ids, id)
+		}
+		return ids
+	}
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *AIAgentTokenMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.removedagents != nil {
+		edges = append(edges, aiagenttoken.EdgeAgents)
+	}
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *AIAgentTokenMutation) RemovedIDs(name string) []ent.Value {
+	switch name {
+	case aiagenttoken.EdgeAgents:
+		ids := make([]ent.Value, 0, len(m.removedagents))
+		for id := range m.removedagents {
+			ids = append(ids, id)
+		}
+		return ids
+	}
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *AIAgentTokenMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.clearedagents {
+		edges = append(edges, aiagenttoken.EdgeAgents)
+	}
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *AIAgentTokenMutation) EdgeCleared(name string) bool {
+	switch name {
+	case aiagenttoken.EdgeAgents:
+		return m.clearedagents
+	}
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *AIAgentTokenMutation) ClearEdge(name string) error {
+	switch name {
+	}
+	return fmt.Errorf("unknown AIAgentToken unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *AIAgentTokenMutation) ResetEdge(name string) error {
+	switch name {
+	case aiagenttoken.EdgeAgents:
+		m.ResetAgents()
+		return nil
+	}
+	return fmt.Errorf("unknown AIAgentToken edge %s", name)
+}
+
 // AISettingMutation represents an operation that mutates the AISetting nodes in the graph.
 type AISettingMutation struct {
 	config
-	op                 Op
-	typ                string
-	id                 *int
-	enabled            *bool
-	provider           *string
-	base_url           *string
-	model              *string
-	api_key_ciphertext *string
-	max_tokens         *int
-	addmax_tokens      *int
-	updated_at         *time.Time
-	updated_by         *string
-	clearedFields      map[string]struct{}
-	done               bool
-	oldValue           func(context.Context) (*AISetting, error)
-	predicates         []predicate.AISetting
+	op                                        Op
+	typ                                       string
+	id                                        *int
+	enabled                                   *bool
+	provider                                  *string
+	base_url                                  *string
+	model                                     *string
+	api_key_ciphertext                        *string
+	max_tokens                                *int
+	addmax_tokens                             *int
+	issue_analysis_retry_count                *int
+	addissue_analysis_retry_count             *int
+	issue_analysis_context_budget_bytes       *int
+	addissue_analysis_context_budget_bytes    *int
+	issue_analysis_history_retention_days     *int
+	addissue_analysis_history_retention_days  *int
+	issue_analysis_max_output_tokens          *int64
+	addissue_analysis_max_output_tokens       *int64
+	issue_analysis_connect_timeout_seconds    *int
+	addissue_analysis_connect_timeout_seconds *int
+	issue_analysis_total_timeout_seconds      *int
+	addissue_analysis_total_timeout_seconds   *int
+	provider_settings                         *map[string]interface{}
+	updated_at                                *time.Time
+	updated_by                                *string
+	clearedFields                             map[string]struct{}
+	done                                      bool
+	oldValue                                  func(context.Context) (*AISetting, error)
+	predicates                                []predicate.AISetting
 }
 
 var _ ent.Mutation = (*AISettingMutation)(nil)
@@ -438,6 +2122,406 @@ func (m *AISettingMutation) ResetMaxTokens() {
 	m.addmax_tokens = nil
 }
 
+// SetIssueAnalysisRetryCount sets the "issue_analysis_retry_count" field.
+func (m *AISettingMutation) SetIssueAnalysisRetryCount(i int) {
+	m.issue_analysis_retry_count = &i
+	m.addissue_analysis_retry_count = nil
+}
+
+// IssueAnalysisRetryCount returns the value of the "issue_analysis_retry_count" field in the mutation.
+func (m *AISettingMutation) IssueAnalysisRetryCount() (r int, exists bool) {
+	v := m.issue_analysis_retry_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIssueAnalysisRetryCount returns the old "issue_analysis_retry_count" field's value of the AISetting entity.
+// If the AISetting object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AISettingMutation) OldIssueAnalysisRetryCount(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIssueAnalysisRetryCount is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIssueAnalysisRetryCount requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIssueAnalysisRetryCount: %w", err)
+	}
+	return oldValue.IssueAnalysisRetryCount, nil
+}
+
+// AddIssueAnalysisRetryCount adds i to the "issue_analysis_retry_count" field.
+func (m *AISettingMutation) AddIssueAnalysisRetryCount(i int) {
+	if m.addissue_analysis_retry_count != nil {
+		*m.addissue_analysis_retry_count += i
+	} else {
+		m.addissue_analysis_retry_count = &i
+	}
+}
+
+// AddedIssueAnalysisRetryCount returns the value that was added to the "issue_analysis_retry_count" field in this mutation.
+func (m *AISettingMutation) AddedIssueAnalysisRetryCount() (r int, exists bool) {
+	v := m.addissue_analysis_retry_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetIssueAnalysisRetryCount resets all changes to the "issue_analysis_retry_count" field.
+func (m *AISettingMutation) ResetIssueAnalysisRetryCount() {
+	m.issue_analysis_retry_count = nil
+	m.addissue_analysis_retry_count = nil
+}
+
+// SetIssueAnalysisContextBudgetBytes sets the "issue_analysis_context_budget_bytes" field.
+func (m *AISettingMutation) SetIssueAnalysisContextBudgetBytes(i int) {
+	m.issue_analysis_context_budget_bytes = &i
+	m.addissue_analysis_context_budget_bytes = nil
+}
+
+// IssueAnalysisContextBudgetBytes returns the value of the "issue_analysis_context_budget_bytes" field in the mutation.
+func (m *AISettingMutation) IssueAnalysisContextBudgetBytes() (r int, exists bool) {
+	v := m.issue_analysis_context_budget_bytes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIssueAnalysisContextBudgetBytes returns the old "issue_analysis_context_budget_bytes" field's value of the AISetting entity.
+// If the AISetting object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AISettingMutation) OldIssueAnalysisContextBudgetBytes(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIssueAnalysisContextBudgetBytes is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIssueAnalysisContextBudgetBytes requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIssueAnalysisContextBudgetBytes: %w", err)
+	}
+	return oldValue.IssueAnalysisContextBudgetBytes, nil
+}
+
+// AddIssueAnalysisContextBudgetBytes adds i to the "issue_analysis_context_budget_bytes" field.
+func (m *AISettingMutation) AddIssueAnalysisContextBudgetBytes(i int) {
+	if m.addissue_analysis_context_budget_bytes != nil {
+		*m.addissue_analysis_context_budget_bytes += i
+	} else {
+		m.addissue_analysis_context_budget_bytes = &i
+	}
+}
+
+// AddedIssueAnalysisContextBudgetBytes returns the value that was added to the "issue_analysis_context_budget_bytes" field in this mutation.
+func (m *AISettingMutation) AddedIssueAnalysisContextBudgetBytes() (r int, exists bool) {
+	v := m.addissue_analysis_context_budget_bytes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetIssueAnalysisContextBudgetBytes resets all changes to the "issue_analysis_context_budget_bytes" field.
+func (m *AISettingMutation) ResetIssueAnalysisContextBudgetBytes() {
+	m.issue_analysis_context_budget_bytes = nil
+	m.addissue_analysis_context_budget_bytes = nil
+}
+
+// SetIssueAnalysisHistoryRetentionDays sets the "issue_analysis_history_retention_days" field.
+func (m *AISettingMutation) SetIssueAnalysisHistoryRetentionDays(i int) {
+	m.issue_analysis_history_retention_days = &i
+	m.addissue_analysis_history_retention_days = nil
+}
+
+// IssueAnalysisHistoryRetentionDays returns the value of the "issue_analysis_history_retention_days" field in the mutation.
+func (m *AISettingMutation) IssueAnalysisHistoryRetentionDays() (r int, exists bool) {
+	v := m.issue_analysis_history_retention_days
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIssueAnalysisHistoryRetentionDays returns the old "issue_analysis_history_retention_days" field's value of the AISetting entity.
+// If the AISetting object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AISettingMutation) OldIssueAnalysisHistoryRetentionDays(ctx context.Context) (v *int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIssueAnalysisHistoryRetentionDays is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIssueAnalysisHistoryRetentionDays requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIssueAnalysisHistoryRetentionDays: %w", err)
+	}
+	return oldValue.IssueAnalysisHistoryRetentionDays, nil
+}
+
+// AddIssueAnalysisHistoryRetentionDays adds i to the "issue_analysis_history_retention_days" field.
+func (m *AISettingMutation) AddIssueAnalysisHistoryRetentionDays(i int) {
+	if m.addissue_analysis_history_retention_days != nil {
+		*m.addissue_analysis_history_retention_days += i
+	} else {
+		m.addissue_analysis_history_retention_days = &i
+	}
+}
+
+// AddedIssueAnalysisHistoryRetentionDays returns the value that was added to the "issue_analysis_history_retention_days" field in this mutation.
+func (m *AISettingMutation) AddedIssueAnalysisHistoryRetentionDays() (r int, exists bool) {
+	v := m.addissue_analysis_history_retention_days
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearIssueAnalysisHistoryRetentionDays clears the value of the "issue_analysis_history_retention_days" field.
+func (m *AISettingMutation) ClearIssueAnalysisHistoryRetentionDays() {
+	m.issue_analysis_history_retention_days = nil
+	m.addissue_analysis_history_retention_days = nil
+	m.clearedFields[aisetting.FieldIssueAnalysisHistoryRetentionDays] = struct{}{}
+}
+
+// IssueAnalysisHistoryRetentionDaysCleared returns if the "issue_analysis_history_retention_days" field was cleared in this mutation.
+func (m *AISettingMutation) IssueAnalysisHistoryRetentionDaysCleared() bool {
+	_, ok := m.clearedFields[aisetting.FieldIssueAnalysisHistoryRetentionDays]
+	return ok
+}
+
+// ResetIssueAnalysisHistoryRetentionDays resets all changes to the "issue_analysis_history_retention_days" field.
+func (m *AISettingMutation) ResetIssueAnalysisHistoryRetentionDays() {
+	m.issue_analysis_history_retention_days = nil
+	m.addissue_analysis_history_retention_days = nil
+	delete(m.clearedFields, aisetting.FieldIssueAnalysisHistoryRetentionDays)
+}
+
+// SetIssueAnalysisMaxOutputTokens sets the "issue_analysis_max_output_tokens" field.
+func (m *AISettingMutation) SetIssueAnalysisMaxOutputTokens(i int64) {
+	m.issue_analysis_max_output_tokens = &i
+	m.addissue_analysis_max_output_tokens = nil
+}
+
+// IssueAnalysisMaxOutputTokens returns the value of the "issue_analysis_max_output_tokens" field in the mutation.
+func (m *AISettingMutation) IssueAnalysisMaxOutputTokens() (r int64, exists bool) {
+	v := m.issue_analysis_max_output_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIssueAnalysisMaxOutputTokens returns the old "issue_analysis_max_output_tokens" field's value of the AISetting entity.
+// If the AISetting object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AISettingMutation) OldIssueAnalysisMaxOutputTokens(ctx context.Context) (v *int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIssueAnalysisMaxOutputTokens is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIssueAnalysisMaxOutputTokens requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIssueAnalysisMaxOutputTokens: %w", err)
+	}
+	return oldValue.IssueAnalysisMaxOutputTokens, nil
+}
+
+// AddIssueAnalysisMaxOutputTokens adds i to the "issue_analysis_max_output_tokens" field.
+func (m *AISettingMutation) AddIssueAnalysisMaxOutputTokens(i int64) {
+	if m.addissue_analysis_max_output_tokens != nil {
+		*m.addissue_analysis_max_output_tokens += i
+	} else {
+		m.addissue_analysis_max_output_tokens = &i
+	}
+}
+
+// AddedIssueAnalysisMaxOutputTokens returns the value that was added to the "issue_analysis_max_output_tokens" field in this mutation.
+func (m *AISettingMutation) AddedIssueAnalysisMaxOutputTokens() (r int64, exists bool) {
+	v := m.addissue_analysis_max_output_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearIssueAnalysisMaxOutputTokens clears the value of the "issue_analysis_max_output_tokens" field.
+func (m *AISettingMutation) ClearIssueAnalysisMaxOutputTokens() {
+	m.issue_analysis_max_output_tokens = nil
+	m.addissue_analysis_max_output_tokens = nil
+	m.clearedFields[aisetting.FieldIssueAnalysisMaxOutputTokens] = struct{}{}
+}
+
+// IssueAnalysisMaxOutputTokensCleared returns if the "issue_analysis_max_output_tokens" field was cleared in this mutation.
+func (m *AISettingMutation) IssueAnalysisMaxOutputTokensCleared() bool {
+	_, ok := m.clearedFields[aisetting.FieldIssueAnalysisMaxOutputTokens]
+	return ok
+}
+
+// ResetIssueAnalysisMaxOutputTokens resets all changes to the "issue_analysis_max_output_tokens" field.
+func (m *AISettingMutation) ResetIssueAnalysisMaxOutputTokens() {
+	m.issue_analysis_max_output_tokens = nil
+	m.addissue_analysis_max_output_tokens = nil
+	delete(m.clearedFields, aisetting.FieldIssueAnalysisMaxOutputTokens)
+}
+
+// SetIssueAnalysisConnectTimeoutSeconds sets the "issue_analysis_connect_timeout_seconds" field.
+func (m *AISettingMutation) SetIssueAnalysisConnectTimeoutSeconds(i int) {
+	m.issue_analysis_connect_timeout_seconds = &i
+	m.addissue_analysis_connect_timeout_seconds = nil
+}
+
+// IssueAnalysisConnectTimeoutSeconds returns the value of the "issue_analysis_connect_timeout_seconds" field in the mutation.
+func (m *AISettingMutation) IssueAnalysisConnectTimeoutSeconds() (r int, exists bool) {
+	v := m.issue_analysis_connect_timeout_seconds
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIssueAnalysisConnectTimeoutSeconds returns the old "issue_analysis_connect_timeout_seconds" field's value of the AISetting entity.
+// If the AISetting object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AISettingMutation) OldIssueAnalysisConnectTimeoutSeconds(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIssueAnalysisConnectTimeoutSeconds is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIssueAnalysisConnectTimeoutSeconds requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIssueAnalysisConnectTimeoutSeconds: %w", err)
+	}
+	return oldValue.IssueAnalysisConnectTimeoutSeconds, nil
+}
+
+// AddIssueAnalysisConnectTimeoutSeconds adds i to the "issue_analysis_connect_timeout_seconds" field.
+func (m *AISettingMutation) AddIssueAnalysisConnectTimeoutSeconds(i int) {
+	if m.addissue_analysis_connect_timeout_seconds != nil {
+		*m.addissue_analysis_connect_timeout_seconds += i
+	} else {
+		m.addissue_analysis_connect_timeout_seconds = &i
+	}
+}
+
+// AddedIssueAnalysisConnectTimeoutSeconds returns the value that was added to the "issue_analysis_connect_timeout_seconds" field in this mutation.
+func (m *AISettingMutation) AddedIssueAnalysisConnectTimeoutSeconds() (r int, exists bool) {
+	v := m.addissue_analysis_connect_timeout_seconds
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetIssueAnalysisConnectTimeoutSeconds resets all changes to the "issue_analysis_connect_timeout_seconds" field.
+func (m *AISettingMutation) ResetIssueAnalysisConnectTimeoutSeconds() {
+	m.issue_analysis_connect_timeout_seconds = nil
+	m.addissue_analysis_connect_timeout_seconds = nil
+}
+
+// SetIssueAnalysisTotalTimeoutSeconds sets the "issue_analysis_total_timeout_seconds" field.
+func (m *AISettingMutation) SetIssueAnalysisTotalTimeoutSeconds(i int) {
+	m.issue_analysis_total_timeout_seconds = &i
+	m.addissue_analysis_total_timeout_seconds = nil
+}
+
+// IssueAnalysisTotalTimeoutSeconds returns the value of the "issue_analysis_total_timeout_seconds" field in the mutation.
+func (m *AISettingMutation) IssueAnalysisTotalTimeoutSeconds() (r int, exists bool) {
+	v := m.issue_analysis_total_timeout_seconds
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIssueAnalysisTotalTimeoutSeconds returns the old "issue_analysis_total_timeout_seconds" field's value of the AISetting entity.
+// If the AISetting object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AISettingMutation) OldIssueAnalysisTotalTimeoutSeconds(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIssueAnalysisTotalTimeoutSeconds is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIssueAnalysisTotalTimeoutSeconds requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIssueAnalysisTotalTimeoutSeconds: %w", err)
+	}
+	return oldValue.IssueAnalysisTotalTimeoutSeconds, nil
+}
+
+// AddIssueAnalysisTotalTimeoutSeconds adds i to the "issue_analysis_total_timeout_seconds" field.
+func (m *AISettingMutation) AddIssueAnalysisTotalTimeoutSeconds(i int) {
+	if m.addissue_analysis_total_timeout_seconds != nil {
+		*m.addissue_analysis_total_timeout_seconds += i
+	} else {
+		m.addissue_analysis_total_timeout_seconds = &i
+	}
+}
+
+// AddedIssueAnalysisTotalTimeoutSeconds returns the value that was added to the "issue_analysis_total_timeout_seconds" field in this mutation.
+func (m *AISettingMutation) AddedIssueAnalysisTotalTimeoutSeconds() (r int, exists bool) {
+	v := m.addissue_analysis_total_timeout_seconds
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetIssueAnalysisTotalTimeoutSeconds resets all changes to the "issue_analysis_total_timeout_seconds" field.
+func (m *AISettingMutation) ResetIssueAnalysisTotalTimeoutSeconds() {
+	m.issue_analysis_total_timeout_seconds = nil
+	m.addissue_analysis_total_timeout_seconds = nil
+}
+
+// SetProviderSettings sets the "provider_settings" field.
+func (m *AISettingMutation) SetProviderSettings(value map[string]interface{}) {
+	m.provider_settings = &value
+}
+
+// ProviderSettings returns the value of the "provider_settings" field in the mutation.
+func (m *AISettingMutation) ProviderSettings() (r map[string]interface{}, exists bool) {
+	v := m.provider_settings
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProviderSettings returns the old "provider_settings" field's value of the AISetting entity.
+// If the AISetting object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AISettingMutation) OldProviderSettings(ctx context.Context) (v map[string]interface{}, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProviderSettings is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProviderSettings requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProviderSettings: %w", err)
+	}
+	return oldValue.ProviderSettings, nil
+}
+
+// ResetProviderSettings resets all changes to the "provider_settings" field.
+func (m *AISettingMutation) ResetProviderSettings() {
+	m.provider_settings = nil
+}
+
 // SetUpdatedAt sets the "updated_at" field.
 func (m *AISettingMutation) SetUpdatedAt(t time.Time) {
 	m.updated_at = &t
@@ -544,7 +2628,7 @@ func (m *AISettingMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *AISettingMutation) Fields() []string {
-	fields := make([]string, 0, 8)
+	fields := make([]string, 0, 15)
 	if m.enabled != nil {
 		fields = append(fields, aisetting.FieldEnabled)
 	}
@@ -562,6 +2646,27 @@ func (m *AISettingMutation) Fields() []string {
 	}
 	if m.max_tokens != nil {
 		fields = append(fields, aisetting.FieldMaxTokens)
+	}
+	if m.issue_analysis_retry_count != nil {
+		fields = append(fields, aisetting.FieldIssueAnalysisRetryCount)
+	}
+	if m.issue_analysis_context_budget_bytes != nil {
+		fields = append(fields, aisetting.FieldIssueAnalysisContextBudgetBytes)
+	}
+	if m.issue_analysis_history_retention_days != nil {
+		fields = append(fields, aisetting.FieldIssueAnalysisHistoryRetentionDays)
+	}
+	if m.issue_analysis_max_output_tokens != nil {
+		fields = append(fields, aisetting.FieldIssueAnalysisMaxOutputTokens)
+	}
+	if m.issue_analysis_connect_timeout_seconds != nil {
+		fields = append(fields, aisetting.FieldIssueAnalysisConnectTimeoutSeconds)
+	}
+	if m.issue_analysis_total_timeout_seconds != nil {
+		fields = append(fields, aisetting.FieldIssueAnalysisTotalTimeoutSeconds)
+	}
+	if m.provider_settings != nil {
+		fields = append(fields, aisetting.FieldProviderSettings)
 	}
 	if m.updated_at != nil {
 		fields = append(fields, aisetting.FieldUpdatedAt)
@@ -589,6 +2694,20 @@ func (m *AISettingMutation) Field(name string) (ent.Value, bool) {
 		return m.APIKeyCiphertext()
 	case aisetting.FieldMaxTokens:
 		return m.MaxTokens()
+	case aisetting.FieldIssueAnalysisRetryCount:
+		return m.IssueAnalysisRetryCount()
+	case aisetting.FieldIssueAnalysisContextBudgetBytes:
+		return m.IssueAnalysisContextBudgetBytes()
+	case aisetting.FieldIssueAnalysisHistoryRetentionDays:
+		return m.IssueAnalysisHistoryRetentionDays()
+	case aisetting.FieldIssueAnalysisMaxOutputTokens:
+		return m.IssueAnalysisMaxOutputTokens()
+	case aisetting.FieldIssueAnalysisConnectTimeoutSeconds:
+		return m.IssueAnalysisConnectTimeoutSeconds()
+	case aisetting.FieldIssueAnalysisTotalTimeoutSeconds:
+		return m.IssueAnalysisTotalTimeoutSeconds()
+	case aisetting.FieldProviderSettings:
+		return m.ProviderSettings()
 	case aisetting.FieldUpdatedAt:
 		return m.UpdatedAt()
 	case aisetting.FieldUpdatedBy:
@@ -614,6 +2733,20 @@ func (m *AISettingMutation) OldField(ctx context.Context, name string) (ent.Valu
 		return m.OldAPIKeyCiphertext(ctx)
 	case aisetting.FieldMaxTokens:
 		return m.OldMaxTokens(ctx)
+	case aisetting.FieldIssueAnalysisRetryCount:
+		return m.OldIssueAnalysisRetryCount(ctx)
+	case aisetting.FieldIssueAnalysisContextBudgetBytes:
+		return m.OldIssueAnalysisContextBudgetBytes(ctx)
+	case aisetting.FieldIssueAnalysisHistoryRetentionDays:
+		return m.OldIssueAnalysisHistoryRetentionDays(ctx)
+	case aisetting.FieldIssueAnalysisMaxOutputTokens:
+		return m.OldIssueAnalysisMaxOutputTokens(ctx)
+	case aisetting.FieldIssueAnalysisConnectTimeoutSeconds:
+		return m.OldIssueAnalysisConnectTimeoutSeconds(ctx)
+	case aisetting.FieldIssueAnalysisTotalTimeoutSeconds:
+		return m.OldIssueAnalysisTotalTimeoutSeconds(ctx)
+	case aisetting.FieldProviderSettings:
+		return m.OldProviderSettings(ctx)
 	case aisetting.FieldUpdatedAt:
 		return m.OldUpdatedAt(ctx)
 	case aisetting.FieldUpdatedBy:
@@ -669,6 +2802,55 @@ func (m *AISettingMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetMaxTokens(v)
 		return nil
+	case aisetting.FieldIssueAnalysisRetryCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIssueAnalysisRetryCount(v)
+		return nil
+	case aisetting.FieldIssueAnalysisContextBudgetBytes:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIssueAnalysisContextBudgetBytes(v)
+		return nil
+	case aisetting.FieldIssueAnalysisHistoryRetentionDays:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIssueAnalysisHistoryRetentionDays(v)
+		return nil
+	case aisetting.FieldIssueAnalysisMaxOutputTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIssueAnalysisMaxOutputTokens(v)
+		return nil
+	case aisetting.FieldIssueAnalysisConnectTimeoutSeconds:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIssueAnalysisConnectTimeoutSeconds(v)
+		return nil
+	case aisetting.FieldIssueAnalysisTotalTimeoutSeconds:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIssueAnalysisTotalTimeoutSeconds(v)
+		return nil
+	case aisetting.FieldProviderSettings:
+		v, ok := value.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProviderSettings(v)
+		return nil
 	case aisetting.FieldUpdatedAt:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -694,6 +2876,24 @@ func (m *AISettingMutation) AddedFields() []string {
 	if m.addmax_tokens != nil {
 		fields = append(fields, aisetting.FieldMaxTokens)
 	}
+	if m.addissue_analysis_retry_count != nil {
+		fields = append(fields, aisetting.FieldIssueAnalysisRetryCount)
+	}
+	if m.addissue_analysis_context_budget_bytes != nil {
+		fields = append(fields, aisetting.FieldIssueAnalysisContextBudgetBytes)
+	}
+	if m.addissue_analysis_history_retention_days != nil {
+		fields = append(fields, aisetting.FieldIssueAnalysisHistoryRetentionDays)
+	}
+	if m.addissue_analysis_max_output_tokens != nil {
+		fields = append(fields, aisetting.FieldIssueAnalysisMaxOutputTokens)
+	}
+	if m.addissue_analysis_connect_timeout_seconds != nil {
+		fields = append(fields, aisetting.FieldIssueAnalysisConnectTimeoutSeconds)
+	}
+	if m.addissue_analysis_total_timeout_seconds != nil {
+		fields = append(fields, aisetting.FieldIssueAnalysisTotalTimeoutSeconds)
+	}
 	return fields
 }
 
@@ -704,6 +2904,18 @@ func (m *AISettingMutation) AddedField(name string) (ent.Value, bool) {
 	switch name {
 	case aisetting.FieldMaxTokens:
 		return m.AddedMaxTokens()
+	case aisetting.FieldIssueAnalysisRetryCount:
+		return m.AddedIssueAnalysisRetryCount()
+	case aisetting.FieldIssueAnalysisContextBudgetBytes:
+		return m.AddedIssueAnalysisContextBudgetBytes()
+	case aisetting.FieldIssueAnalysisHistoryRetentionDays:
+		return m.AddedIssueAnalysisHistoryRetentionDays()
+	case aisetting.FieldIssueAnalysisMaxOutputTokens:
+		return m.AddedIssueAnalysisMaxOutputTokens()
+	case aisetting.FieldIssueAnalysisConnectTimeoutSeconds:
+		return m.AddedIssueAnalysisConnectTimeoutSeconds()
+	case aisetting.FieldIssueAnalysisTotalTimeoutSeconds:
+		return m.AddedIssueAnalysisTotalTimeoutSeconds()
 	}
 	return nil, false
 }
@@ -720,6 +2932,48 @@ func (m *AISettingMutation) AddField(name string, value ent.Value) error {
 		}
 		m.AddMaxTokens(v)
 		return nil
+	case aisetting.FieldIssueAnalysisRetryCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddIssueAnalysisRetryCount(v)
+		return nil
+	case aisetting.FieldIssueAnalysisContextBudgetBytes:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddIssueAnalysisContextBudgetBytes(v)
+		return nil
+	case aisetting.FieldIssueAnalysisHistoryRetentionDays:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddIssueAnalysisHistoryRetentionDays(v)
+		return nil
+	case aisetting.FieldIssueAnalysisMaxOutputTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddIssueAnalysisMaxOutputTokens(v)
+		return nil
+	case aisetting.FieldIssueAnalysisConnectTimeoutSeconds:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddIssueAnalysisConnectTimeoutSeconds(v)
+		return nil
+	case aisetting.FieldIssueAnalysisTotalTimeoutSeconds:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddIssueAnalysisTotalTimeoutSeconds(v)
+		return nil
 	}
 	return fmt.Errorf("unknown AISetting numeric field %s", name)
 }
@@ -727,7 +2981,14 @@ func (m *AISettingMutation) AddField(name string, value ent.Value) error {
 // ClearedFields returns all nullable fields that were cleared during this
 // mutation.
 func (m *AISettingMutation) ClearedFields() []string {
-	return nil
+	var fields []string
+	if m.FieldCleared(aisetting.FieldIssueAnalysisHistoryRetentionDays) {
+		fields = append(fields, aisetting.FieldIssueAnalysisHistoryRetentionDays)
+	}
+	if m.FieldCleared(aisetting.FieldIssueAnalysisMaxOutputTokens) {
+		fields = append(fields, aisetting.FieldIssueAnalysisMaxOutputTokens)
+	}
+	return fields
 }
 
 // FieldCleared returns a boolean indicating if a field with the given name was
@@ -740,6 +3001,14 @@ func (m *AISettingMutation) FieldCleared(name string) bool {
 // ClearField clears the value of the field with the given name. It returns an
 // error if the field is not defined in the schema.
 func (m *AISettingMutation) ClearField(name string) error {
+	switch name {
+	case aisetting.FieldIssueAnalysisHistoryRetentionDays:
+		m.ClearIssueAnalysisHistoryRetentionDays()
+		return nil
+	case aisetting.FieldIssueAnalysisMaxOutputTokens:
+		m.ClearIssueAnalysisMaxOutputTokens()
+		return nil
+	}
 	return fmt.Errorf("unknown AISetting nullable field %s", name)
 }
 
@@ -764,6 +3033,27 @@ func (m *AISettingMutation) ResetField(name string) error {
 		return nil
 	case aisetting.FieldMaxTokens:
 		m.ResetMaxTokens()
+		return nil
+	case aisetting.FieldIssueAnalysisRetryCount:
+		m.ResetIssueAnalysisRetryCount()
+		return nil
+	case aisetting.FieldIssueAnalysisContextBudgetBytes:
+		m.ResetIssueAnalysisContextBudgetBytes()
+		return nil
+	case aisetting.FieldIssueAnalysisHistoryRetentionDays:
+		m.ResetIssueAnalysisHistoryRetentionDays()
+		return nil
+	case aisetting.FieldIssueAnalysisMaxOutputTokens:
+		m.ResetIssueAnalysisMaxOutputTokens()
+		return nil
+	case aisetting.FieldIssueAnalysisConnectTimeoutSeconds:
+		m.ResetIssueAnalysisConnectTimeoutSeconds()
+		return nil
+	case aisetting.FieldIssueAnalysisTotalTimeoutSeconds:
+		m.ResetIssueAnalysisTotalTimeoutSeconds()
+		return nil
+	case aisetting.FieldProviderSettings:
+		m.ResetProviderSettings()
 		return nil
 	case aisetting.FieldUpdatedAt:
 		m.ResetUpdatedAt()
@@ -5140,32 +7430,40 @@ func (m *InhibitionRuleMutation) ResetEdge(name string) error {
 // IssueMutation represents an operation that mutates the Issue nodes in the graph.
 type IssueMutation struct {
 	config
-	op                Op
-	typ               string
-	id                *int
-	fingerprint       *string
-	title             *string
-	level             *string
-	status            *issue.Status
-	count             *int64
-	addcount          *int64
-	user_count        *int64
-	adduser_count     *int64
-	user_bitmap       *int64
-	adduser_bitmap    *int64
-	first_seen        *time.Time
-	last_seen         *time.Time
-	status_changed_at *time.Time
-	regressed_at      *time.Time
-	last_event_id     *string
-	ai_analysis       *map[string]interface{}
-	ai_analysis_at    *time.Time
-	clearedFields     map[string]struct{}
-	project           *int
-	clearedproject    bool
-	done              bool
-	oldValue          func(context.Context) (*Issue, error)
-	predicates        []predicate.Issue
+	op                     Op
+	typ                    string
+	id                     *int
+	fingerprint            *string
+	title                  *string
+	level                  *string
+	status                 *issue.Status
+	count                  *int64
+	addcount               *int64
+	user_count             *int64
+	adduser_count          *int64
+	user_bitmap            *int64
+	adduser_bitmap         *int64
+	first_seen             *time.Time
+	last_seen              *time.Time
+	status_changed_at      *time.Time
+	regressed_at           *time.Time
+	last_event_id          *string
+	ai_analysis            *map[string]interface{}
+	ai_analysis_at         *time.Time
+	clearedFields          map[string]struct{}
+	project                *int
+	clearedproject         bool
+	ai_jobs                map[int]struct{}
+	removedai_jobs         map[int]struct{}
+	clearedai_jobs         bool
+	ai_job_requests        map[int]struct{}
+	removedai_job_requests map[int]struct{}
+	clearedai_job_requests bool
+	ai_analysis_job        *int
+	clearedai_analysis_job bool
+	done                   bool
+	oldValue               func(context.Context) (*Issue, error)
+	predicates             []predicate.Issue
 }
 
 var _ ent.Mutation = (*IssueMutation)(nil)
@@ -5869,6 +8167,55 @@ func (m *IssueMutation) ResetAiAnalysisAt() {
 	delete(m.clearedFields, issue.FieldAiAnalysisAt)
 }
 
+// SetAiAnalysisJobID sets the "ai_analysis_job_id" field.
+func (m *IssueMutation) SetAiAnalysisJobID(i int) {
+	m.ai_analysis_job = &i
+}
+
+// AiAnalysisJobID returns the value of the "ai_analysis_job_id" field in the mutation.
+func (m *IssueMutation) AiAnalysisJobID() (r int, exists bool) {
+	v := m.ai_analysis_job
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAiAnalysisJobID returns the old "ai_analysis_job_id" field's value of the Issue entity.
+// If the Issue object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueMutation) OldAiAnalysisJobID(ctx context.Context) (v *int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAiAnalysisJobID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAiAnalysisJobID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAiAnalysisJobID: %w", err)
+	}
+	return oldValue.AiAnalysisJobID, nil
+}
+
+// ClearAiAnalysisJobID clears the value of the "ai_analysis_job_id" field.
+func (m *IssueMutation) ClearAiAnalysisJobID() {
+	m.ai_analysis_job = nil
+	m.clearedFields[issue.FieldAiAnalysisJobID] = struct{}{}
+}
+
+// AiAnalysisJobIDCleared returns if the "ai_analysis_job_id" field was cleared in this mutation.
+func (m *IssueMutation) AiAnalysisJobIDCleared() bool {
+	_, ok := m.clearedFields[issue.FieldAiAnalysisJobID]
+	return ok
+}
+
+// ResetAiAnalysisJobID resets all changes to the "ai_analysis_job_id" field.
+func (m *IssueMutation) ResetAiAnalysisJobID() {
+	m.ai_analysis_job = nil
+	delete(m.clearedFields, issue.FieldAiAnalysisJobID)
+}
+
 // SetProjectID sets the "project_id" field.
 func (m *IssueMutation) SetProjectID(i int) {
 	m.project = &i
@@ -5932,6 +8279,141 @@ func (m *IssueMutation) ResetProject() {
 	m.clearedproject = false
 }
 
+// AddAiJobIDs adds the "ai_jobs" edge to the IssueAIJob entity by ids.
+func (m *IssueMutation) AddAiJobIDs(ids ...int) {
+	if m.ai_jobs == nil {
+		m.ai_jobs = make(map[int]struct{})
+	}
+	for i := range ids {
+		m.ai_jobs[ids[i]] = struct{}{}
+	}
+}
+
+// ClearAiJobs clears the "ai_jobs" edge to the IssueAIJob entity.
+func (m *IssueMutation) ClearAiJobs() {
+	m.clearedai_jobs = true
+}
+
+// AiJobsCleared reports if the "ai_jobs" edge to the IssueAIJob entity was cleared.
+func (m *IssueMutation) AiJobsCleared() bool {
+	return m.clearedai_jobs
+}
+
+// RemoveAiJobIDs removes the "ai_jobs" edge to the IssueAIJob entity by IDs.
+func (m *IssueMutation) RemoveAiJobIDs(ids ...int) {
+	if m.removedai_jobs == nil {
+		m.removedai_jobs = make(map[int]struct{})
+	}
+	for i := range ids {
+		delete(m.ai_jobs, ids[i])
+		m.removedai_jobs[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedAiJobs returns the removed IDs of the "ai_jobs" edge to the IssueAIJob entity.
+func (m *IssueMutation) RemovedAiJobsIDs() (ids []int) {
+	for id := range m.removedai_jobs {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// AiJobsIDs returns the "ai_jobs" edge IDs in the mutation.
+func (m *IssueMutation) AiJobsIDs() (ids []int) {
+	for id := range m.ai_jobs {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetAiJobs resets all changes to the "ai_jobs" edge.
+func (m *IssueMutation) ResetAiJobs() {
+	m.ai_jobs = nil
+	m.clearedai_jobs = false
+	m.removedai_jobs = nil
+}
+
+// AddAiJobRequestIDs adds the "ai_job_requests" edge to the IssueAIJobRequest entity by ids.
+func (m *IssueMutation) AddAiJobRequestIDs(ids ...int) {
+	if m.ai_job_requests == nil {
+		m.ai_job_requests = make(map[int]struct{})
+	}
+	for i := range ids {
+		m.ai_job_requests[ids[i]] = struct{}{}
+	}
+}
+
+// ClearAiJobRequests clears the "ai_job_requests" edge to the IssueAIJobRequest entity.
+func (m *IssueMutation) ClearAiJobRequests() {
+	m.clearedai_job_requests = true
+}
+
+// AiJobRequestsCleared reports if the "ai_job_requests" edge to the IssueAIJobRequest entity was cleared.
+func (m *IssueMutation) AiJobRequestsCleared() bool {
+	return m.clearedai_job_requests
+}
+
+// RemoveAiJobRequestIDs removes the "ai_job_requests" edge to the IssueAIJobRequest entity by IDs.
+func (m *IssueMutation) RemoveAiJobRequestIDs(ids ...int) {
+	if m.removedai_job_requests == nil {
+		m.removedai_job_requests = make(map[int]struct{})
+	}
+	for i := range ids {
+		delete(m.ai_job_requests, ids[i])
+		m.removedai_job_requests[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedAiJobRequests returns the removed IDs of the "ai_job_requests" edge to the IssueAIJobRequest entity.
+func (m *IssueMutation) RemovedAiJobRequestsIDs() (ids []int) {
+	for id := range m.removedai_job_requests {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// AiJobRequestsIDs returns the "ai_job_requests" edge IDs in the mutation.
+func (m *IssueMutation) AiJobRequestsIDs() (ids []int) {
+	for id := range m.ai_job_requests {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetAiJobRequests resets all changes to the "ai_job_requests" edge.
+func (m *IssueMutation) ResetAiJobRequests() {
+	m.ai_job_requests = nil
+	m.clearedai_job_requests = false
+	m.removedai_job_requests = nil
+}
+
+// ClearAiAnalysisJob clears the "ai_analysis_job" edge to the IssueAIJob entity.
+func (m *IssueMutation) ClearAiAnalysisJob() {
+	m.clearedai_analysis_job = true
+	m.clearedFields[issue.FieldAiAnalysisJobID] = struct{}{}
+}
+
+// AiAnalysisJobCleared reports if the "ai_analysis_job" edge to the IssueAIJob entity was cleared.
+func (m *IssueMutation) AiAnalysisJobCleared() bool {
+	return m.AiAnalysisJobIDCleared() || m.clearedai_analysis_job
+}
+
+// AiAnalysisJobIDs returns the "ai_analysis_job" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// AiAnalysisJobID instead. It exists only for internal usage by the builders.
+func (m *IssueMutation) AiAnalysisJobIDs() (ids []int) {
+	if id := m.ai_analysis_job; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetAiAnalysisJob resets all changes to the "ai_analysis_job" edge.
+func (m *IssueMutation) ResetAiAnalysisJob() {
+	m.ai_analysis_job = nil
+	m.clearedai_analysis_job = false
+}
+
 // Where appends a list predicates to the IssueMutation builder.
 func (m *IssueMutation) Where(ps ...predicate.Issue) {
 	m.predicates = append(m.predicates, ps...)
@@ -5966,7 +8448,7 @@ func (m *IssueMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *IssueMutation) Fields() []string {
-	fields := make([]string, 0, 15)
+	fields := make([]string, 0, 16)
 	if m.fingerprint != nil {
 		fields = append(fields, issue.FieldFingerprint)
 	}
@@ -6009,6 +8491,9 @@ func (m *IssueMutation) Fields() []string {
 	if m.ai_analysis_at != nil {
 		fields = append(fields, issue.FieldAiAnalysisAt)
 	}
+	if m.ai_analysis_job != nil {
+		fields = append(fields, issue.FieldAiAnalysisJobID)
+	}
 	if m.project != nil {
 		fields = append(fields, issue.FieldProjectID)
 	}
@@ -6048,6 +8533,8 @@ func (m *IssueMutation) Field(name string) (ent.Value, bool) {
 		return m.AiAnalysis()
 	case issue.FieldAiAnalysisAt:
 		return m.AiAnalysisAt()
+	case issue.FieldAiAnalysisJobID:
+		return m.AiAnalysisJobID()
 	case issue.FieldProjectID:
 		return m.ProjectID()
 	}
@@ -6087,6 +8574,8 @@ func (m *IssueMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldAiAnalysis(ctx)
 	case issue.FieldAiAnalysisAt:
 		return m.OldAiAnalysisAt(ctx)
+	case issue.FieldAiAnalysisJobID:
+		return m.OldAiAnalysisJobID(ctx)
 	case issue.FieldProjectID:
 		return m.OldProjectID(ctx)
 	}
@@ -6196,6 +8685,13 @@ func (m *IssueMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetAiAnalysisAt(v)
 		return nil
+	case issue.FieldAiAnalysisJobID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAiAnalysisJobID(v)
+		return nil
 	case issue.FieldProjectID:
 		v, ok := value.(int)
 		if !ok {
@@ -6281,6 +8777,9 @@ func (m *IssueMutation) ClearedFields() []string {
 	if m.FieldCleared(issue.FieldAiAnalysisAt) {
 		fields = append(fields, issue.FieldAiAnalysisAt)
 	}
+	if m.FieldCleared(issue.FieldAiAnalysisJobID) {
+		fields = append(fields, issue.FieldAiAnalysisJobID)
+	}
 	return fields
 }
 
@@ -6303,6 +8802,9 @@ func (m *IssueMutation) ClearField(name string) error {
 		return nil
 	case issue.FieldAiAnalysisAt:
 		m.ClearAiAnalysisAt()
+		return nil
+	case issue.FieldAiAnalysisJobID:
+		m.ClearAiAnalysisJobID()
 		return nil
 	}
 	return fmt.Errorf("unknown Issue nullable field %s", name)
@@ -6354,6 +8856,9 @@ func (m *IssueMutation) ResetField(name string) error {
 	case issue.FieldAiAnalysisAt:
 		m.ResetAiAnalysisAt()
 		return nil
+	case issue.FieldAiAnalysisJobID:
+		m.ResetAiAnalysisJobID()
+		return nil
 	case issue.FieldProjectID:
 		m.ResetProjectID()
 		return nil
@@ -6363,9 +8868,18 @@ func (m *IssueMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *IssueMutation) AddedEdges() []string {
-	edges := make([]string, 0, 1)
+	edges := make([]string, 0, 4)
 	if m.project != nil {
 		edges = append(edges, issue.EdgeProject)
+	}
+	if m.ai_jobs != nil {
+		edges = append(edges, issue.EdgeAiJobs)
+	}
+	if m.ai_job_requests != nil {
+		edges = append(edges, issue.EdgeAiJobRequests)
+	}
+	if m.ai_analysis_job != nil {
+		edges = append(edges, issue.EdgeAiAnalysisJob)
 	}
 	return edges
 }
@@ -6378,27 +8892,72 @@ func (m *IssueMutation) AddedIDs(name string) []ent.Value {
 		if id := m.project; id != nil {
 			return []ent.Value{*id}
 		}
+	case issue.EdgeAiJobs:
+		ids := make([]ent.Value, 0, len(m.ai_jobs))
+		for id := range m.ai_jobs {
+			ids = append(ids, id)
+		}
+		return ids
+	case issue.EdgeAiJobRequests:
+		ids := make([]ent.Value, 0, len(m.ai_job_requests))
+		for id := range m.ai_job_requests {
+			ids = append(ids, id)
+		}
+		return ids
+	case issue.EdgeAiAnalysisJob:
+		if id := m.ai_analysis_job; id != nil {
+			return []ent.Value{*id}
+		}
 	}
 	return nil
 }
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *IssueMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 1)
+	edges := make([]string, 0, 4)
+	if m.removedai_jobs != nil {
+		edges = append(edges, issue.EdgeAiJobs)
+	}
+	if m.removedai_job_requests != nil {
+		edges = append(edges, issue.EdgeAiJobRequests)
+	}
 	return edges
 }
 
 // RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
 // the given name in this mutation.
 func (m *IssueMutation) RemovedIDs(name string) []ent.Value {
+	switch name {
+	case issue.EdgeAiJobs:
+		ids := make([]ent.Value, 0, len(m.removedai_jobs))
+		for id := range m.removedai_jobs {
+			ids = append(ids, id)
+		}
+		return ids
+	case issue.EdgeAiJobRequests:
+		ids := make([]ent.Value, 0, len(m.removedai_job_requests))
+		for id := range m.removedai_job_requests {
+			ids = append(ids, id)
+		}
+		return ids
+	}
 	return nil
 }
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *IssueMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 1)
+	edges := make([]string, 0, 4)
 	if m.clearedproject {
 		edges = append(edges, issue.EdgeProject)
+	}
+	if m.clearedai_jobs {
+		edges = append(edges, issue.EdgeAiJobs)
+	}
+	if m.clearedai_job_requests {
+		edges = append(edges, issue.EdgeAiJobRequests)
+	}
+	if m.clearedai_analysis_job {
+		edges = append(edges, issue.EdgeAiAnalysisJob)
 	}
 	return edges
 }
@@ -6409,6 +8968,12 @@ func (m *IssueMutation) EdgeCleared(name string) bool {
 	switch name {
 	case issue.EdgeProject:
 		return m.clearedproject
+	case issue.EdgeAiJobs:
+		return m.clearedai_jobs
+	case issue.EdgeAiJobRequests:
+		return m.clearedai_job_requests
+	case issue.EdgeAiAnalysisJob:
+		return m.clearedai_analysis_job
 	}
 	return false
 }
@@ -6419,6 +8984,9 @@ func (m *IssueMutation) ClearEdge(name string) error {
 	switch name {
 	case issue.EdgeProject:
 		m.ClearProject()
+		return nil
+	case issue.EdgeAiAnalysisJob:
+		m.ClearAiAnalysisJob()
 		return nil
 	}
 	return fmt.Errorf("unknown Issue unique edge %s", name)
@@ -6431,8 +8999,7350 @@ func (m *IssueMutation) ResetEdge(name string) error {
 	case issue.EdgeProject:
 		m.ResetProject()
 		return nil
+	case issue.EdgeAiJobs:
+		m.ResetAiJobs()
+		return nil
+	case issue.EdgeAiJobRequests:
+		m.ResetAiJobRequests()
+		return nil
+	case issue.EdgeAiAnalysisJob:
+		m.ResetAiAnalysisJob()
+		return nil
 	}
 	return fmt.Errorf("unknown Issue edge %s", name)
+}
+
+// IssueAIAttemptMutation represents an operation that mutates the IssueAIAttempt nodes in the graph.
+type IssueAIAttemptMutation struct {
+	config
+	op                         Op
+	typ                        string
+	id                         *int
+	seq                        *int
+	addseq                     *int
+	claim_epoch                *int64
+	addclaim_epoch             *int64
+	status                     *issueaiattempt.Status
+	error_class                *string
+	error_message              *string
+	http_status                *int
+	addhttp_status             *int
+	system_prompt              *string
+	messages                   *jsontext.Value
+	appendmessages             jsontext.Value
+	model_params               *map[string]interface{}
+	provider                   *string
+	model                      *string
+	thinking_config            *map[string]interface{}
+	base_url                   *string
+	protocol                   *string
+	connect_timeout_seconds    *int
+	addconnect_timeout_seconds *int
+	total_timeout_seconds      *int
+	addtotal_timeout_seconds   *int
+	max_response_bytes         *int
+	addmax_response_bytes      *int
+	response_content           *string
+	response_reasoning         *string
+	tool_calls                 *jsontext.Value
+	appendtool_calls           jsontext.Value
+	raw_usage                  *string
+	input_tokens               *int64
+	addinput_tokens            *int64
+	output_tokens              *int64
+	addoutput_tokens           *int64
+	total_tokens               *int64
+	addtotal_tokens            *int64
+	reasoning_tokens           *int64
+	addreasoning_tokens        *int64
+	cache_read_tokens          *int64
+	addcache_read_tokens       *int64
+	cache_creation_tokens      *int64
+	addcache_creation_tokens   *int64
+	provider_request_id        *string
+	finish_reason              *string
+	parse_error                *string
+	events_incomplete          *bool
+	started_at                 *time.Time
+	finished_at                *time.Time
+	next_retry_at              *time.Time
+	clearedFields              map[string]struct{}
+	job                        *int
+	clearedjob                 bool
+	events                     map[int64]struct{}
+	removedevents              map[int64]struct{}
+	clearedevents              bool
+	done                       bool
+	oldValue                   func(context.Context) (*IssueAIAttempt, error)
+	predicates                 []predicate.IssueAIAttempt
+}
+
+var _ ent.Mutation = (*IssueAIAttemptMutation)(nil)
+
+// issueaiattemptOption allows management of the mutation configuration using functional options.
+type issueaiattemptOption func(*IssueAIAttemptMutation)
+
+// newIssueAIAttemptMutation creates new mutation for the IssueAIAttempt entity.
+func newIssueAIAttemptMutation(c config, op Op, opts ...issueaiattemptOption) *IssueAIAttemptMutation {
+	m := &IssueAIAttemptMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeIssueAIAttempt,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withIssueAIAttemptID sets the ID field of the mutation.
+func withIssueAIAttemptID(id int) issueaiattemptOption {
+	return func(m *IssueAIAttemptMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *IssueAIAttempt
+		)
+		m.oldValue = func(ctx context.Context) (*IssueAIAttempt, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().IssueAIAttempt.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withIssueAIAttempt sets the old IssueAIAttempt of the mutation.
+func withIssueAIAttempt(node *IssueAIAttempt) issueaiattemptOption {
+	return func(m *IssueAIAttemptMutation) {
+		m.oldValue = func(context.Context) (*IssueAIAttempt, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m IssueAIAttemptMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m IssueAIAttemptMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *IssueAIAttemptMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *IssueAIAttemptMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().IssueAIAttempt.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetJobID sets the "job_id" field.
+func (m *IssueAIAttemptMutation) SetJobID(i int) {
+	m.job = &i
+}
+
+// JobID returns the value of the "job_id" field in the mutation.
+func (m *IssueAIAttemptMutation) JobID() (r int, exists bool) {
+	v := m.job
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldJobID returns the old "job_id" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldJobID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldJobID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldJobID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldJobID: %w", err)
+	}
+	return oldValue.JobID, nil
+}
+
+// ResetJobID resets all changes to the "job_id" field.
+func (m *IssueAIAttemptMutation) ResetJobID() {
+	m.job = nil
+}
+
+// SetSeq sets the "seq" field.
+func (m *IssueAIAttemptMutation) SetSeq(i int) {
+	m.seq = &i
+	m.addseq = nil
+}
+
+// Seq returns the value of the "seq" field in the mutation.
+func (m *IssueAIAttemptMutation) Seq() (r int, exists bool) {
+	v := m.seq
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSeq returns the old "seq" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldSeq(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSeq is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSeq requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSeq: %w", err)
+	}
+	return oldValue.Seq, nil
+}
+
+// AddSeq adds i to the "seq" field.
+func (m *IssueAIAttemptMutation) AddSeq(i int) {
+	if m.addseq != nil {
+		*m.addseq += i
+	} else {
+		m.addseq = &i
+	}
+}
+
+// AddedSeq returns the value that was added to the "seq" field in this mutation.
+func (m *IssueAIAttemptMutation) AddedSeq() (r int, exists bool) {
+	v := m.addseq
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetSeq resets all changes to the "seq" field.
+func (m *IssueAIAttemptMutation) ResetSeq() {
+	m.seq = nil
+	m.addseq = nil
+}
+
+// SetClaimEpoch sets the "claim_epoch" field.
+func (m *IssueAIAttemptMutation) SetClaimEpoch(i int64) {
+	m.claim_epoch = &i
+	m.addclaim_epoch = nil
+}
+
+// ClaimEpoch returns the value of the "claim_epoch" field in the mutation.
+func (m *IssueAIAttemptMutation) ClaimEpoch() (r int64, exists bool) {
+	v := m.claim_epoch
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClaimEpoch returns the old "claim_epoch" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldClaimEpoch(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClaimEpoch is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClaimEpoch requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClaimEpoch: %w", err)
+	}
+	return oldValue.ClaimEpoch, nil
+}
+
+// AddClaimEpoch adds i to the "claim_epoch" field.
+func (m *IssueAIAttemptMutation) AddClaimEpoch(i int64) {
+	if m.addclaim_epoch != nil {
+		*m.addclaim_epoch += i
+	} else {
+		m.addclaim_epoch = &i
+	}
+}
+
+// AddedClaimEpoch returns the value that was added to the "claim_epoch" field in this mutation.
+func (m *IssueAIAttemptMutation) AddedClaimEpoch() (r int64, exists bool) {
+	v := m.addclaim_epoch
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetClaimEpoch resets all changes to the "claim_epoch" field.
+func (m *IssueAIAttemptMutation) ResetClaimEpoch() {
+	m.claim_epoch = nil
+	m.addclaim_epoch = nil
+}
+
+// SetStatus sets the "status" field.
+func (m *IssueAIAttemptMutation) SetStatus(i issueaiattempt.Status) {
+	m.status = &i
+}
+
+// Status returns the value of the "status" field in the mutation.
+func (m *IssueAIAttemptMutation) Status() (r issueaiattempt.Status, exists bool) {
+	v := m.status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStatus returns the old "status" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldStatus(ctx context.Context) (v issueaiattempt.Status, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStatus is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStatus requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStatus: %w", err)
+	}
+	return oldValue.Status, nil
+}
+
+// ResetStatus resets all changes to the "status" field.
+func (m *IssueAIAttemptMutation) ResetStatus() {
+	m.status = nil
+}
+
+// SetErrorClass sets the "error_class" field.
+func (m *IssueAIAttemptMutation) SetErrorClass(s string) {
+	m.error_class = &s
+}
+
+// ErrorClass returns the value of the "error_class" field in the mutation.
+func (m *IssueAIAttemptMutation) ErrorClass() (r string, exists bool) {
+	v := m.error_class
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldErrorClass returns the old "error_class" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldErrorClass(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldErrorClass is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldErrorClass requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldErrorClass: %w", err)
+	}
+	return oldValue.ErrorClass, nil
+}
+
+// ClearErrorClass clears the value of the "error_class" field.
+func (m *IssueAIAttemptMutation) ClearErrorClass() {
+	m.error_class = nil
+	m.clearedFields[issueaiattempt.FieldErrorClass] = struct{}{}
+}
+
+// ErrorClassCleared returns if the "error_class" field was cleared in this mutation.
+func (m *IssueAIAttemptMutation) ErrorClassCleared() bool {
+	_, ok := m.clearedFields[issueaiattempt.FieldErrorClass]
+	return ok
+}
+
+// ResetErrorClass resets all changes to the "error_class" field.
+func (m *IssueAIAttemptMutation) ResetErrorClass() {
+	m.error_class = nil
+	delete(m.clearedFields, issueaiattempt.FieldErrorClass)
+}
+
+// SetErrorMessage sets the "error_message" field.
+func (m *IssueAIAttemptMutation) SetErrorMessage(s string) {
+	m.error_message = &s
+}
+
+// ErrorMessage returns the value of the "error_message" field in the mutation.
+func (m *IssueAIAttemptMutation) ErrorMessage() (r string, exists bool) {
+	v := m.error_message
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldErrorMessage returns the old "error_message" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldErrorMessage(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldErrorMessage is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldErrorMessage requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldErrorMessage: %w", err)
+	}
+	return oldValue.ErrorMessage, nil
+}
+
+// ClearErrorMessage clears the value of the "error_message" field.
+func (m *IssueAIAttemptMutation) ClearErrorMessage() {
+	m.error_message = nil
+	m.clearedFields[issueaiattempt.FieldErrorMessage] = struct{}{}
+}
+
+// ErrorMessageCleared returns if the "error_message" field was cleared in this mutation.
+func (m *IssueAIAttemptMutation) ErrorMessageCleared() bool {
+	_, ok := m.clearedFields[issueaiattempt.FieldErrorMessage]
+	return ok
+}
+
+// ResetErrorMessage resets all changes to the "error_message" field.
+func (m *IssueAIAttemptMutation) ResetErrorMessage() {
+	m.error_message = nil
+	delete(m.clearedFields, issueaiattempt.FieldErrorMessage)
+}
+
+// SetHTTPStatus sets the "http_status" field.
+func (m *IssueAIAttemptMutation) SetHTTPStatus(i int) {
+	m.http_status = &i
+	m.addhttp_status = nil
+}
+
+// HTTPStatus returns the value of the "http_status" field in the mutation.
+func (m *IssueAIAttemptMutation) HTTPStatus() (r int, exists bool) {
+	v := m.http_status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldHTTPStatus returns the old "http_status" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldHTTPStatus(ctx context.Context) (v *int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldHTTPStatus is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldHTTPStatus requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldHTTPStatus: %w", err)
+	}
+	return oldValue.HTTPStatus, nil
+}
+
+// AddHTTPStatus adds i to the "http_status" field.
+func (m *IssueAIAttemptMutation) AddHTTPStatus(i int) {
+	if m.addhttp_status != nil {
+		*m.addhttp_status += i
+	} else {
+		m.addhttp_status = &i
+	}
+}
+
+// AddedHTTPStatus returns the value that was added to the "http_status" field in this mutation.
+func (m *IssueAIAttemptMutation) AddedHTTPStatus() (r int, exists bool) {
+	v := m.addhttp_status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearHTTPStatus clears the value of the "http_status" field.
+func (m *IssueAIAttemptMutation) ClearHTTPStatus() {
+	m.http_status = nil
+	m.addhttp_status = nil
+	m.clearedFields[issueaiattempt.FieldHTTPStatus] = struct{}{}
+}
+
+// HTTPStatusCleared returns if the "http_status" field was cleared in this mutation.
+func (m *IssueAIAttemptMutation) HTTPStatusCleared() bool {
+	_, ok := m.clearedFields[issueaiattempt.FieldHTTPStatus]
+	return ok
+}
+
+// ResetHTTPStatus resets all changes to the "http_status" field.
+func (m *IssueAIAttemptMutation) ResetHTTPStatus() {
+	m.http_status = nil
+	m.addhttp_status = nil
+	delete(m.clearedFields, issueaiattempt.FieldHTTPStatus)
+}
+
+// SetSystemPrompt sets the "system_prompt" field.
+func (m *IssueAIAttemptMutation) SetSystemPrompt(s string) {
+	m.system_prompt = &s
+}
+
+// SystemPrompt returns the value of the "system_prompt" field in the mutation.
+func (m *IssueAIAttemptMutation) SystemPrompt() (r string, exists bool) {
+	v := m.system_prompt
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSystemPrompt returns the old "system_prompt" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldSystemPrompt(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSystemPrompt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSystemPrompt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSystemPrompt: %w", err)
+	}
+	return oldValue.SystemPrompt, nil
+}
+
+// ResetSystemPrompt resets all changes to the "system_prompt" field.
+func (m *IssueAIAttemptMutation) ResetSystemPrompt() {
+	m.system_prompt = nil
+}
+
+// SetMessages sets the "messages" field.
+func (m *IssueAIAttemptMutation) SetMessages(j jsontext.Value) {
+	m.messages = &j
+	m.appendmessages = nil
+}
+
+// Messages returns the value of the "messages" field in the mutation.
+func (m *IssueAIAttemptMutation) Messages() (r jsontext.Value, exists bool) {
+	v := m.messages
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMessages returns the old "messages" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldMessages(ctx context.Context) (v jsontext.Value, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMessages is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMessages requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMessages: %w", err)
+	}
+	return oldValue.Messages, nil
+}
+
+// AppendMessages adds j to the "messages" field.
+func (m *IssueAIAttemptMutation) AppendMessages(j jsontext.Value) {
+	m.appendmessages = append(m.appendmessages, j...)
+}
+
+// AppendedMessages returns the list of values that were appended to the "messages" field in this mutation.
+func (m *IssueAIAttemptMutation) AppendedMessages() (jsontext.Value, bool) {
+	if len(m.appendmessages) == 0 {
+		return nil, false
+	}
+	return m.appendmessages, true
+}
+
+// ResetMessages resets all changes to the "messages" field.
+func (m *IssueAIAttemptMutation) ResetMessages() {
+	m.messages = nil
+	m.appendmessages = nil
+}
+
+// SetModelParams sets the "model_params" field.
+func (m *IssueAIAttemptMutation) SetModelParams(value map[string]interface{}) {
+	m.model_params = &value
+}
+
+// ModelParams returns the value of the "model_params" field in the mutation.
+func (m *IssueAIAttemptMutation) ModelParams() (r map[string]interface{}, exists bool) {
+	v := m.model_params
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldModelParams returns the old "model_params" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldModelParams(ctx context.Context) (v map[string]interface{}, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldModelParams is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldModelParams requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldModelParams: %w", err)
+	}
+	return oldValue.ModelParams, nil
+}
+
+// ResetModelParams resets all changes to the "model_params" field.
+func (m *IssueAIAttemptMutation) ResetModelParams() {
+	m.model_params = nil
+}
+
+// SetProvider sets the "provider" field.
+func (m *IssueAIAttemptMutation) SetProvider(s string) {
+	m.provider = &s
+}
+
+// Provider returns the value of the "provider" field in the mutation.
+func (m *IssueAIAttemptMutation) Provider() (r string, exists bool) {
+	v := m.provider
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProvider returns the old "provider" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldProvider(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProvider is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProvider requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProvider: %w", err)
+	}
+	return oldValue.Provider, nil
+}
+
+// ResetProvider resets all changes to the "provider" field.
+func (m *IssueAIAttemptMutation) ResetProvider() {
+	m.provider = nil
+}
+
+// SetModel sets the "model" field.
+func (m *IssueAIAttemptMutation) SetModel(s string) {
+	m.model = &s
+}
+
+// Model returns the value of the "model" field in the mutation.
+func (m *IssueAIAttemptMutation) Model() (r string, exists bool) {
+	v := m.model
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldModel returns the old "model" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldModel(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldModel is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldModel requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldModel: %w", err)
+	}
+	return oldValue.Model, nil
+}
+
+// ResetModel resets all changes to the "model" field.
+func (m *IssueAIAttemptMutation) ResetModel() {
+	m.model = nil
+}
+
+// SetThinkingConfig sets the "thinking_config" field.
+func (m *IssueAIAttemptMutation) SetThinkingConfig(value map[string]interface{}) {
+	m.thinking_config = &value
+}
+
+// ThinkingConfig returns the value of the "thinking_config" field in the mutation.
+func (m *IssueAIAttemptMutation) ThinkingConfig() (r map[string]interface{}, exists bool) {
+	v := m.thinking_config
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldThinkingConfig returns the old "thinking_config" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldThinkingConfig(ctx context.Context) (v map[string]interface{}, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldThinkingConfig is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldThinkingConfig requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldThinkingConfig: %w", err)
+	}
+	return oldValue.ThinkingConfig, nil
+}
+
+// ClearThinkingConfig clears the value of the "thinking_config" field.
+func (m *IssueAIAttemptMutation) ClearThinkingConfig() {
+	m.thinking_config = nil
+	m.clearedFields[issueaiattempt.FieldThinkingConfig] = struct{}{}
+}
+
+// ThinkingConfigCleared returns if the "thinking_config" field was cleared in this mutation.
+func (m *IssueAIAttemptMutation) ThinkingConfigCleared() bool {
+	_, ok := m.clearedFields[issueaiattempt.FieldThinkingConfig]
+	return ok
+}
+
+// ResetThinkingConfig resets all changes to the "thinking_config" field.
+func (m *IssueAIAttemptMutation) ResetThinkingConfig() {
+	m.thinking_config = nil
+	delete(m.clearedFields, issueaiattempt.FieldThinkingConfig)
+}
+
+// SetBaseURL sets the "base_url" field.
+func (m *IssueAIAttemptMutation) SetBaseURL(s string) {
+	m.base_url = &s
+}
+
+// BaseURL returns the value of the "base_url" field in the mutation.
+func (m *IssueAIAttemptMutation) BaseURL() (r string, exists bool) {
+	v := m.base_url
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBaseURL returns the old "base_url" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldBaseURL(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBaseURL is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBaseURL requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBaseURL: %w", err)
+	}
+	return oldValue.BaseURL, nil
+}
+
+// ResetBaseURL resets all changes to the "base_url" field.
+func (m *IssueAIAttemptMutation) ResetBaseURL() {
+	m.base_url = nil
+}
+
+// SetProtocol sets the "protocol" field.
+func (m *IssueAIAttemptMutation) SetProtocol(s string) {
+	m.protocol = &s
+}
+
+// Protocol returns the value of the "protocol" field in the mutation.
+func (m *IssueAIAttemptMutation) Protocol() (r string, exists bool) {
+	v := m.protocol
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProtocol returns the old "protocol" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldProtocol(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProtocol is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProtocol requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProtocol: %w", err)
+	}
+	return oldValue.Protocol, nil
+}
+
+// ResetProtocol resets all changes to the "protocol" field.
+func (m *IssueAIAttemptMutation) ResetProtocol() {
+	m.protocol = nil
+}
+
+// SetConnectTimeoutSeconds sets the "connect_timeout_seconds" field.
+func (m *IssueAIAttemptMutation) SetConnectTimeoutSeconds(i int) {
+	m.connect_timeout_seconds = &i
+	m.addconnect_timeout_seconds = nil
+}
+
+// ConnectTimeoutSeconds returns the value of the "connect_timeout_seconds" field in the mutation.
+func (m *IssueAIAttemptMutation) ConnectTimeoutSeconds() (r int, exists bool) {
+	v := m.connect_timeout_seconds
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldConnectTimeoutSeconds returns the old "connect_timeout_seconds" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldConnectTimeoutSeconds(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldConnectTimeoutSeconds is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldConnectTimeoutSeconds requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldConnectTimeoutSeconds: %w", err)
+	}
+	return oldValue.ConnectTimeoutSeconds, nil
+}
+
+// AddConnectTimeoutSeconds adds i to the "connect_timeout_seconds" field.
+func (m *IssueAIAttemptMutation) AddConnectTimeoutSeconds(i int) {
+	if m.addconnect_timeout_seconds != nil {
+		*m.addconnect_timeout_seconds += i
+	} else {
+		m.addconnect_timeout_seconds = &i
+	}
+}
+
+// AddedConnectTimeoutSeconds returns the value that was added to the "connect_timeout_seconds" field in this mutation.
+func (m *IssueAIAttemptMutation) AddedConnectTimeoutSeconds() (r int, exists bool) {
+	v := m.addconnect_timeout_seconds
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetConnectTimeoutSeconds resets all changes to the "connect_timeout_seconds" field.
+func (m *IssueAIAttemptMutation) ResetConnectTimeoutSeconds() {
+	m.connect_timeout_seconds = nil
+	m.addconnect_timeout_seconds = nil
+}
+
+// SetTotalTimeoutSeconds sets the "total_timeout_seconds" field.
+func (m *IssueAIAttemptMutation) SetTotalTimeoutSeconds(i int) {
+	m.total_timeout_seconds = &i
+	m.addtotal_timeout_seconds = nil
+}
+
+// TotalTimeoutSeconds returns the value of the "total_timeout_seconds" field in the mutation.
+func (m *IssueAIAttemptMutation) TotalTimeoutSeconds() (r int, exists bool) {
+	v := m.total_timeout_seconds
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTotalTimeoutSeconds returns the old "total_timeout_seconds" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldTotalTimeoutSeconds(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTotalTimeoutSeconds is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTotalTimeoutSeconds requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTotalTimeoutSeconds: %w", err)
+	}
+	return oldValue.TotalTimeoutSeconds, nil
+}
+
+// AddTotalTimeoutSeconds adds i to the "total_timeout_seconds" field.
+func (m *IssueAIAttemptMutation) AddTotalTimeoutSeconds(i int) {
+	if m.addtotal_timeout_seconds != nil {
+		*m.addtotal_timeout_seconds += i
+	} else {
+		m.addtotal_timeout_seconds = &i
+	}
+}
+
+// AddedTotalTimeoutSeconds returns the value that was added to the "total_timeout_seconds" field in this mutation.
+func (m *IssueAIAttemptMutation) AddedTotalTimeoutSeconds() (r int, exists bool) {
+	v := m.addtotal_timeout_seconds
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetTotalTimeoutSeconds resets all changes to the "total_timeout_seconds" field.
+func (m *IssueAIAttemptMutation) ResetTotalTimeoutSeconds() {
+	m.total_timeout_seconds = nil
+	m.addtotal_timeout_seconds = nil
+}
+
+// SetMaxResponseBytes sets the "max_response_bytes" field.
+func (m *IssueAIAttemptMutation) SetMaxResponseBytes(i int) {
+	m.max_response_bytes = &i
+	m.addmax_response_bytes = nil
+}
+
+// MaxResponseBytes returns the value of the "max_response_bytes" field in the mutation.
+func (m *IssueAIAttemptMutation) MaxResponseBytes() (r int, exists bool) {
+	v := m.max_response_bytes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMaxResponseBytes returns the old "max_response_bytes" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldMaxResponseBytes(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMaxResponseBytes is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMaxResponseBytes requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMaxResponseBytes: %w", err)
+	}
+	return oldValue.MaxResponseBytes, nil
+}
+
+// AddMaxResponseBytes adds i to the "max_response_bytes" field.
+func (m *IssueAIAttemptMutation) AddMaxResponseBytes(i int) {
+	if m.addmax_response_bytes != nil {
+		*m.addmax_response_bytes += i
+	} else {
+		m.addmax_response_bytes = &i
+	}
+}
+
+// AddedMaxResponseBytes returns the value that was added to the "max_response_bytes" field in this mutation.
+func (m *IssueAIAttemptMutation) AddedMaxResponseBytes() (r int, exists bool) {
+	v := m.addmax_response_bytes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetMaxResponseBytes resets all changes to the "max_response_bytes" field.
+func (m *IssueAIAttemptMutation) ResetMaxResponseBytes() {
+	m.max_response_bytes = nil
+	m.addmax_response_bytes = nil
+}
+
+// SetResponseContent sets the "response_content" field.
+func (m *IssueAIAttemptMutation) SetResponseContent(s string) {
+	m.response_content = &s
+}
+
+// ResponseContent returns the value of the "response_content" field in the mutation.
+func (m *IssueAIAttemptMutation) ResponseContent() (r string, exists bool) {
+	v := m.response_content
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldResponseContent returns the old "response_content" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldResponseContent(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldResponseContent is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldResponseContent requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldResponseContent: %w", err)
+	}
+	return oldValue.ResponseContent, nil
+}
+
+// ClearResponseContent clears the value of the "response_content" field.
+func (m *IssueAIAttemptMutation) ClearResponseContent() {
+	m.response_content = nil
+	m.clearedFields[issueaiattempt.FieldResponseContent] = struct{}{}
+}
+
+// ResponseContentCleared returns if the "response_content" field was cleared in this mutation.
+func (m *IssueAIAttemptMutation) ResponseContentCleared() bool {
+	_, ok := m.clearedFields[issueaiattempt.FieldResponseContent]
+	return ok
+}
+
+// ResetResponseContent resets all changes to the "response_content" field.
+func (m *IssueAIAttemptMutation) ResetResponseContent() {
+	m.response_content = nil
+	delete(m.clearedFields, issueaiattempt.FieldResponseContent)
+}
+
+// SetResponseReasoning sets the "response_reasoning" field.
+func (m *IssueAIAttemptMutation) SetResponseReasoning(s string) {
+	m.response_reasoning = &s
+}
+
+// ResponseReasoning returns the value of the "response_reasoning" field in the mutation.
+func (m *IssueAIAttemptMutation) ResponseReasoning() (r string, exists bool) {
+	v := m.response_reasoning
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldResponseReasoning returns the old "response_reasoning" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldResponseReasoning(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldResponseReasoning is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldResponseReasoning requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldResponseReasoning: %w", err)
+	}
+	return oldValue.ResponseReasoning, nil
+}
+
+// ClearResponseReasoning clears the value of the "response_reasoning" field.
+func (m *IssueAIAttemptMutation) ClearResponseReasoning() {
+	m.response_reasoning = nil
+	m.clearedFields[issueaiattempt.FieldResponseReasoning] = struct{}{}
+}
+
+// ResponseReasoningCleared returns if the "response_reasoning" field was cleared in this mutation.
+func (m *IssueAIAttemptMutation) ResponseReasoningCleared() bool {
+	_, ok := m.clearedFields[issueaiattempt.FieldResponseReasoning]
+	return ok
+}
+
+// ResetResponseReasoning resets all changes to the "response_reasoning" field.
+func (m *IssueAIAttemptMutation) ResetResponseReasoning() {
+	m.response_reasoning = nil
+	delete(m.clearedFields, issueaiattempt.FieldResponseReasoning)
+}
+
+// SetToolCalls sets the "tool_calls" field.
+func (m *IssueAIAttemptMutation) SetToolCalls(j jsontext.Value) {
+	m.tool_calls = &j
+	m.appendtool_calls = nil
+}
+
+// ToolCalls returns the value of the "tool_calls" field in the mutation.
+func (m *IssueAIAttemptMutation) ToolCalls() (r jsontext.Value, exists bool) {
+	v := m.tool_calls
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldToolCalls returns the old "tool_calls" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldToolCalls(ctx context.Context) (v jsontext.Value, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldToolCalls is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldToolCalls requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldToolCalls: %w", err)
+	}
+	return oldValue.ToolCalls, nil
+}
+
+// AppendToolCalls adds j to the "tool_calls" field.
+func (m *IssueAIAttemptMutation) AppendToolCalls(j jsontext.Value) {
+	m.appendtool_calls = append(m.appendtool_calls, j...)
+}
+
+// AppendedToolCalls returns the list of values that were appended to the "tool_calls" field in this mutation.
+func (m *IssueAIAttemptMutation) AppendedToolCalls() (jsontext.Value, bool) {
+	if len(m.appendtool_calls) == 0 {
+		return nil, false
+	}
+	return m.appendtool_calls, true
+}
+
+// ClearToolCalls clears the value of the "tool_calls" field.
+func (m *IssueAIAttemptMutation) ClearToolCalls() {
+	m.tool_calls = nil
+	m.appendtool_calls = nil
+	m.clearedFields[issueaiattempt.FieldToolCalls] = struct{}{}
+}
+
+// ToolCallsCleared returns if the "tool_calls" field was cleared in this mutation.
+func (m *IssueAIAttemptMutation) ToolCallsCleared() bool {
+	_, ok := m.clearedFields[issueaiattempt.FieldToolCalls]
+	return ok
+}
+
+// ResetToolCalls resets all changes to the "tool_calls" field.
+func (m *IssueAIAttemptMutation) ResetToolCalls() {
+	m.tool_calls = nil
+	m.appendtool_calls = nil
+	delete(m.clearedFields, issueaiattempt.FieldToolCalls)
+}
+
+// SetRawUsage sets the "raw_usage" field.
+func (m *IssueAIAttemptMutation) SetRawUsage(s string) {
+	m.raw_usage = &s
+}
+
+// RawUsage returns the value of the "raw_usage" field in the mutation.
+func (m *IssueAIAttemptMutation) RawUsage() (r string, exists bool) {
+	v := m.raw_usage
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRawUsage returns the old "raw_usage" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldRawUsage(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRawUsage is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRawUsage requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRawUsage: %w", err)
+	}
+	return oldValue.RawUsage, nil
+}
+
+// ClearRawUsage clears the value of the "raw_usage" field.
+func (m *IssueAIAttemptMutation) ClearRawUsage() {
+	m.raw_usage = nil
+	m.clearedFields[issueaiattempt.FieldRawUsage] = struct{}{}
+}
+
+// RawUsageCleared returns if the "raw_usage" field was cleared in this mutation.
+func (m *IssueAIAttemptMutation) RawUsageCleared() bool {
+	_, ok := m.clearedFields[issueaiattempt.FieldRawUsage]
+	return ok
+}
+
+// ResetRawUsage resets all changes to the "raw_usage" field.
+func (m *IssueAIAttemptMutation) ResetRawUsage() {
+	m.raw_usage = nil
+	delete(m.clearedFields, issueaiattempt.FieldRawUsage)
+}
+
+// SetInputTokens sets the "input_tokens" field.
+func (m *IssueAIAttemptMutation) SetInputTokens(i int64) {
+	m.input_tokens = &i
+	m.addinput_tokens = nil
+}
+
+// InputTokens returns the value of the "input_tokens" field in the mutation.
+func (m *IssueAIAttemptMutation) InputTokens() (r int64, exists bool) {
+	v := m.input_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldInputTokens returns the old "input_tokens" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldInputTokens(ctx context.Context) (v *int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldInputTokens is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldInputTokens requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldInputTokens: %w", err)
+	}
+	return oldValue.InputTokens, nil
+}
+
+// AddInputTokens adds i to the "input_tokens" field.
+func (m *IssueAIAttemptMutation) AddInputTokens(i int64) {
+	if m.addinput_tokens != nil {
+		*m.addinput_tokens += i
+	} else {
+		m.addinput_tokens = &i
+	}
+}
+
+// AddedInputTokens returns the value that was added to the "input_tokens" field in this mutation.
+func (m *IssueAIAttemptMutation) AddedInputTokens() (r int64, exists bool) {
+	v := m.addinput_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearInputTokens clears the value of the "input_tokens" field.
+func (m *IssueAIAttemptMutation) ClearInputTokens() {
+	m.input_tokens = nil
+	m.addinput_tokens = nil
+	m.clearedFields[issueaiattempt.FieldInputTokens] = struct{}{}
+}
+
+// InputTokensCleared returns if the "input_tokens" field was cleared in this mutation.
+func (m *IssueAIAttemptMutation) InputTokensCleared() bool {
+	_, ok := m.clearedFields[issueaiattempt.FieldInputTokens]
+	return ok
+}
+
+// ResetInputTokens resets all changes to the "input_tokens" field.
+func (m *IssueAIAttemptMutation) ResetInputTokens() {
+	m.input_tokens = nil
+	m.addinput_tokens = nil
+	delete(m.clearedFields, issueaiattempt.FieldInputTokens)
+}
+
+// SetOutputTokens sets the "output_tokens" field.
+func (m *IssueAIAttemptMutation) SetOutputTokens(i int64) {
+	m.output_tokens = &i
+	m.addoutput_tokens = nil
+}
+
+// OutputTokens returns the value of the "output_tokens" field in the mutation.
+func (m *IssueAIAttemptMutation) OutputTokens() (r int64, exists bool) {
+	v := m.output_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOutputTokens returns the old "output_tokens" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldOutputTokens(ctx context.Context) (v *int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOutputTokens is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOutputTokens requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOutputTokens: %w", err)
+	}
+	return oldValue.OutputTokens, nil
+}
+
+// AddOutputTokens adds i to the "output_tokens" field.
+func (m *IssueAIAttemptMutation) AddOutputTokens(i int64) {
+	if m.addoutput_tokens != nil {
+		*m.addoutput_tokens += i
+	} else {
+		m.addoutput_tokens = &i
+	}
+}
+
+// AddedOutputTokens returns the value that was added to the "output_tokens" field in this mutation.
+func (m *IssueAIAttemptMutation) AddedOutputTokens() (r int64, exists bool) {
+	v := m.addoutput_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearOutputTokens clears the value of the "output_tokens" field.
+func (m *IssueAIAttemptMutation) ClearOutputTokens() {
+	m.output_tokens = nil
+	m.addoutput_tokens = nil
+	m.clearedFields[issueaiattempt.FieldOutputTokens] = struct{}{}
+}
+
+// OutputTokensCleared returns if the "output_tokens" field was cleared in this mutation.
+func (m *IssueAIAttemptMutation) OutputTokensCleared() bool {
+	_, ok := m.clearedFields[issueaiattempt.FieldOutputTokens]
+	return ok
+}
+
+// ResetOutputTokens resets all changes to the "output_tokens" field.
+func (m *IssueAIAttemptMutation) ResetOutputTokens() {
+	m.output_tokens = nil
+	m.addoutput_tokens = nil
+	delete(m.clearedFields, issueaiattempt.FieldOutputTokens)
+}
+
+// SetTotalTokens sets the "total_tokens" field.
+func (m *IssueAIAttemptMutation) SetTotalTokens(i int64) {
+	m.total_tokens = &i
+	m.addtotal_tokens = nil
+}
+
+// TotalTokens returns the value of the "total_tokens" field in the mutation.
+func (m *IssueAIAttemptMutation) TotalTokens() (r int64, exists bool) {
+	v := m.total_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTotalTokens returns the old "total_tokens" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldTotalTokens(ctx context.Context) (v *int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTotalTokens is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTotalTokens requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTotalTokens: %w", err)
+	}
+	return oldValue.TotalTokens, nil
+}
+
+// AddTotalTokens adds i to the "total_tokens" field.
+func (m *IssueAIAttemptMutation) AddTotalTokens(i int64) {
+	if m.addtotal_tokens != nil {
+		*m.addtotal_tokens += i
+	} else {
+		m.addtotal_tokens = &i
+	}
+}
+
+// AddedTotalTokens returns the value that was added to the "total_tokens" field in this mutation.
+func (m *IssueAIAttemptMutation) AddedTotalTokens() (r int64, exists bool) {
+	v := m.addtotal_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearTotalTokens clears the value of the "total_tokens" field.
+func (m *IssueAIAttemptMutation) ClearTotalTokens() {
+	m.total_tokens = nil
+	m.addtotal_tokens = nil
+	m.clearedFields[issueaiattempt.FieldTotalTokens] = struct{}{}
+}
+
+// TotalTokensCleared returns if the "total_tokens" field was cleared in this mutation.
+func (m *IssueAIAttemptMutation) TotalTokensCleared() bool {
+	_, ok := m.clearedFields[issueaiattempt.FieldTotalTokens]
+	return ok
+}
+
+// ResetTotalTokens resets all changes to the "total_tokens" field.
+func (m *IssueAIAttemptMutation) ResetTotalTokens() {
+	m.total_tokens = nil
+	m.addtotal_tokens = nil
+	delete(m.clearedFields, issueaiattempt.FieldTotalTokens)
+}
+
+// SetReasoningTokens sets the "reasoning_tokens" field.
+func (m *IssueAIAttemptMutation) SetReasoningTokens(i int64) {
+	m.reasoning_tokens = &i
+	m.addreasoning_tokens = nil
+}
+
+// ReasoningTokens returns the value of the "reasoning_tokens" field in the mutation.
+func (m *IssueAIAttemptMutation) ReasoningTokens() (r int64, exists bool) {
+	v := m.reasoning_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldReasoningTokens returns the old "reasoning_tokens" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldReasoningTokens(ctx context.Context) (v *int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldReasoningTokens is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldReasoningTokens requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldReasoningTokens: %w", err)
+	}
+	return oldValue.ReasoningTokens, nil
+}
+
+// AddReasoningTokens adds i to the "reasoning_tokens" field.
+func (m *IssueAIAttemptMutation) AddReasoningTokens(i int64) {
+	if m.addreasoning_tokens != nil {
+		*m.addreasoning_tokens += i
+	} else {
+		m.addreasoning_tokens = &i
+	}
+}
+
+// AddedReasoningTokens returns the value that was added to the "reasoning_tokens" field in this mutation.
+func (m *IssueAIAttemptMutation) AddedReasoningTokens() (r int64, exists bool) {
+	v := m.addreasoning_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearReasoningTokens clears the value of the "reasoning_tokens" field.
+func (m *IssueAIAttemptMutation) ClearReasoningTokens() {
+	m.reasoning_tokens = nil
+	m.addreasoning_tokens = nil
+	m.clearedFields[issueaiattempt.FieldReasoningTokens] = struct{}{}
+}
+
+// ReasoningTokensCleared returns if the "reasoning_tokens" field was cleared in this mutation.
+func (m *IssueAIAttemptMutation) ReasoningTokensCleared() bool {
+	_, ok := m.clearedFields[issueaiattempt.FieldReasoningTokens]
+	return ok
+}
+
+// ResetReasoningTokens resets all changes to the "reasoning_tokens" field.
+func (m *IssueAIAttemptMutation) ResetReasoningTokens() {
+	m.reasoning_tokens = nil
+	m.addreasoning_tokens = nil
+	delete(m.clearedFields, issueaiattempt.FieldReasoningTokens)
+}
+
+// SetCacheReadTokens sets the "cache_read_tokens" field.
+func (m *IssueAIAttemptMutation) SetCacheReadTokens(i int64) {
+	m.cache_read_tokens = &i
+	m.addcache_read_tokens = nil
+}
+
+// CacheReadTokens returns the value of the "cache_read_tokens" field in the mutation.
+func (m *IssueAIAttemptMutation) CacheReadTokens() (r int64, exists bool) {
+	v := m.cache_read_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCacheReadTokens returns the old "cache_read_tokens" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldCacheReadTokens(ctx context.Context) (v *int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCacheReadTokens is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCacheReadTokens requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCacheReadTokens: %w", err)
+	}
+	return oldValue.CacheReadTokens, nil
+}
+
+// AddCacheReadTokens adds i to the "cache_read_tokens" field.
+func (m *IssueAIAttemptMutation) AddCacheReadTokens(i int64) {
+	if m.addcache_read_tokens != nil {
+		*m.addcache_read_tokens += i
+	} else {
+		m.addcache_read_tokens = &i
+	}
+}
+
+// AddedCacheReadTokens returns the value that was added to the "cache_read_tokens" field in this mutation.
+func (m *IssueAIAttemptMutation) AddedCacheReadTokens() (r int64, exists bool) {
+	v := m.addcache_read_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearCacheReadTokens clears the value of the "cache_read_tokens" field.
+func (m *IssueAIAttemptMutation) ClearCacheReadTokens() {
+	m.cache_read_tokens = nil
+	m.addcache_read_tokens = nil
+	m.clearedFields[issueaiattempt.FieldCacheReadTokens] = struct{}{}
+}
+
+// CacheReadTokensCleared returns if the "cache_read_tokens" field was cleared in this mutation.
+func (m *IssueAIAttemptMutation) CacheReadTokensCleared() bool {
+	_, ok := m.clearedFields[issueaiattempt.FieldCacheReadTokens]
+	return ok
+}
+
+// ResetCacheReadTokens resets all changes to the "cache_read_tokens" field.
+func (m *IssueAIAttemptMutation) ResetCacheReadTokens() {
+	m.cache_read_tokens = nil
+	m.addcache_read_tokens = nil
+	delete(m.clearedFields, issueaiattempt.FieldCacheReadTokens)
+}
+
+// SetCacheCreationTokens sets the "cache_creation_tokens" field.
+func (m *IssueAIAttemptMutation) SetCacheCreationTokens(i int64) {
+	m.cache_creation_tokens = &i
+	m.addcache_creation_tokens = nil
+}
+
+// CacheCreationTokens returns the value of the "cache_creation_tokens" field in the mutation.
+func (m *IssueAIAttemptMutation) CacheCreationTokens() (r int64, exists bool) {
+	v := m.cache_creation_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCacheCreationTokens returns the old "cache_creation_tokens" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldCacheCreationTokens(ctx context.Context) (v *int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCacheCreationTokens is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCacheCreationTokens requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCacheCreationTokens: %w", err)
+	}
+	return oldValue.CacheCreationTokens, nil
+}
+
+// AddCacheCreationTokens adds i to the "cache_creation_tokens" field.
+func (m *IssueAIAttemptMutation) AddCacheCreationTokens(i int64) {
+	if m.addcache_creation_tokens != nil {
+		*m.addcache_creation_tokens += i
+	} else {
+		m.addcache_creation_tokens = &i
+	}
+}
+
+// AddedCacheCreationTokens returns the value that was added to the "cache_creation_tokens" field in this mutation.
+func (m *IssueAIAttemptMutation) AddedCacheCreationTokens() (r int64, exists bool) {
+	v := m.addcache_creation_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearCacheCreationTokens clears the value of the "cache_creation_tokens" field.
+func (m *IssueAIAttemptMutation) ClearCacheCreationTokens() {
+	m.cache_creation_tokens = nil
+	m.addcache_creation_tokens = nil
+	m.clearedFields[issueaiattempt.FieldCacheCreationTokens] = struct{}{}
+}
+
+// CacheCreationTokensCleared returns if the "cache_creation_tokens" field was cleared in this mutation.
+func (m *IssueAIAttemptMutation) CacheCreationTokensCleared() bool {
+	_, ok := m.clearedFields[issueaiattempt.FieldCacheCreationTokens]
+	return ok
+}
+
+// ResetCacheCreationTokens resets all changes to the "cache_creation_tokens" field.
+func (m *IssueAIAttemptMutation) ResetCacheCreationTokens() {
+	m.cache_creation_tokens = nil
+	m.addcache_creation_tokens = nil
+	delete(m.clearedFields, issueaiattempt.FieldCacheCreationTokens)
+}
+
+// SetProviderRequestID sets the "provider_request_id" field.
+func (m *IssueAIAttemptMutation) SetProviderRequestID(s string) {
+	m.provider_request_id = &s
+}
+
+// ProviderRequestID returns the value of the "provider_request_id" field in the mutation.
+func (m *IssueAIAttemptMutation) ProviderRequestID() (r string, exists bool) {
+	v := m.provider_request_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProviderRequestID returns the old "provider_request_id" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldProviderRequestID(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProviderRequestID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProviderRequestID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProviderRequestID: %w", err)
+	}
+	return oldValue.ProviderRequestID, nil
+}
+
+// ClearProviderRequestID clears the value of the "provider_request_id" field.
+func (m *IssueAIAttemptMutation) ClearProviderRequestID() {
+	m.provider_request_id = nil
+	m.clearedFields[issueaiattempt.FieldProviderRequestID] = struct{}{}
+}
+
+// ProviderRequestIDCleared returns if the "provider_request_id" field was cleared in this mutation.
+func (m *IssueAIAttemptMutation) ProviderRequestIDCleared() bool {
+	_, ok := m.clearedFields[issueaiattempt.FieldProviderRequestID]
+	return ok
+}
+
+// ResetProviderRequestID resets all changes to the "provider_request_id" field.
+func (m *IssueAIAttemptMutation) ResetProviderRequestID() {
+	m.provider_request_id = nil
+	delete(m.clearedFields, issueaiattempt.FieldProviderRequestID)
+}
+
+// SetFinishReason sets the "finish_reason" field.
+func (m *IssueAIAttemptMutation) SetFinishReason(s string) {
+	m.finish_reason = &s
+}
+
+// FinishReason returns the value of the "finish_reason" field in the mutation.
+func (m *IssueAIAttemptMutation) FinishReason() (r string, exists bool) {
+	v := m.finish_reason
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldFinishReason returns the old "finish_reason" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldFinishReason(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldFinishReason is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldFinishReason requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldFinishReason: %w", err)
+	}
+	return oldValue.FinishReason, nil
+}
+
+// ClearFinishReason clears the value of the "finish_reason" field.
+func (m *IssueAIAttemptMutation) ClearFinishReason() {
+	m.finish_reason = nil
+	m.clearedFields[issueaiattempt.FieldFinishReason] = struct{}{}
+}
+
+// FinishReasonCleared returns if the "finish_reason" field was cleared in this mutation.
+func (m *IssueAIAttemptMutation) FinishReasonCleared() bool {
+	_, ok := m.clearedFields[issueaiattempt.FieldFinishReason]
+	return ok
+}
+
+// ResetFinishReason resets all changes to the "finish_reason" field.
+func (m *IssueAIAttemptMutation) ResetFinishReason() {
+	m.finish_reason = nil
+	delete(m.clearedFields, issueaiattempt.FieldFinishReason)
+}
+
+// SetParseError sets the "parse_error" field.
+func (m *IssueAIAttemptMutation) SetParseError(s string) {
+	m.parse_error = &s
+}
+
+// ParseError returns the value of the "parse_error" field in the mutation.
+func (m *IssueAIAttemptMutation) ParseError() (r string, exists bool) {
+	v := m.parse_error
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldParseError returns the old "parse_error" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldParseError(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldParseError is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldParseError requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldParseError: %w", err)
+	}
+	return oldValue.ParseError, nil
+}
+
+// ClearParseError clears the value of the "parse_error" field.
+func (m *IssueAIAttemptMutation) ClearParseError() {
+	m.parse_error = nil
+	m.clearedFields[issueaiattempt.FieldParseError] = struct{}{}
+}
+
+// ParseErrorCleared returns if the "parse_error" field was cleared in this mutation.
+func (m *IssueAIAttemptMutation) ParseErrorCleared() bool {
+	_, ok := m.clearedFields[issueaiattempt.FieldParseError]
+	return ok
+}
+
+// ResetParseError resets all changes to the "parse_error" field.
+func (m *IssueAIAttemptMutation) ResetParseError() {
+	m.parse_error = nil
+	delete(m.clearedFields, issueaiattempt.FieldParseError)
+}
+
+// SetEventsIncomplete sets the "events_incomplete" field.
+func (m *IssueAIAttemptMutation) SetEventsIncomplete(b bool) {
+	m.events_incomplete = &b
+}
+
+// EventsIncomplete returns the value of the "events_incomplete" field in the mutation.
+func (m *IssueAIAttemptMutation) EventsIncomplete() (r bool, exists bool) {
+	v := m.events_incomplete
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEventsIncomplete returns the old "events_incomplete" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldEventsIncomplete(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEventsIncomplete is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEventsIncomplete requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEventsIncomplete: %w", err)
+	}
+	return oldValue.EventsIncomplete, nil
+}
+
+// ResetEventsIncomplete resets all changes to the "events_incomplete" field.
+func (m *IssueAIAttemptMutation) ResetEventsIncomplete() {
+	m.events_incomplete = nil
+}
+
+// SetStartedAt sets the "started_at" field.
+func (m *IssueAIAttemptMutation) SetStartedAt(t time.Time) {
+	m.started_at = &t
+}
+
+// StartedAt returns the value of the "started_at" field in the mutation.
+func (m *IssueAIAttemptMutation) StartedAt() (r time.Time, exists bool) {
+	v := m.started_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStartedAt returns the old "started_at" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldStartedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStartedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStartedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStartedAt: %w", err)
+	}
+	return oldValue.StartedAt, nil
+}
+
+// ResetStartedAt resets all changes to the "started_at" field.
+func (m *IssueAIAttemptMutation) ResetStartedAt() {
+	m.started_at = nil
+}
+
+// SetFinishedAt sets the "finished_at" field.
+func (m *IssueAIAttemptMutation) SetFinishedAt(t time.Time) {
+	m.finished_at = &t
+}
+
+// FinishedAt returns the value of the "finished_at" field in the mutation.
+func (m *IssueAIAttemptMutation) FinishedAt() (r time.Time, exists bool) {
+	v := m.finished_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldFinishedAt returns the old "finished_at" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldFinishedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldFinishedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldFinishedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldFinishedAt: %w", err)
+	}
+	return oldValue.FinishedAt, nil
+}
+
+// ClearFinishedAt clears the value of the "finished_at" field.
+func (m *IssueAIAttemptMutation) ClearFinishedAt() {
+	m.finished_at = nil
+	m.clearedFields[issueaiattempt.FieldFinishedAt] = struct{}{}
+}
+
+// FinishedAtCleared returns if the "finished_at" field was cleared in this mutation.
+func (m *IssueAIAttemptMutation) FinishedAtCleared() bool {
+	_, ok := m.clearedFields[issueaiattempt.FieldFinishedAt]
+	return ok
+}
+
+// ResetFinishedAt resets all changes to the "finished_at" field.
+func (m *IssueAIAttemptMutation) ResetFinishedAt() {
+	m.finished_at = nil
+	delete(m.clearedFields, issueaiattempt.FieldFinishedAt)
+}
+
+// SetNextRetryAt sets the "next_retry_at" field.
+func (m *IssueAIAttemptMutation) SetNextRetryAt(t time.Time) {
+	m.next_retry_at = &t
+}
+
+// NextRetryAt returns the value of the "next_retry_at" field in the mutation.
+func (m *IssueAIAttemptMutation) NextRetryAt() (r time.Time, exists bool) {
+	v := m.next_retry_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldNextRetryAt returns the old "next_retry_at" field's value of the IssueAIAttempt entity.
+// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptMutation) OldNextRetryAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldNextRetryAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldNextRetryAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldNextRetryAt: %w", err)
+	}
+	return oldValue.NextRetryAt, nil
+}
+
+// ClearNextRetryAt clears the value of the "next_retry_at" field.
+func (m *IssueAIAttemptMutation) ClearNextRetryAt() {
+	m.next_retry_at = nil
+	m.clearedFields[issueaiattempt.FieldNextRetryAt] = struct{}{}
+}
+
+// NextRetryAtCleared returns if the "next_retry_at" field was cleared in this mutation.
+func (m *IssueAIAttemptMutation) NextRetryAtCleared() bool {
+	_, ok := m.clearedFields[issueaiattempt.FieldNextRetryAt]
+	return ok
+}
+
+// ResetNextRetryAt resets all changes to the "next_retry_at" field.
+func (m *IssueAIAttemptMutation) ResetNextRetryAt() {
+	m.next_retry_at = nil
+	delete(m.clearedFields, issueaiattempt.FieldNextRetryAt)
+}
+
+// ClearJob clears the "job" edge to the IssueAIJob entity.
+func (m *IssueAIAttemptMutation) ClearJob() {
+	m.clearedjob = true
+	m.clearedFields[issueaiattempt.FieldJobID] = struct{}{}
+}
+
+// JobCleared reports if the "job" edge to the IssueAIJob entity was cleared.
+func (m *IssueAIAttemptMutation) JobCleared() bool {
+	return m.clearedjob
+}
+
+// JobIDs returns the "job" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// JobID instead. It exists only for internal usage by the builders.
+func (m *IssueAIAttemptMutation) JobIDs() (ids []int) {
+	if id := m.job; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetJob resets all changes to the "job" edge.
+func (m *IssueAIAttemptMutation) ResetJob() {
+	m.job = nil
+	m.clearedjob = false
+}
+
+// AddEventIDs adds the "events" edge to the IssueAIAttemptEvent entity by ids.
+func (m *IssueAIAttemptMutation) AddEventIDs(ids ...int64) {
+	if m.events == nil {
+		m.events = make(map[int64]struct{})
+	}
+	for i := range ids {
+		m.events[ids[i]] = struct{}{}
+	}
+}
+
+// ClearEvents clears the "events" edge to the IssueAIAttemptEvent entity.
+func (m *IssueAIAttemptMutation) ClearEvents() {
+	m.clearedevents = true
+}
+
+// EventsCleared reports if the "events" edge to the IssueAIAttemptEvent entity was cleared.
+func (m *IssueAIAttemptMutation) EventsCleared() bool {
+	return m.clearedevents
+}
+
+// RemoveEventIDs removes the "events" edge to the IssueAIAttemptEvent entity by IDs.
+func (m *IssueAIAttemptMutation) RemoveEventIDs(ids ...int64) {
+	if m.removedevents == nil {
+		m.removedevents = make(map[int64]struct{})
+	}
+	for i := range ids {
+		delete(m.events, ids[i])
+		m.removedevents[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedEvents returns the removed IDs of the "events" edge to the IssueAIAttemptEvent entity.
+func (m *IssueAIAttemptMutation) RemovedEventsIDs() (ids []int64) {
+	for id := range m.removedevents {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// EventsIDs returns the "events" edge IDs in the mutation.
+func (m *IssueAIAttemptMutation) EventsIDs() (ids []int64) {
+	for id := range m.events {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetEvents resets all changes to the "events" edge.
+func (m *IssueAIAttemptMutation) ResetEvents() {
+	m.events = nil
+	m.clearedevents = false
+	m.removedevents = nil
+}
+
+// Where appends a list predicates to the IssueAIAttemptMutation builder.
+func (m *IssueAIAttemptMutation) Where(ps ...predicate.IssueAIAttempt) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the IssueAIAttemptMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *IssueAIAttemptMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.IssueAIAttempt, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *IssueAIAttemptMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *IssueAIAttemptMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (IssueAIAttempt).
+func (m *IssueAIAttemptMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *IssueAIAttemptMutation) Fields() []string {
+	fields := make([]string, 0, 35)
+	if m.job != nil {
+		fields = append(fields, issueaiattempt.FieldJobID)
+	}
+	if m.seq != nil {
+		fields = append(fields, issueaiattempt.FieldSeq)
+	}
+	if m.claim_epoch != nil {
+		fields = append(fields, issueaiattempt.FieldClaimEpoch)
+	}
+	if m.status != nil {
+		fields = append(fields, issueaiattempt.FieldStatus)
+	}
+	if m.error_class != nil {
+		fields = append(fields, issueaiattempt.FieldErrorClass)
+	}
+	if m.error_message != nil {
+		fields = append(fields, issueaiattempt.FieldErrorMessage)
+	}
+	if m.http_status != nil {
+		fields = append(fields, issueaiattempt.FieldHTTPStatus)
+	}
+	if m.system_prompt != nil {
+		fields = append(fields, issueaiattempt.FieldSystemPrompt)
+	}
+	if m.messages != nil {
+		fields = append(fields, issueaiattempt.FieldMessages)
+	}
+	if m.model_params != nil {
+		fields = append(fields, issueaiattempt.FieldModelParams)
+	}
+	if m.provider != nil {
+		fields = append(fields, issueaiattempt.FieldProvider)
+	}
+	if m.model != nil {
+		fields = append(fields, issueaiattempt.FieldModel)
+	}
+	if m.thinking_config != nil {
+		fields = append(fields, issueaiattempt.FieldThinkingConfig)
+	}
+	if m.base_url != nil {
+		fields = append(fields, issueaiattempt.FieldBaseURL)
+	}
+	if m.protocol != nil {
+		fields = append(fields, issueaiattempt.FieldProtocol)
+	}
+	if m.connect_timeout_seconds != nil {
+		fields = append(fields, issueaiattempt.FieldConnectTimeoutSeconds)
+	}
+	if m.total_timeout_seconds != nil {
+		fields = append(fields, issueaiattempt.FieldTotalTimeoutSeconds)
+	}
+	if m.max_response_bytes != nil {
+		fields = append(fields, issueaiattempt.FieldMaxResponseBytes)
+	}
+	if m.response_content != nil {
+		fields = append(fields, issueaiattempt.FieldResponseContent)
+	}
+	if m.response_reasoning != nil {
+		fields = append(fields, issueaiattempt.FieldResponseReasoning)
+	}
+	if m.tool_calls != nil {
+		fields = append(fields, issueaiattempt.FieldToolCalls)
+	}
+	if m.raw_usage != nil {
+		fields = append(fields, issueaiattempt.FieldRawUsage)
+	}
+	if m.input_tokens != nil {
+		fields = append(fields, issueaiattempt.FieldInputTokens)
+	}
+	if m.output_tokens != nil {
+		fields = append(fields, issueaiattempt.FieldOutputTokens)
+	}
+	if m.total_tokens != nil {
+		fields = append(fields, issueaiattempt.FieldTotalTokens)
+	}
+	if m.reasoning_tokens != nil {
+		fields = append(fields, issueaiattempt.FieldReasoningTokens)
+	}
+	if m.cache_read_tokens != nil {
+		fields = append(fields, issueaiattempt.FieldCacheReadTokens)
+	}
+	if m.cache_creation_tokens != nil {
+		fields = append(fields, issueaiattempt.FieldCacheCreationTokens)
+	}
+	if m.provider_request_id != nil {
+		fields = append(fields, issueaiattempt.FieldProviderRequestID)
+	}
+	if m.finish_reason != nil {
+		fields = append(fields, issueaiattempt.FieldFinishReason)
+	}
+	if m.parse_error != nil {
+		fields = append(fields, issueaiattempt.FieldParseError)
+	}
+	if m.events_incomplete != nil {
+		fields = append(fields, issueaiattempt.FieldEventsIncomplete)
+	}
+	if m.started_at != nil {
+		fields = append(fields, issueaiattempt.FieldStartedAt)
+	}
+	if m.finished_at != nil {
+		fields = append(fields, issueaiattempt.FieldFinishedAt)
+	}
+	if m.next_retry_at != nil {
+		fields = append(fields, issueaiattempt.FieldNextRetryAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *IssueAIAttemptMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case issueaiattempt.FieldJobID:
+		return m.JobID()
+	case issueaiattempt.FieldSeq:
+		return m.Seq()
+	case issueaiattempt.FieldClaimEpoch:
+		return m.ClaimEpoch()
+	case issueaiattempt.FieldStatus:
+		return m.Status()
+	case issueaiattempt.FieldErrorClass:
+		return m.ErrorClass()
+	case issueaiattempt.FieldErrorMessage:
+		return m.ErrorMessage()
+	case issueaiattempt.FieldHTTPStatus:
+		return m.HTTPStatus()
+	case issueaiattempt.FieldSystemPrompt:
+		return m.SystemPrompt()
+	case issueaiattempt.FieldMessages:
+		return m.Messages()
+	case issueaiattempt.FieldModelParams:
+		return m.ModelParams()
+	case issueaiattempt.FieldProvider:
+		return m.Provider()
+	case issueaiattempt.FieldModel:
+		return m.Model()
+	case issueaiattempt.FieldThinkingConfig:
+		return m.ThinkingConfig()
+	case issueaiattempt.FieldBaseURL:
+		return m.BaseURL()
+	case issueaiattempt.FieldProtocol:
+		return m.Protocol()
+	case issueaiattempt.FieldConnectTimeoutSeconds:
+		return m.ConnectTimeoutSeconds()
+	case issueaiattempt.FieldTotalTimeoutSeconds:
+		return m.TotalTimeoutSeconds()
+	case issueaiattempt.FieldMaxResponseBytes:
+		return m.MaxResponseBytes()
+	case issueaiattempt.FieldResponseContent:
+		return m.ResponseContent()
+	case issueaiattempt.FieldResponseReasoning:
+		return m.ResponseReasoning()
+	case issueaiattempt.FieldToolCalls:
+		return m.ToolCalls()
+	case issueaiattempt.FieldRawUsage:
+		return m.RawUsage()
+	case issueaiattempt.FieldInputTokens:
+		return m.InputTokens()
+	case issueaiattempt.FieldOutputTokens:
+		return m.OutputTokens()
+	case issueaiattempt.FieldTotalTokens:
+		return m.TotalTokens()
+	case issueaiattempt.FieldReasoningTokens:
+		return m.ReasoningTokens()
+	case issueaiattempt.FieldCacheReadTokens:
+		return m.CacheReadTokens()
+	case issueaiattempt.FieldCacheCreationTokens:
+		return m.CacheCreationTokens()
+	case issueaiattempt.FieldProviderRequestID:
+		return m.ProviderRequestID()
+	case issueaiattempt.FieldFinishReason:
+		return m.FinishReason()
+	case issueaiattempt.FieldParseError:
+		return m.ParseError()
+	case issueaiattempt.FieldEventsIncomplete:
+		return m.EventsIncomplete()
+	case issueaiattempt.FieldStartedAt:
+		return m.StartedAt()
+	case issueaiattempt.FieldFinishedAt:
+		return m.FinishedAt()
+	case issueaiattempt.FieldNextRetryAt:
+		return m.NextRetryAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *IssueAIAttemptMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case issueaiattempt.FieldJobID:
+		return m.OldJobID(ctx)
+	case issueaiattempt.FieldSeq:
+		return m.OldSeq(ctx)
+	case issueaiattempt.FieldClaimEpoch:
+		return m.OldClaimEpoch(ctx)
+	case issueaiattempt.FieldStatus:
+		return m.OldStatus(ctx)
+	case issueaiattempt.FieldErrorClass:
+		return m.OldErrorClass(ctx)
+	case issueaiattempt.FieldErrorMessage:
+		return m.OldErrorMessage(ctx)
+	case issueaiattempt.FieldHTTPStatus:
+		return m.OldHTTPStatus(ctx)
+	case issueaiattempt.FieldSystemPrompt:
+		return m.OldSystemPrompt(ctx)
+	case issueaiattempt.FieldMessages:
+		return m.OldMessages(ctx)
+	case issueaiattempt.FieldModelParams:
+		return m.OldModelParams(ctx)
+	case issueaiattempt.FieldProvider:
+		return m.OldProvider(ctx)
+	case issueaiattempt.FieldModel:
+		return m.OldModel(ctx)
+	case issueaiattempt.FieldThinkingConfig:
+		return m.OldThinkingConfig(ctx)
+	case issueaiattempt.FieldBaseURL:
+		return m.OldBaseURL(ctx)
+	case issueaiattempt.FieldProtocol:
+		return m.OldProtocol(ctx)
+	case issueaiattempt.FieldConnectTimeoutSeconds:
+		return m.OldConnectTimeoutSeconds(ctx)
+	case issueaiattempt.FieldTotalTimeoutSeconds:
+		return m.OldTotalTimeoutSeconds(ctx)
+	case issueaiattempt.FieldMaxResponseBytes:
+		return m.OldMaxResponseBytes(ctx)
+	case issueaiattempt.FieldResponseContent:
+		return m.OldResponseContent(ctx)
+	case issueaiattempt.FieldResponseReasoning:
+		return m.OldResponseReasoning(ctx)
+	case issueaiattempt.FieldToolCalls:
+		return m.OldToolCalls(ctx)
+	case issueaiattempt.FieldRawUsage:
+		return m.OldRawUsage(ctx)
+	case issueaiattempt.FieldInputTokens:
+		return m.OldInputTokens(ctx)
+	case issueaiattempt.FieldOutputTokens:
+		return m.OldOutputTokens(ctx)
+	case issueaiattempt.FieldTotalTokens:
+		return m.OldTotalTokens(ctx)
+	case issueaiattempt.FieldReasoningTokens:
+		return m.OldReasoningTokens(ctx)
+	case issueaiattempt.FieldCacheReadTokens:
+		return m.OldCacheReadTokens(ctx)
+	case issueaiattempt.FieldCacheCreationTokens:
+		return m.OldCacheCreationTokens(ctx)
+	case issueaiattempt.FieldProviderRequestID:
+		return m.OldProviderRequestID(ctx)
+	case issueaiattempt.FieldFinishReason:
+		return m.OldFinishReason(ctx)
+	case issueaiattempt.FieldParseError:
+		return m.OldParseError(ctx)
+	case issueaiattempt.FieldEventsIncomplete:
+		return m.OldEventsIncomplete(ctx)
+	case issueaiattempt.FieldStartedAt:
+		return m.OldStartedAt(ctx)
+	case issueaiattempt.FieldFinishedAt:
+		return m.OldFinishedAt(ctx)
+	case issueaiattempt.FieldNextRetryAt:
+		return m.OldNextRetryAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown IssueAIAttempt field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *IssueAIAttemptMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case issueaiattempt.FieldJobID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetJobID(v)
+		return nil
+	case issueaiattempt.FieldSeq:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSeq(v)
+		return nil
+	case issueaiattempt.FieldClaimEpoch:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClaimEpoch(v)
+		return nil
+	case issueaiattempt.FieldStatus:
+		v, ok := value.(issueaiattempt.Status)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStatus(v)
+		return nil
+	case issueaiattempt.FieldErrorClass:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetErrorClass(v)
+		return nil
+	case issueaiattempt.FieldErrorMessage:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetErrorMessage(v)
+		return nil
+	case issueaiattempt.FieldHTTPStatus:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetHTTPStatus(v)
+		return nil
+	case issueaiattempt.FieldSystemPrompt:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSystemPrompt(v)
+		return nil
+	case issueaiattempt.FieldMessages:
+		v, ok := value.(jsontext.Value)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMessages(v)
+		return nil
+	case issueaiattempt.FieldModelParams:
+		v, ok := value.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetModelParams(v)
+		return nil
+	case issueaiattempt.FieldProvider:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProvider(v)
+		return nil
+	case issueaiattempt.FieldModel:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetModel(v)
+		return nil
+	case issueaiattempt.FieldThinkingConfig:
+		v, ok := value.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetThinkingConfig(v)
+		return nil
+	case issueaiattempt.FieldBaseURL:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBaseURL(v)
+		return nil
+	case issueaiattempt.FieldProtocol:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProtocol(v)
+		return nil
+	case issueaiattempt.FieldConnectTimeoutSeconds:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetConnectTimeoutSeconds(v)
+		return nil
+	case issueaiattempt.FieldTotalTimeoutSeconds:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTotalTimeoutSeconds(v)
+		return nil
+	case issueaiattempt.FieldMaxResponseBytes:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMaxResponseBytes(v)
+		return nil
+	case issueaiattempt.FieldResponseContent:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetResponseContent(v)
+		return nil
+	case issueaiattempt.FieldResponseReasoning:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetResponseReasoning(v)
+		return nil
+	case issueaiattempt.FieldToolCalls:
+		v, ok := value.(jsontext.Value)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetToolCalls(v)
+		return nil
+	case issueaiattempt.FieldRawUsage:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRawUsage(v)
+		return nil
+	case issueaiattempt.FieldInputTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetInputTokens(v)
+		return nil
+	case issueaiattempt.FieldOutputTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOutputTokens(v)
+		return nil
+	case issueaiattempt.FieldTotalTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTotalTokens(v)
+		return nil
+	case issueaiattempt.FieldReasoningTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetReasoningTokens(v)
+		return nil
+	case issueaiattempt.FieldCacheReadTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCacheReadTokens(v)
+		return nil
+	case issueaiattempt.FieldCacheCreationTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCacheCreationTokens(v)
+		return nil
+	case issueaiattempt.FieldProviderRequestID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProviderRequestID(v)
+		return nil
+	case issueaiattempt.FieldFinishReason:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetFinishReason(v)
+		return nil
+	case issueaiattempt.FieldParseError:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetParseError(v)
+		return nil
+	case issueaiattempt.FieldEventsIncomplete:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEventsIncomplete(v)
+		return nil
+	case issueaiattempt.FieldStartedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStartedAt(v)
+		return nil
+	case issueaiattempt.FieldFinishedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetFinishedAt(v)
+		return nil
+	case issueaiattempt.FieldNextRetryAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetNextRetryAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIAttempt field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *IssueAIAttemptMutation) AddedFields() []string {
+	var fields []string
+	if m.addseq != nil {
+		fields = append(fields, issueaiattempt.FieldSeq)
+	}
+	if m.addclaim_epoch != nil {
+		fields = append(fields, issueaiattempt.FieldClaimEpoch)
+	}
+	if m.addhttp_status != nil {
+		fields = append(fields, issueaiattempt.FieldHTTPStatus)
+	}
+	if m.addconnect_timeout_seconds != nil {
+		fields = append(fields, issueaiattempt.FieldConnectTimeoutSeconds)
+	}
+	if m.addtotal_timeout_seconds != nil {
+		fields = append(fields, issueaiattempt.FieldTotalTimeoutSeconds)
+	}
+	if m.addmax_response_bytes != nil {
+		fields = append(fields, issueaiattempt.FieldMaxResponseBytes)
+	}
+	if m.addinput_tokens != nil {
+		fields = append(fields, issueaiattempt.FieldInputTokens)
+	}
+	if m.addoutput_tokens != nil {
+		fields = append(fields, issueaiattempt.FieldOutputTokens)
+	}
+	if m.addtotal_tokens != nil {
+		fields = append(fields, issueaiattempt.FieldTotalTokens)
+	}
+	if m.addreasoning_tokens != nil {
+		fields = append(fields, issueaiattempt.FieldReasoningTokens)
+	}
+	if m.addcache_read_tokens != nil {
+		fields = append(fields, issueaiattempt.FieldCacheReadTokens)
+	}
+	if m.addcache_creation_tokens != nil {
+		fields = append(fields, issueaiattempt.FieldCacheCreationTokens)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *IssueAIAttemptMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case issueaiattempt.FieldSeq:
+		return m.AddedSeq()
+	case issueaiattempt.FieldClaimEpoch:
+		return m.AddedClaimEpoch()
+	case issueaiattempt.FieldHTTPStatus:
+		return m.AddedHTTPStatus()
+	case issueaiattempt.FieldConnectTimeoutSeconds:
+		return m.AddedConnectTimeoutSeconds()
+	case issueaiattempt.FieldTotalTimeoutSeconds:
+		return m.AddedTotalTimeoutSeconds()
+	case issueaiattempt.FieldMaxResponseBytes:
+		return m.AddedMaxResponseBytes()
+	case issueaiattempt.FieldInputTokens:
+		return m.AddedInputTokens()
+	case issueaiattempt.FieldOutputTokens:
+		return m.AddedOutputTokens()
+	case issueaiattempt.FieldTotalTokens:
+		return m.AddedTotalTokens()
+	case issueaiattempt.FieldReasoningTokens:
+		return m.AddedReasoningTokens()
+	case issueaiattempt.FieldCacheReadTokens:
+		return m.AddedCacheReadTokens()
+	case issueaiattempt.FieldCacheCreationTokens:
+		return m.AddedCacheCreationTokens()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *IssueAIAttemptMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case issueaiattempt.FieldSeq:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSeq(v)
+		return nil
+	case issueaiattempt.FieldClaimEpoch:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddClaimEpoch(v)
+		return nil
+	case issueaiattempt.FieldHTTPStatus:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddHTTPStatus(v)
+		return nil
+	case issueaiattempt.FieldConnectTimeoutSeconds:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddConnectTimeoutSeconds(v)
+		return nil
+	case issueaiattempt.FieldTotalTimeoutSeconds:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddTotalTimeoutSeconds(v)
+		return nil
+	case issueaiattempt.FieldMaxResponseBytes:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddMaxResponseBytes(v)
+		return nil
+	case issueaiattempt.FieldInputTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddInputTokens(v)
+		return nil
+	case issueaiattempt.FieldOutputTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddOutputTokens(v)
+		return nil
+	case issueaiattempt.FieldTotalTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddTotalTokens(v)
+		return nil
+	case issueaiattempt.FieldReasoningTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddReasoningTokens(v)
+		return nil
+	case issueaiattempt.FieldCacheReadTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCacheReadTokens(v)
+		return nil
+	case issueaiattempt.FieldCacheCreationTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCacheCreationTokens(v)
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIAttempt numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *IssueAIAttemptMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(issueaiattempt.FieldErrorClass) {
+		fields = append(fields, issueaiattempt.FieldErrorClass)
+	}
+	if m.FieldCleared(issueaiattempt.FieldErrorMessage) {
+		fields = append(fields, issueaiattempt.FieldErrorMessage)
+	}
+	if m.FieldCleared(issueaiattempt.FieldHTTPStatus) {
+		fields = append(fields, issueaiattempt.FieldHTTPStatus)
+	}
+	if m.FieldCleared(issueaiattempt.FieldThinkingConfig) {
+		fields = append(fields, issueaiattempt.FieldThinkingConfig)
+	}
+	if m.FieldCleared(issueaiattempt.FieldResponseContent) {
+		fields = append(fields, issueaiattempt.FieldResponseContent)
+	}
+	if m.FieldCleared(issueaiattempt.FieldResponseReasoning) {
+		fields = append(fields, issueaiattempt.FieldResponseReasoning)
+	}
+	if m.FieldCleared(issueaiattempt.FieldToolCalls) {
+		fields = append(fields, issueaiattempt.FieldToolCalls)
+	}
+	if m.FieldCleared(issueaiattempt.FieldRawUsage) {
+		fields = append(fields, issueaiattempt.FieldRawUsage)
+	}
+	if m.FieldCleared(issueaiattempt.FieldInputTokens) {
+		fields = append(fields, issueaiattempt.FieldInputTokens)
+	}
+	if m.FieldCleared(issueaiattempt.FieldOutputTokens) {
+		fields = append(fields, issueaiattempt.FieldOutputTokens)
+	}
+	if m.FieldCleared(issueaiattempt.FieldTotalTokens) {
+		fields = append(fields, issueaiattempt.FieldTotalTokens)
+	}
+	if m.FieldCleared(issueaiattempt.FieldReasoningTokens) {
+		fields = append(fields, issueaiattempt.FieldReasoningTokens)
+	}
+	if m.FieldCleared(issueaiattempt.FieldCacheReadTokens) {
+		fields = append(fields, issueaiattempt.FieldCacheReadTokens)
+	}
+	if m.FieldCleared(issueaiattempt.FieldCacheCreationTokens) {
+		fields = append(fields, issueaiattempt.FieldCacheCreationTokens)
+	}
+	if m.FieldCleared(issueaiattempt.FieldProviderRequestID) {
+		fields = append(fields, issueaiattempt.FieldProviderRequestID)
+	}
+	if m.FieldCleared(issueaiattempt.FieldFinishReason) {
+		fields = append(fields, issueaiattempt.FieldFinishReason)
+	}
+	if m.FieldCleared(issueaiattempt.FieldParseError) {
+		fields = append(fields, issueaiattempt.FieldParseError)
+	}
+	if m.FieldCleared(issueaiattempt.FieldFinishedAt) {
+		fields = append(fields, issueaiattempt.FieldFinishedAt)
+	}
+	if m.FieldCleared(issueaiattempt.FieldNextRetryAt) {
+		fields = append(fields, issueaiattempt.FieldNextRetryAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *IssueAIAttemptMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *IssueAIAttemptMutation) ClearField(name string) error {
+	switch name {
+	case issueaiattempt.FieldErrorClass:
+		m.ClearErrorClass()
+		return nil
+	case issueaiattempt.FieldErrorMessage:
+		m.ClearErrorMessage()
+		return nil
+	case issueaiattempt.FieldHTTPStatus:
+		m.ClearHTTPStatus()
+		return nil
+	case issueaiattempt.FieldThinkingConfig:
+		m.ClearThinkingConfig()
+		return nil
+	case issueaiattempt.FieldResponseContent:
+		m.ClearResponseContent()
+		return nil
+	case issueaiattempt.FieldResponseReasoning:
+		m.ClearResponseReasoning()
+		return nil
+	case issueaiattempt.FieldToolCalls:
+		m.ClearToolCalls()
+		return nil
+	case issueaiattempt.FieldRawUsage:
+		m.ClearRawUsage()
+		return nil
+	case issueaiattempt.FieldInputTokens:
+		m.ClearInputTokens()
+		return nil
+	case issueaiattempt.FieldOutputTokens:
+		m.ClearOutputTokens()
+		return nil
+	case issueaiattempt.FieldTotalTokens:
+		m.ClearTotalTokens()
+		return nil
+	case issueaiattempt.FieldReasoningTokens:
+		m.ClearReasoningTokens()
+		return nil
+	case issueaiattempt.FieldCacheReadTokens:
+		m.ClearCacheReadTokens()
+		return nil
+	case issueaiattempt.FieldCacheCreationTokens:
+		m.ClearCacheCreationTokens()
+		return nil
+	case issueaiattempt.FieldProviderRequestID:
+		m.ClearProviderRequestID()
+		return nil
+	case issueaiattempt.FieldFinishReason:
+		m.ClearFinishReason()
+		return nil
+	case issueaiattempt.FieldParseError:
+		m.ClearParseError()
+		return nil
+	case issueaiattempt.FieldFinishedAt:
+		m.ClearFinishedAt()
+		return nil
+	case issueaiattempt.FieldNextRetryAt:
+		m.ClearNextRetryAt()
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIAttempt nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *IssueAIAttemptMutation) ResetField(name string) error {
+	switch name {
+	case issueaiattempt.FieldJobID:
+		m.ResetJobID()
+		return nil
+	case issueaiattempt.FieldSeq:
+		m.ResetSeq()
+		return nil
+	case issueaiattempt.FieldClaimEpoch:
+		m.ResetClaimEpoch()
+		return nil
+	case issueaiattempt.FieldStatus:
+		m.ResetStatus()
+		return nil
+	case issueaiattempt.FieldErrorClass:
+		m.ResetErrorClass()
+		return nil
+	case issueaiattempt.FieldErrorMessage:
+		m.ResetErrorMessage()
+		return nil
+	case issueaiattempt.FieldHTTPStatus:
+		m.ResetHTTPStatus()
+		return nil
+	case issueaiattempt.FieldSystemPrompt:
+		m.ResetSystemPrompt()
+		return nil
+	case issueaiattempt.FieldMessages:
+		m.ResetMessages()
+		return nil
+	case issueaiattempt.FieldModelParams:
+		m.ResetModelParams()
+		return nil
+	case issueaiattempt.FieldProvider:
+		m.ResetProvider()
+		return nil
+	case issueaiattempt.FieldModel:
+		m.ResetModel()
+		return nil
+	case issueaiattempt.FieldThinkingConfig:
+		m.ResetThinkingConfig()
+		return nil
+	case issueaiattempt.FieldBaseURL:
+		m.ResetBaseURL()
+		return nil
+	case issueaiattempt.FieldProtocol:
+		m.ResetProtocol()
+		return nil
+	case issueaiattempt.FieldConnectTimeoutSeconds:
+		m.ResetConnectTimeoutSeconds()
+		return nil
+	case issueaiattempt.FieldTotalTimeoutSeconds:
+		m.ResetTotalTimeoutSeconds()
+		return nil
+	case issueaiattempt.FieldMaxResponseBytes:
+		m.ResetMaxResponseBytes()
+		return nil
+	case issueaiattempt.FieldResponseContent:
+		m.ResetResponseContent()
+		return nil
+	case issueaiattempt.FieldResponseReasoning:
+		m.ResetResponseReasoning()
+		return nil
+	case issueaiattempt.FieldToolCalls:
+		m.ResetToolCalls()
+		return nil
+	case issueaiattempt.FieldRawUsage:
+		m.ResetRawUsage()
+		return nil
+	case issueaiattempt.FieldInputTokens:
+		m.ResetInputTokens()
+		return nil
+	case issueaiattempt.FieldOutputTokens:
+		m.ResetOutputTokens()
+		return nil
+	case issueaiattempt.FieldTotalTokens:
+		m.ResetTotalTokens()
+		return nil
+	case issueaiattempt.FieldReasoningTokens:
+		m.ResetReasoningTokens()
+		return nil
+	case issueaiattempt.FieldCacheReadTokens:
+		m.ResetCacheReadTokens()
+		return nil
+	case issueaiattempt.FieldCacheCreationTokens:
+		m.ResetCacheCreationTokens()
+		return nil
+	case issueaiattempt.FieldProviderRequestID:
+		m.ResetProviderRequestID()
+		return nil
+	case issueaiattempt.FieldFinishReason:
+		m.ResetFinishReason()
+		return nil
+	case issueaiattempt.FieldParseError:
+		m.ResetParseError()
+		return nil
+	case issueaiattempt.FieldEventsIncomplete:
+		m.ResetEventsIncomplete()
+		return nil
+	case issueaiattempt.FieldStartedAt:
+		m.ResetStartedAt()
+		return nil
+	case issueaiattempt.FieldFinishedAt:
+		m.ResetFinishedAt()
+		return nil
+	case issueaiattempt.FieldNextRetryAt:
+		m.ResetNextRetryAt()
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIAttempt field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *IssueAIAttemptMutation) AddedEdges() []string {
+	edges := make([]string, 0, 2)
+	if m.job != nil {
+		edges = append(edges, issueaiattempt.EdgeJob)
+	}
+	if m.events != nil {
+		edges = append(edges, issueaiattempt.EdgeEvents)
+	}
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *IssueAIAttemptMutation) AddedIDs(name string) []ent.Value {
+	switch name {
+	case issueaiattempt.EdgeJob:
+		if id := m.job; id != nil {
+			return []ent.Value{*id}
+		}
+	case issueaiattempt.EdgeEvents:
+		ids := make([]ent.Value, 0, len(m.events))
+		for id := range m.events {
+			ids = append(ids, id)
+		}
+		return ids
+	}
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *IssueAIAttemptMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 2)
+	if m.removedevents != nil {
+		edges = append(edges, issueaiattempt.EdgeEvents)
+	}
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *IssueAIAttemptMutation) RemovedIDs(name string) []ent.Value {
+	switch name {
+	case issueaiattempt.EdgeEvents:
+		ids := make([]ent.Value, 0, len(m.removedevents))
+		for id := range m.removedevents {
+			ids = append(ids, id)
+		}
+		return ids
+	}
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *IssueAIAttemptMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 2)
+	if m.clearedjob {
+		edges = append(edges, issueaiattempt.EdgeJob)
+	}
+	if m.clearedevents {
+		edges = append(edges, issueaiattempt.EdgeEvents)
+	}
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *IssueAIAttemptMutation) EdgeCleared(name string) bool {
+	switch name {
+	case issueaiattempt.EdgeJob:
+		return m.clearedjob
+	case issueaiattempt.EdgeEvents:
+		return m.clearedevents
+	}
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *IssueAIAttemptMutation) ClearEdge(name string) error {
+	switch name {
+	case issueaiattempt.EdgeJob:
+		m.ClearJob()
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIAttempt unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *IssueAIAttemptMutation) ResetEdge(name string) error {
+	switch name {
+	case issueaiattempt.EdgeJob:
+		m.ResetJob()
+		return nil
+	case issueaiattempt.EdgeEvents:
+		m.ResetEvents()
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIAttempt edge %s", name)
+}
+
+// IssueAIAttemptEventMutation represents an operation that mutates the IssueAIAttemptEvent nodes in the graph.
+type IssueAIAttemptEventMutation struct {
+	config
+	op             Op
+	typ            string
+	id             *int64
+	seq            *int
+	addseq         *int
+	kind           *issueaiattemptevent.Kind
+	data           *string
+	created_at     *time.Time
+	clearedFields  map[string]struct{}
+	attempt        *int
+	clearedattempt bool
+	done           bool
+	oldValue       func(context.Context) (*IssueAIAttemptEvent, error)
+	predicates     []predicate.IssueAIAttemptEvent
+}
+
+var _ ent.Mutation = (*IssueAIAttemptEventMutation)(nil)
+
+// issueaiattempteventOption allows management of the mutation configuration using functional options.
+type issueaiattempteventOption func(*IssueAIAttemptEventMutation)
+
+// newIssueAIAttemptEventMutation creates new mutation for the IssueAIAttemptEvent entity.
+func newIssueAIAttemptEventMutation(c config, op Op, opts ...issueaiattempteventOption) *IssueAIAttemptEventMutation {
+	m := &IssueAIAttemptEventMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeIssueAIAttemptEvent,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withIssueAIAttemptEventID sets the ID field of the mutation.
+func withIssueAIAttemptEventID(id int64) issueaiattempteventOption {
+	return func(m *IssueAIAttemptEventMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *IssueAIAttemptEvent
+		)
+		m.oldValue = func(ctx context.Context) (*IssueAIAttemptEvent, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().IssueAIAttemptEvent.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withIssueAIAttemptEvent sets the old IssueAIAttemptEvent of the mutation.
+func withIssueAIAttemptEvent(node *IssueAIAttemptEvent) issueaiattempteventOption {
+	return func(m *IssueAIAttemptEventMutation) {
+		m.oldValue = func(context.Context) (*IssueAIAttemptEvent, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m IssueAIAttemptEventMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m IssueAIAttemptEventMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of IssueAIAttemptEvent entities.
+func (m *IssueAIAttemptEventMutation) SetID(id int64) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *IssueAIAttemptEventMutation) ID() (id int64, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *IssueAIAttemptEventMutation) IDs(ctx context.Context) ([]int64, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int64{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().IssueAIAttemptEvent.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetAttemptID sets the "attempt_id" field.
+func (m *IssueAIAttemptEventMutation) SetAttemptID(i int) {
+	m.attempt = &i
+}
+
+// AttemptID returns the value of the "attempt_id" field in the mutation.
+func (m *IssueAIAttemptEventMutation) AttemptID() (r int, exists bool) {
+	v := m.attempt
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAttemptID returns the old "attempt_id" field's value of the IssueAIAttemptEvent entity.
+// If the IssueAIAttemptEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptEventMutation) OldAttemptID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAttemptID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAttemptID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAttemptID: %w", err)
+	}
+	return oldValue.AttemptID, nil
+}
+
+// ResetAttemptID resets all changes to the "attempt_id" field.
+func (m *IssueAIAttemptEventMutation) ResetAttemptID() {
+	m.attempt = nil
+}
+
+// SetSeq sets the "seq" field.
+func (m *IssueAIAttemptEventMutation) SetSeq(i int) {
+	m.seq = &i
+	m.addseq = nil
+}
+
+// Seq returns the value of the "seq" field in the mutation.
+func (m *IssueAIAttemptEventMutation) Seq() (r int, exists bool) {
+	v := m.seq
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSeq returns the old "seq" field's value of the IssueAIAttemptEvent entity.
+// If the IssueAIAttemptEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptEventMutation) OldSeq(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSeq is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSeq requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSeq: %w", err)
+	}
+	return oldValue.Seq, nil
+}
+
+// AddSeq adds i to the "seq" field.
+func (m *IssueAIAttemptEventMutation) AddSeq(i int) {
+	if m.addseq != nil {
+		*m.addseq += i
+	} else {
+		m.addseq = &i
+	}
+}
+
+// AddedSeq returns the value that was added to the "seq" field in this mutation.
+func (m *IssueAIAttemptEventMutation) AddedSeq() (r int, exists bool) {
+	v := m.addseq
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetSeq resets all changes to the "seq" field.
+func (m *IssueAIAttemptEventMutation) ResetSeq() {
+	m.seq = nil
+	m.addseq = nil
+}
+
+// SetKind sets the "kind" field.
+func (m *IssueAIAttemptEventMutation) SetKind(i issueaiattemptevent.Kind) {
+	m.kind = &i
+}
+
+// Kind returns the value of the "kind" field in the mutation.
+func (m *IssueAIAttemptEventMutation) Kind() (r issueaiattemptevent.Kind, exists bool) {
+	v := m.kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldKind returns the old "kind" field's value of the IssueAIAttemptEvent entity.
+// If the IssueAIAttemptEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptEventMutation) OldKind(ctx context.Context) (v issueaiattemptevent.Kind, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldKind: %w", err)
+	}
+	return oldValue.Kind, nil
+}
+
+// ResetKind resets all changes to the "kind" field.
+func (m *IssueAIAttemptEventMutation) ResetKind() {
+	m.kind = nil
+}
+
+// SetData sets the "data" field.
+func (m *IssueAIAttemptEventMutation) SetData(s string) {
+	m.data = &s
+}
+
+// Data returns the value of the "data" field in the mutation.
+func (m *IssueAIAttemptEventMutation) Data() (r string, exists bool) {
+	v := m.data
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldData returns the old "data" field's value of the IssueAIAttemptEvent entity.
+// If the IssueAIAttemptEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptEventMutation) OldData(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldData is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldData requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldData: %w", err)
+	}
+	return oldValue.Data, nil
+}
+
+// ResetData resets all changes to the "data" field.
+func (m *IssueAIAttemptEventMutation) ResetData() {
+	m.data = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *IssueAIAttemptEventMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *IssueAIAttemptEventMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the IssueAIAttemptEvent entity.
+// If the IssueAIAttemptEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIAttemptEventMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *IssueAIAttemptEventMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// ClearAttempt clears the "attempt" edge to the IssueAIAttempt entity.
+func (m *IssueAIAttemptEventMutation) ClearAttempt() {
+	m.clearedattempt = true
+	m.clearedFields[issueaiattemptevent.FieldAttemptID] = struct{}{}
+}
+
+// AttemptCleared reports if the "attempt" edge to the IssueAIAttempt entity was cleared.
+func (m *IssueAIAttemptEventMutation) AttemptCleared() bool {
+	return m.clearedattempt
+}
+
+// AttemptIDs returns the "attempt" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// AttemptID instead. It exists only for internal usage by the builders.
+func (m *IssueAIAttemptEventMutation) AttemptIDs() (ids []int) {
+	if id := m.attempt; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetAttempt resets all changes to the "attempt" edge.
+func (m *IssueAIAttemptEventMutation) ResetAttempt() {
+	m.attempt = nil
+	m.clearedattempt = false
+}
+
+// Where appends a list predicates to the IssueAIAttemptEventMutation builder.
+func (m *IssueAIAttemptEventMutation) Where(ps ...predicate.IssueAIAttemptEvent) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the IssueAIAttemptEventMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *IssueAIAttemptEventMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.IssueAIAttemptEvent, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *IssueAIAttemptEventMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *IssueAIAttemptEventMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (IssueAIAttemptEvent).
+func (m *IssueAIAttemptEventMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *IssueAIAttemptEventMutation) Fields() []string {
+	fields := make([]string, 0, 5)
+	if m.attempt != nil {
+		fields = append(fields, issueaiattemptevent.FieldAttemptID)
+	}
+	if m.seq != nil {
+		fields = append(fields, issueaiattemptevent.FieldSeq)
+	}
+	if m.kind != nil {
+		fields = append(fields, issueaiattemptevent.FieldKind)
+	}
+	if m.data != nil {
+		fields = append(fields, issueaiattemptevent.FieldData)
+	}
+	if m.created_at != nil {
+		fields = append(fields, issueaiattemptevent.FieldCreatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *IssueAIAttemptEventMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case issueaiattemptevent.FieldAttemptID:
+		return m.AttemptID()
+	case issueaiattemptevent.FieldSeq:
+		return m.Seq()
+	case issueaiattemptevent.FieldKind:
+		return m.Kind()
+	case issueaiattemptevent.FieldData:
+		return m.Data()
+	case issueaiattemptevent.FieldCreatedAt:
+		return m.CreatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *IssueAIAttemptEventMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case issueaiattemptevent.FieldAttemptID:
+		return m.OldAttemptID(ctx)
+	case issueaiattemptevent.FieldSeq:
+		return m.OldSeq(ctx)
+	case issueaiattemptevent.FieldKind:
+		return m.OldKind(ctx)
+	case issueaiattemptevent.FieldData:
+		return m.OldData(ctx)
+	case issueaiattemptevent.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown IssueAIAttemptEvent field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *IssueAIAttemptEventMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case issueaiattemptevent.FieldAttemptID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAttemptID(v)
+		return nil
+	case issueaiattemptevent.FieldSeq:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSeq(v)
+		return nil
+	case issueaiattemptevent.FieldKind:
+		v, ok := value.(issueaiattemptevent.Kind)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetKind(v)
+		return nil
+	case issueaiattemptevent.FieldData:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetData(v)
+		return nil
+	case issueaiattemptevent.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIAttemptEvent field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *IssueAIAttemptEventMutation) AddedFields() []string {
+	var fields []string
+	if m.addseq != nil {
+		fields = append(fields, issueaiattemptevent.FieldSeq)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *IssueAIAttemptEventMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case issueaiattemptevent.FieldSeq:
+		return m.AddedSeq()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *IssueAIAttemptEventMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case issueaiattemptevent.FieldSeq:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSeq(v)
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIAttemptEvent numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *IssueAIAttemptEventMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *IssueAIAttemptEventMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *IssueAIAttemptEventMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown IssueAIAttemptEvent nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *IssueAIAttemptEventMutation) ResetField(name string) error {
+	switch name {
+	case issueaiattemptevent.FieldAttemptID:
+		m.ResetAttemptID()
+		return nil
+	case issueaiattemptevent.FieldSeq:
+		m.ResetSeq()
+		return nil
+	case issueaiattemptevent.FieldKind:
+		m.ResetKind()
+		return nil
+	case issueaiattemptevent.FieldData:
+		m.ResetData()
+		return nil
+	case issueaiattemptevent.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIAttemptEvent field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *IssueAIAttemptEventMutation) AddedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.attempt != nil {
+		edges = append(edges, issueaiattemptevent.EdgeAttempt)
+	}
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *IssueAIAttemptEventMutation) AddedIDs(name string) []ent.Value {
+	switch name {
+	case issueaiattemptevent.EdgeAttempt:
+		if id := m.attempt; id != nil {
+			return []ent.Value{*id}
+		}
+	}
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *IssueAIAttemptEventMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 1)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *IssueAIAttemptEventMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *IssueAIAttemptEventMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.clearedattempt {
+		edges = append(edges, issueaiattemptevent.EdgeAttempt)
+	}
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *IssueAIAttemptEventMutation) EdgeCleared(name string) bool {
+	switch name {
+	case issueaiattemptevent.EdgeAttempt:
+		return m.clearedattempt
+	}
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *IssueAIAttemptEventMutation) ClearEdge(name string) error {
+	switch name {
+	case issueaiattemptevent.EdgeAttempt:
+		m.ClearAttempt()
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIAttemptEvent unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *IssueAIAttemptEventMutation) ResetEdge(name string) error {
+	switch name {
+	case issueaiattemptevent.EdgeAttempt:
+		m.ResetAttempt()
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIAttemptEvent edge %s", name)
+}
+
+// IssueAIContextSnapshotMutation represents an operation that mutates the IssueAIContextSnapshot nodes in the graph.
+type IssueAIContextSnapshotMutation struct {
+	config
+	op                      Op
+	typ                     string
+	id                      *int
+	context_text            *string
+	digest                  *string
+	omission_manifest       *jsontext.Value
+	appendomission_manifest jsontext.Value
+	context_bytes           *int
+	addcontext_bytes        *int
+	created_at              *time.Time
+	clearedFields           map[string]struct{}
+	job                     *int
+	clearedjob              bool
+	done                    bool
+	oldValue                func(context.Context) (*IssueAIContextSnapshot, error)
+	predicates              []predicate.IssueAIContextSnapshot
+}
+
+var _ ent.Mutation = (*IssueAIContextSnapshotMutation)(nil)
+
+// issueaicontextsnapshotOption allows management of the mutation configuration using functional options.
+type issueaicontextsnapshotOption func(*IssueAIContextSnapshotMutation)
+
+// newIssueAIContextSnapshotMutation creates new mutation for the IssueAIContextSnapshot entity.
+func newIssueAIContextSnapshotMutation(c config, op Op, opts ...issueaicontextsnapshotOption) *IssueAIContextSnapshotMutation {
+	m := &IssueAIContextSnapshotMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeIssueAIContextSnapshot,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withIssueAIContextSnapshotID sets the ID field of the mutation.
+func withIssueAIContextSnapshotID(id int) issueaicontextsnapshotOption {
+	return func(m *IssueAIContextSnapshotMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *IssueAIContextSnapshot
+		)
+		m.oldValue = func(ctx context.Context) (*IssueAIContextSnapshot, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().IssueAIContextSnapshot.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withIssueAIContextSnapshot sets the old IssueAIContextSnapshot of the mutation.
+func withIssueAIContextSnapshot(node *IssueAIContextSnapshot) issueaicontextsnapshotOption {
+	return func(m *IssueAIContextSnapshotMutation) {
+		m.oldValue = func(context.Context) (*IssueAIContextSnapshot, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m IssueAIContextSnapshotMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m IssueAIContextSnapshotMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *IssueAIContextSnapshotMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *IssueAIContextSnapshotMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().IssueAIContextSnapshot.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetJobID sets the "job_id" field.
+func (m *IssueAIContextSnapshotMutation) SetJobID(i int) {
+	m.job = &i
+}
+
+// JobID returns the value of the "job_id" field in the mutation.
+func (m *IssueAIContextSnapshotMutation) JobID() (r int, exists bool) {
+	v := m.job
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldJobID returns the old "job_id" field's value of the IssueAIContextSnapshot entity.
+// If the IssueAIContextSnapshot object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIContextSnapshotMutation) OldJobID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldJobID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldJobID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldJobID: %w", err)
+	}
+	return oldValue.JobID, nil
+}
+
+// ResetJobID resets all changes to the "job_id" field.
+func (m *IssueAIContextSnapshotMutation) ResetJobID() {
+	m.job = nil
+}
+
+// SetContextText sets the "context_text" field.
+func (m *IssueAIContextSnapshotMutation) SetContextText(s string) {
+	m.context_text = &s
+}
+
+// ContextText returns the value of the "context_text" field in the mutation.
+func (m *IssueAIContextSnapshotMutation) ContextText() (r string, exists bool) {
+	v := m.context_text
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldContextText returns the old "context_text" field's value of the IssueAIContextSnapshot entity.
+// If the IssueAIContextSnapshot object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIContextSnapshotMutation) OldContextText(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldContextText is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldContextText requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldContextText: %w", err)
+	}
+	return oldValue.ContextText, nil
+}
+
+// ResetContextText resets all changes to the "context_text" field.
+func (m *IssueAIContextSnapshotMutation) ResetContextText() {
+	m.context_text = nil
+}
+
+// SetDigest sets the "digest" field.
+func (m *IssueAIContextSnapshotMutation) SetDigest(s string) {
+	m.digest = &s
+}
+
+// Digest returns the value of the "digest" field in the mutation.
+func (m *IssueAIContextSnapshotMutation) Digest() (r string, exists bool) {
+	v := m.digest
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDigest returns the old "digest" field's value of the IssueAIContextSnapshot entity.
+// If the IssueAIContextSnapshot object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIContextSnapshotMutation) OldDigest(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDigest is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDigest requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDigest: %w", err)
+	}
+	return oldValue.Digest, nil
+}
+
+// ResetDigest resets all changes to the "digest" field.
+func (m *IssueAIContextSnapshotMutation) ResetDigest() {
+	m.digest = nil
+}
+
+// SetOmissionManifest sets the "omission_manifest" field.
+func (m *IssueAIContextSnapshotMutation) SetOmissionManifest(j jsontext.Value) {
+	m.omission_manifest = &j
+	m.appendomission_manifest = nil
+}
+
+// OmissionManifest returns the value of the "omission_manifest" field in the mutation.
+func (m *IssueAIContextSnapshotMutation) OmissionManifest() (r jsontext.Value, exists bool) {
+	v := m.omission_manifest
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOmissionManifest returns the old "omission_manifest" field's value of the IssueAIContextSnapshot entity.
+// If the IssueAIContextSnapshot object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIContextSnapshotMutation) OldOmissionManifest(ctx context.Context) (v jsontext.Value, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOmissionManifest is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOmissionManifest requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOmissionManifest: %w", err)
+	}
+	return oldValue.OmissionManifest, nil
+}
+
+// AppendOmissionManifest adds j to the "omission_manifest" field.
+func (m *IssueAIContextSnapshotMutation) AppendOmissionManifest(j jsontext.Value) {
+	m.appendomission_manifest = append(m.appendomission_manifest, j...)
+}
+
+// AppendedOmissionManifest returns the list of values that were appended to the "omission_manifest" field in this mutation.
+func (m *IssueAIContextSnapshotMutation) AppendedOmissionManifest() (jsontext.Value, bool) {
+	if len(m.appendomission_manifest) == 0 {
+		return nil, false
+	}
+	return m.appendomission_manifest, true
+}
+
+// ResetOmissionManifest resets all changes to the "omission_manifest" field.
+func (m *IssueAIContextSnapshotMutation) ResetOmissionManifest() {
+	m.omission_manifest = nil
+	m.appendomission_manifest = nil
+}
+
+// SetContextBytes sets the "context_bytes" field.
+func (m *IssueAIContextSnapshotMutation) SetContextBytes(i int) {
+	m.context_bytes = &i
+	m.addcontext_bytes = nil
+}
+
+// ContextBytes returns the value of the "context_bytes" field in the mutation.
+func (m *IssueAIContextSnapshotMutation) ContextBytes() (r int, exists bool) {
+	v := m.context_bytes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldContextBytes returns the old "context_bytes" field's value of the IssueAIContextSnapshot entity.
+// If the IssueAIContextSnapshot object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIContextSnapshotMutation) OldContextBytes(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldContextBytes is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldContextBytes requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldContextBytes: %w", err)
+	}
+	return oldValue.ContextBytes, nil
+}
+
+// AddContextBytes adds i to the "context_bytes" field.
+func (m *IssueAIContextSnapshotMutation) AddContextBytes(i int) {
+	if m.addcontext_bytes != nil {
+		*m.addcontext_bytes += i
+	} else {
+		m.addcontext_bytes = &i
+	}
+}
+
+// AddedContextBytes returns the value that was added to the "context_bytes" field in this mutation.
+func (m *IssueAIContextSnapshotMutation) AddedContextBytes() (r int, exists bool) {
+	v := m.addcontext_bytes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetContextBytes resets all changes to the "context_bytes" field.
+func (m *IssueAIContextSnapshotMutation) ResetContextBytes() {
+	m.context_bytes = nil
+	m.addcontext_bytes = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *IssueAIContextSnapshotMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *IssueAIContextSnapshotMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the IssueAIContextSnapshot entity.
+// If the IssueAIContextSnapshot object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIContextSnapshotMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *IssueAIContextSnapshotMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// ClearJob clears the "job" edge to the IssueAIJob entity.
+func (m *IssueAIContextSnapshotMutation) ClearJob() {
+	m.clearedjob = true
+	m.clearedFields[issueaicontextsnapshot.FieldJobID] = struct{}{}
+}
+
+// JobCleared reports if the "job" edge to the IssueAIJob entity was cleared.
+func (m *IssueAIContextSnapshotMutation) JobCleared() bool {
+	return m.clearedjob
+}
+
+// JobIDs returns the "job" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// JobID instead. It exists only for internal usage by the builders.
+func (m *IssueAIContextSnapshotMutation) JobIDs() (ids []int) {
+	if id := m.job; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetJob resets all changes to the "job" edge.
+func (m *IssueAIContextSnapshotMutation) ResetJob() {
+	m.job = nil
+	m.clearedjob = false
+}
+
+// Where appends a list predicates to the IssueAIContextSnapshotMutation builder.
+func (m *IssueAIContextSnapshotMutation) Where(ps ...predicate.IssueAIContextSnapshot) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the IssueAIContextSnapshotMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *IssueAIContextSnapshotMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.IssueAIContextSnapshot, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *IssueAIContextSnapshotMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *IssueAIContextSnapshotMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (IssueAIContextSnapshot).
+func (m *IssueAIContextSnapshotMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *IssueAIContextSnapshotMutation) Fields() []string {
+	fields := make([]string, 0, 6)
+	if m.job != nil {
+		fields = append(fields, issueaicontextsnapshot.FieldJobID)
+	}
+	if m.context_text != nil {
+		fields = append(fields, issueaicontextsnapshot.FieldContextText)
+	}
+	if m.digest != nil {
+		fields = append(fields, issueaicontextsnapshot.FieldDigest)
+	}
+	if m.omission_manifest != nil {
+		fields = append(fields, issueaicontextsnapshot.FieldOmissionManifest)
+	}
+	if m.context_bytes != nil {
+		fields = append(fields, issueaicontextsnapshot.FieldContextBytes)
+	}
+	if m.created_at != nil {
+		fields = append(fields, issueaicontextsnapshot.FieldCreatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *IssueAIContextSnapshotMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case issueaicontextsnapshot.FieldJobID:
+		return m.JobID()
+	case issueaicontextsnapshot.FieldContextText:
+		return m.ContextText()
+	case issueaicontextsnapshot.FieldDigest:
+		return m.Digest()
+	case issueaicontextsnapshot.FieldOmissionManifest:
+		return m.OmissionManifest()
+	case issueaicontextsnapshot.FieldContextBytes:
+		return m.ContextBytes()
+	case issueaicontextsnapshot.FieldCreatedAt:
+		return m.CreatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *IssueAIContextSnapshotMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case issueaicontextsnapshot.FieldJobID:
+		return m.OldJobID(ctx)
+	case issueaicontextsnapshot.FieldContextText:
+		return m.OldContextText(ctx)
+	case issueaicontextsnapshot.FieldDigest:
+		return m.OldDigest(ctx)
+	case issueaicontextsnapshot.FieldOmissionManifest:
+		return m.OldOmissionManifest(ctx)
+	case issueaicontextsnapshot.FieldContextBytes:
+		return m.OldContextBytes(ctx)
+	case issueaicontextsnapshot.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown IssueAIContextSnapshot field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *IssueAIContextSnapshotMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case issueaicontextsnapshot.FieldJobID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetJobID(v)
+		return nil
+	case issueaicontextsnapshot.FieldContextText:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetContextText(v)
+		return nil
+	case issueaicontextsnapshot.FieldDigest:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDigest(v)
+		return nil
+	case issueaicontextsnapshot.FieldOmissionManifest:
+		v, ok := value.(jsontext.Value)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOmissionManifest(v)
+		return nil
+	case issueaicontextsnapshot.FieldContextBytes:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetContextBytes(v)
+		return nil
+	case issueaicontextsnapshot.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIContextSnapshot field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *IssueAIContextSnapshotMutation) AddedFields() []string {
+	var fields []string
+	if m.addcontext_bytes != nil {
+		fields = append(fields, issueaicontextsnapshot.FieldContextBytes)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *IssueAIContextSnapshotMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case issueaicontextsnapshot.FieldContextBytes:
+		return m.AddedContextBytes()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *IssueAIContextSnapshotMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case issueaicontextsnapshot.FieldContextBytes:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddContextBytes(v)
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIContextSnapshot numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *IssueAIContextSnapshotMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *IssueAIContextSnapshotMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *IssueAIContextSnapshotMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown IssueAIContextSnapshot nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *IssueAIContextSnapshotMutation) ResetField(name string) error {
+	switch name {
+	case issueaicontextsnapshot.FieldJobID:
+		m.ResetJobID()
+		return nil
+	case issueaicontextsnapshot.FieldContextText:
+		m.ResetContextText()
+		return nil
+	case issueaicontextsnapshot.FieldDigest:
+		m.ResetDigest()
+		return nil
+	case issueaicontextsnapshot.FieldOmissionManifest:
+		m.ResetOmissionManifest()
+		return nil
+	case issueaicontextsnapshot.FieldContextBytes:
+		m.ResetContextBytes()
+		return nil
+	case issueaicontextsnapshot.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIContextSnapshot field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *IssueAIContextSnapshotMutation) AddedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.job != nil {
+		edges = append(edges, issueaicontextsnapshot.EdgeJob)
+	}
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *IssueAIContextSnapshotMutation) AddedIDs(name string) []ent.Value {
+	switch name {
+	case issueaicontextsnapshot.EdgeJob:
+		if id := m.job; id != nil {
+			return []ent.Value{*id}
+		}
+	}
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *IssueAIContextSnapshotMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 1)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *IssueAIContextSnapshotMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *IssueAIContextSnapshotMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.clearedjob {
+		edges = append(edges, issueaicontextsnapshot.EdgeJob)
+	}
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *IssueAIContextSnapshotMutation) EdgeCleared(name string) bool {
+	switch name {
+	case issueaicontextsnapshot.EdgeJob:
+		return m.clearedjob
+	}
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *IssueAIContextSnapshotMutation) ClearEdge(name string) error {
+	switch name {
+	case issueaicontextsnapshot.EdgeJob:
+		m.ClearJob()
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIContextSnapshot unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *IssueAIContextSnapshotMutation) ResetEdge(name string) error {
+	switch name {
+	case issueaicontextsnapshot.EdgeJob:
+		m.ResetJob()
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIContextSnapshot edge %s", name)
+}
+
+// IssueAIJobMutation represents an operation that mutates the IssueAIJob nodes in the graph.
+type IssueAIJobMutation struct {
+	config
+	op                      Op
+	typ                     string
+	id                      *int
+	trigger                 *issueaijob.Trigger
+	requested_by            *string
+	lifecycle_event_id      *int
+	addlifecycle_event_id   *int
+	status                  *issueaijob.Status
+	terminal_reason         *string
+	context_cutoff_at       *time.Time
+	max_attempts            *int
+	addmax_attempts         *int
+	context_budget_bytes    *int
+	addcontext_budget_bytes *int
+	attempts_used           *int
+	addattempts_used        *int
+	prepare_failures        *int
+	addprepare_failures     *int
+	eligible_at             *time.Time
+	claim_owner             *string
+	claim_epoch             *int64
+	addclaim_epoch          *int64
+	lease_until             *time.Time
+	completion_notice_state *issueaijob.CompletionNoticeState
+	created_at              *time.Time
+	started_at              *time.Time
+	finished_at             *time.Time
+	updated_at              *time.Time
+	clearedFields           map[string]struct{}
+	project                 *int
+	clearedproject          bool
+	issue                   *int
+	clearedissue            bool
+	requests                map[int]struct{}
+	removedrequests         map[int]struct{}
+	clearedrequests         bool
+	context_snapshot        *int
+	clearedcontext_snapshot bool
+	attempts                map[int]struct{}
+	removedattempts         map[int]struct{}
+	clearedattempts         bool
+	done                    bool
+	oldValue                func(context.Context) (*IssueAIJob, error)
+	predicates              []predicate.IssueAIJob
+}
+
+var _ ent.Mutation = (*IssueAIJobMutation)(nil)
+
+// issueaijobOption allows management of the mutation configuration using functional options.
+type issueaijobOption func(*IssueAIJobMutation)
+
+// newIssueAIJobMutation creates new mutation for the IssueAIJob entity.
+func newIssueAIJobMutation(c config, op Op, opts ...issueaijobOption) *IssueAIJobMutation {
+	m := &IssueAIJobMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeIssueAIJob,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withIssueAIJobID sets the ID field of the mutation.
+func withIssueAIJobID(id int) issueaijobOption {
+	return func(m *IssueAIJobMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *IssueAIJob
+		)
+		m.oldValue = func(ctx context.Context) (*IssueAIJob, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().IssueAIJob.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withIssueAIJob sets the old IssueAIJob of the mutation.
+func withIssueAIJob(node *IssueAIJob) issueaijobOption {
+	return func(m *IssueAIJobMutation) {
+		m.oldValue = func(context.Context) (*IssueAIJob, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m IssueAIJobMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m IssueAIJobMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *IssueAIJobMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *IssueAIJobMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().IssueAIJob.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetProjectID sets the "project_id" field.
+func (m *IssueAIJobMutation) SetProjectID(i int) {
+	m.project = &i
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *IssueAIJobMutation) ProjectID() (r int, exists bool) {
+	v := m.project
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the IssueAIJob entity.
+// If the IssueAIJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobMutation) OldProjectID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *IssueAIJobMutation) ResetProjectID() {
+	m.project = nil
+}
+
+// SetIssueID sets the "issue_id" field.
+func (m *IssueAIJobMutation) SetIssueID(i int) {
+	m.issue = &i
+}
+
+// IssueID returns the value of the "issue_id" field in the mutation.
+func (m *IssueAIJobMutation) IssueID() (r int, exists bool) {
+	v := m.issue
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIssueID returns the old "issue_id" field's value of the IssueAIJob entity.
+// If the IssueAIJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobMutation) OldIssueID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIssueID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIssueID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIssueID: %w", err)
+	}
+	return oldValue.IssueID, nil
+}
+
+// ResetIssueID resets all changes to the "issue_id" field.
+func (m *IssueAIJobMutation) ResetIssueID() {
+	m.issue = nil
+}
+
+// SetTrigger sets the "trigger" field.
+func (m *IssueAIJobMutation) SetTrigger(i issueaijob.Trigger) {
+	m.trigger = &i
+}
+
+// Trigger returns the value of the "trigger" field in the mutation.
+func (m *IssueAIJobMutation) Trigger() (r issueaijob.Trigger, exists bool) {
+	v := m.trigger
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTrigger returns the old "trigger" field's value of the IssueAIJob entity.
+// If the IssueAIJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobMutation) OldTrigger(ctx context.Context) (v issueaijob.Trigger, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTrigger is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTrigger requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTrigger: %w", err)
+	}
+	return oldValue.Trigger, nil
+}
+
+// ResetTrigger resets all changes to the "trigger" field.
+func (m *IssueAIJobMutation) ResetTrigger() {
+	m.trigger = nil
+}
+
+// SetRequestedBy sets the "requested_by" field.
+func (m *IssueAIJobMutation) SetRequestedBy(s string) {
+	m.requested_by = &s
+}
+
+// RequestedBy returns the value of the "requested_by" field in the mutation.
+func (m *IssueAIJobMutation) RequestedBy() (r string, exists bool) {
+	v := m.requested_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRequestedBy returns the old "requested_by" field's value of the IssueAIJob entity.
+// If the IssueAIJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobMutation) OldRequestedBy(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRequestedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRequestedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRequestedBy: %w", err)
+	}
+	return oldValue.RequestedBy, nil
+}
+
+// ClearRequestedBy clears the value of the "requested_by" field.
+func (m *IssueAIJobMutation) ClearRequestedBy() {
+	m.requested_by = nil
+	m.clearedFields[issueaijob.FieldRequestedBy] = struct{}{}
+}
+
+// RequestedByCleared returns if the "requested_by" field was cleared in this mutation.
+func (m *IssueAIJobMutation) RequestedByCleared() bool {
+	_, ok := m.clearedFields[issueaijob.FieldRequestedBy]
+	return ok
+}
+
+// ResetRequestedBy resets all changes to the "requested_by" field.
+func (m *IssueAIJobMutation) ResetRequestedBy() {
+	m.requested_by = nil
+	delete(m.clearedFields, issueaijob.FieldRequestedBy)
+}
+
+// SetLifecycleEventID sets the "lifecycle_event_id" field.
+func (m *IssueAIJobMutation) SetLifecycleEventID(i int) {
+	m.lifecycle_event_id = &i
+	m.addlifecycle_event_id = nil
+}
+
+// LifecycleEventID returns the value of the "lifecycle_event_id" field in the mutation.
+func (m *IssueAIJobMutation) LifecycleEventID() (r int, exists bool) {
+	v := m.lifecycle_event_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLifecycleEventID returns the old "lifecycle_event_id" field's value of the IssueAIJob entity.
+// If the IssueAIJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobMutation) OldLifecycleEventID(ctx context.Context) (v *int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLifecycleEventID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLifecycleEventID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLifecycleEventID: %w", err)
+	}
+	return oldValue.LifecycleEventID, nil
+}
+
+// AddLifecycleEventID adds i to the "lifecycle_event_id" field.
+func (m *IssueAIJobMutation) AddLifecycleEventID(i int) {
+	if m.addlifecycle_event_id != nil {
+		*m.addlifecycle_event_id += i
+	} else {
+		m.addlifecycle_event_id = &i
+	}
+}
+
+// AddedLifecycleEventID returns the value that was added to the "lifecycle_event_id" field in this mutation.
+func (m *IssueAIJobMutation) AddedLifecycleEventID() (r int, exists bool) {
+	v := m.addlifecycle_event_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearLifecycleEventID clears the value of the "lifecycle_event_id" field.
+func (m *IssueAIJobMutation) ClearLifecycleEventID() {
+	m.lifecycle_event_id = nil
+	m.addlifecycle_event_id = nil
+	m.clearedFields[issueaijob.FieldLifecycleEventID] = struct{}{}
+}
+
+// LifecycleEventIDCleared returns if the "lifecycle_event_id" field was cleared in this mutation.
+func (m *IssueAIJobMutation) LifecycleEventIDCleared() bool {
+	_, ok := m.clearedFields[issueaijob.FieldLifecycleEventID]
+	return ok
+}
+
+// ResetLifecycleEventID resets all changes to the "lifecycle_event_id" field.
+func (m *IssueAIJobMutation) ResetLifecycleEventID() {
+	m.lifecycle_event_id = nil
+	m.addlifecycle_event_id = nil
+	delete(m.clearedFields, issueaijob.FieldLifecycleEventID)
+}
+
+// SetStatus sets the "status" field.
+func (m *IssueAIJobMutation) SetStatus(i issueaijob.Status) {
+	m.status = &i
+}
+
+// Status returns the value of the "status" field in the mutation.
+func (m *IssueAIJobMutation) Status() (r issueaijob.Status, exists bool) {
+	v := m.status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStatus returns the old "status" field's value of the IssueAIJob entity.
+// If the IssueAIJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobMutation) OldStatus(ctx context.Context) (v issueaijob.Status, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStatus is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStatus requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStatus: %w", err)
+	}
+	return oldValue.Status, nil
+}
+
+// ResetStatus resets all changes to the "status" field.
+func (m *IssueAIJobMutation) ResetStatus() {
+	m.status = nil
+}
+
+// SetTerminalReason sets the "terminal_reason" field.
+func (m *IssueAIJobMutation) SetTerminalReason(s string) {
+	m.terminal_reason = &s
+}
+
+// TerminalReason returns the value of the "terminal_reason" field in the mutation.
+func (m *IssueAIJobMutation) TerminalReason() (r string, exists bool) {
+	v := m.terminal_reason
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTerminalReason returns the old "terminal_reason" field's value of the IssueAIJob entity.
+// If the IssueAIJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobMutation) OldTerminalReason(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTerminalReason is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTerminalReason requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTerminalReason: %w", err)
+	}
+	return oldValue.TerminalReason, nil
+}
+
+// ClearTerminalReason clears the value of the "terminal_reason" field.
+func (m *IssueAIJobMutation) ClearTerminalReason() {
+	m.terminal_reason = nil
+	m.clearedFields[issueaijob.FieldTerminalReason] = struct{}{}
+}
+
+// TerminalReasonCleared returns if the "terminal_reason" field was cleared in this mutation.
+func (m *IssueAIJobMutation) TerminalReasonCleared() bool {
+	_, ok := m.clearedFields[issueaijob.FieldTerminalReason]
+	return ok
+}
+
+// ResetTerminalReason resets all changes to the "terminal_reason" field.
+func (m *IssueAIJobMutation) ResetTerminalReason() {
+	m.terminal_reason = nil
+	delete(m.clearedFields, issueaijob.FieldTerminalReason)
+}
+
+// SetContextCutoffAt sets the "context_cutoff_at" field.
+func (m *IssueAIJobMutation) SetContextCutoffAt(t time.Time) {
+	m.context_cutoff_at = &t
+}
+
+// ContextCutoffAt returns the value of the "context_cutoff_at" field in the mutation.
+func (m *IssueAIJobMutation) ContextCutoffAt() (r time.Time, exists bool) {
+	v := m.context_cutoff_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldContextCutoffAt returns the old "context_cutoff_at" field's value of the IssueAIJob entity.
+// If the IssueAIJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobMutation) OldContextCutoffAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldContextCutoffAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldContextCutoffAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldContextCutoffAt: %w", err)
+	}
+	return oldValue.ContextCutoffAt, nil
+}
+
+// ResetContextCutoffAt resets all changes to the "context_cutoff_at" field.
+func (m *IssueAIJobMutation) ResetContextCutoffAt() {
+	m.context_cutoff_at = nil
+}
+
+// SetMaxAttempts sets the "max_attempts" field.
+func (m *IssueAIJobMutation) SetMaxAttempts(i int) {
+	m.max_attempts = &i
+	m.addmax_attempts = nil
+}
+
+// MaxAttempts returns the value of the "max_attempts" field in the mutation.
+func (m *IssueAIJobMutation) MaxAttempts() (r int, exists bool) {
+	v := m.max_attempts
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMaxAttempts returns the old "max_attempts" field's value of the IssueAIJob entity.
+// If the IssueAIJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobMutation) OldMaxAttempts(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMaxAttempts is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMaxAttempts requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMaxAttempts: %w", err)
+	}
+	return oldValue.MaxAttempts, nil
+}
+
+// AddMaxAttempts adds i to the "max_attempts" field.
+func (m *IssueAIJobMutation) AddMaxAttempts(i int) {
+	if m.addmax_attempts != nil {
+		*m.addmax_attempts += i
+	} else {
+		m.addmax_attempts = &i
+	}
+}
+
+// AddedMaxAttempts returns the value that was added to the "max_attempts" field in this mutation.
+func (m *IssueAIJobMutation) AddedMaxAttempts() (r int, exists bool) {
+	v := m.addmax_attempts
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetMaxAttempts resets all changes to the "max_attempts" field.
+func (m *IssueAIJobMutation) ResetMaxAttempts() {
+	m.max_attempts = nil
+	m.addmax_attempts = nil
+}
+
+// SetContextBudgetBytes sets the "context_budget_bytes" field.
+func (m *IssueAIJobMutation) SetContextBudgetBytes(i int) {
+	m.context_budget_bytes = &i
+	m.addcontext_budget_bytes = nil
+}
+
+// ContextBudgetBytes returns the value of the "context_budget_bytes" field in the mutation.
+func (m *IssueAIJobMutation) ContextBudgetBytes() (r int, exists bool) {
+	v := m.context_budget_bytes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldContextBudgetBytes returns the old "context_budget_bytes" field's value of the IssueAIJob entity.
+// If the IssueAIJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobMutation) OldContextBudgetBytes(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldContextBudgetBytes is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldContextBudgetBytes requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldContextBudgetBytes: %w", err)
+	}
+	return oldValue.ContextBudgetBytes, nil
+}
+
+// AddContextBudgetBytes adds i to the "context_budget_bytes" field.
+func (m *IssueAIJobMutation) AddContextBudgetBytes(i int) {
+	if m.addcontext_budget_bytes != nil {
+		*m.addcontext_budget_bytes += i
+	} else {
+		m.addcontext_budget_bytes = &i
+	}
+}
+
+// AddedContextBudgetBytes returns the value that was added to the "context_budget_bytes" field in this mutation.
+func (m *IssueAIJobMutation) AddedContextBudgetBytes() (r int, exists bool) {
+	v := m.addcontext_budget_bytes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetContextBudgetBytes resets all changes to the "context_budget_bytes" field.
+func (m *IssueAIJobMutation) ResetContextBudgetBytes() {
+	m.context_budget_bytes = nil
+	m.addcontext_budget_bytes = nil
+}
+
+// SetAttemptsUsed sets the "attempts_used" field.
+func (m *IssueAIJobMutation) SetAttemptsUsed(i int) {
+	m.attempts_used = &i
+	m.addattempts_used = nil
+}
+
+// AttemptsUsed returns the value of the "attempts_used" field in the mutation.
+func (m *IssueAIJobMutation) AttemptsUsed() (r int, exists bool) {
+	v := m.attempts_used
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAttemptsUsed returns the old "attempts_used" field's value of the IssueAIJob entity.
+// If the IssueAIJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobMutation) OldAttemptsUsed(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAttemptsUsed is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAttemptsUsed requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAttemptsUsed: %w", err)
+	}
+	return oldValue.AttemptsUsed, nil
+}
+
+// AddAttemptsUsed adds i to the "attempts_used" field.
+func (m *IssueAIJobMutation) AddAttemptsUsed(i int) {
+	if m.addattempts_used != nil {
+		*m.addattempts_used += i
+	} else {
+		m.addattempts_used = &i
+	}
+}
+
+// AddedAttemptsUsed returns the value that was added to the "attempts_used" field in this mutation.
+func (m *IssueAIJobMutation) AddedAttemptsUsed() (r int, exists bool) {
+	v := m.addattempts_used
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetAttemptsUsed resets all changes to the "attempts_used" field.
+func (m *IssueAIJobMutation) ResetAttemptsUsed() {
+	m.attempts_used = nil
+	m.addattempts_used = nil
+}
+
+// SetPrepareFailures sets the "prepare_failures" field.
+func (m *IssueAIJobMutation) SetPrepareFailures(i int) {
+	m.prepare_failures = &i
+	m.addprepare_failures = nil
+}
+
+// PrepareFailures returns the value of the "prepare_failures" field in the mutation.
+func (m *IssueAIJobMutation) PrepareFailures() (r int, exists bool) {
+	v := m.prepare_failures
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPrepareFailures returns the old "prepare_failures" field's value of the IssueAIJob entity.
+// If the IssueAIJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobMutation) OldPrepareFailures(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPrepareFailures is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPrepareFailures requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPrepareFailures: %w", err)
+	}
+	return oldValue.PrepareFailures, nil
+}
+
+// AddPrepareFailures adds i to the "prepare_failures" field.
+func (m *IssueAIJobMutation) AddPrepareFailures(i int) {
+	if m.addprepare_failures != nil {
+		*m.addprepare_failures += i
+	} else {
+		m.addprepare_failures = &i
+	}
+}
+
+// AddedPrepareFailures returns the value that was added to the "prepare_failures" field in this mutation.
+func (m *IssueAIJobMutation) AddedPrepareFailures() (r int, exists bool) {
+	v := m.addprepare_failures
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetPrepareFailures resets all changes to the "prepare_failures" field.
+func (m *IssueAIJobMutation) ResetPrepareFailures() {
+	m.prepare_failures = nil
+	m.addprepare_failures = nil
+}
+
+// SetEligibleAt sets the "eligible_at" field.
+func (m *IssueAIJobMutation) SetEligibleAt(t time.Time) {
+	m.eligible_at = &t
+}
+
+// EligibleAt returns the value of the "eligible_at" field in the mutation.
+func (m *IssueAIJobMutation) EligibleAt() (r time.Time, exists bool) {
+	v := m.eligible_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEligibleAt returns the old "eligible_at" field's value of the IssueAIJob entity.
+// If the IssueAIJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobMutation) OldEligibleAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEligibleAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEligibleAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEligibleAt: %w", err)
+	}
+	return oldValue.EligibleAt, nil
+}
+
+// ResetEligibleAt resets all changes to the "eligible_at" field.
+func (m *IssueAIJobMutation) ResetEligibleAt() {
+	m.eligible_at = nil
+}
+
+// SetClaimOwner sets the "claim_owner" field.
+func (m *IssueAIJobMutation) SetClaimOwner(s string) {
+	m.claim_owner = &s
+}
+
+// ClaimOwner returns the value of the "claim_owner" field in the mutation.
+func (m *IssueAIJobMutation) ClaimOwner() (r string, exists bool) {
+	v := m.claim_owner
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClaimOwner returns the old "claim_owner" field's value of the IssueAIJob entity.
+// If the IssueAIJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobMutation) OldClaimOwner(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClaimOwner is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClaimOwner requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClaimOwner: %w", err)
+	}
+	return oldValue.ClaimOwner, nil
+}
+
+// ClearClaimOwner clears the value of the "claim_owner" field.
+func (m *IssueAIJobMutation) ClearClaimOwner() {
+	m.claim_owner = nil
+	m.clearedFields[issueaijob.FieldClaimOwner] = struct{}{}
+}
+
+// ClaimOwnerCleared returns if the "claim_owner" field was cleared in this mutation.
+func (m *IssueAIJobMutation) ClaimOwnerCleared() bool {
+	_, ok := m.clearedFields[issueaijob.FieldClaimOwner]
+	return ok
+}
+
+// ResetClaimOwner resets all changes to the "claim_owner" field.
+func (m *IssueAIJobMutation) ResetClaimOwner() {
+	m.claim_owner = nil
+	delete(m.clearedFields, issueaijob.FieldClaimOwner)
+}
+
+// SetClaimEpoch sets the "claim_epoch" field.
+func (m *IssueAIJobMutation) SetClaimEpoch(i int64) {
+	m.claim_epoch = &i
+	m.addclaim_epoch = nil
+}
+
+// ClaimEpoch returns the value of the "claim_epoch" field in the mutation.
+func (m *IssueAIJobMutation) ClaimEpoch() (r int64, exists bool) {
+	v := m.claim_epoch
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClaimEpoch returns the old "claim_epoch" field's value of the IssueAIJob entity.
+// If the IssueAIJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobMutation) OldClaimEpoch(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClaimEpoch is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClaimEpoch requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClaimEpoch: %w", err)
+	}
+	return oldValue.ClaimEpoch, nil
+}
+
+// AddClaimEpoch adds i to the "claim_epoch" field.
+func (m *IssueAIJobMutation) AddClaimEpoch(i int64) {
+	if m.addclaim_epoch != nil {
+		*m.addclaim_epoch += i
+	} else {
+		m.addclaim_epoch = &i
+	}
+}
+
+// AddedClaimEpoch returns the value that was added to the "claim_epoch" field in this mutation.
+func (m *IssueAIJobMutation) AddedClaimEpoch() (r int64, exists bool) {
+	v := m.addclaim_epoch
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetClaimEpoch resets all changes to the "claim_epoch" field.
+func (m *IssueAIJobMutation) ResetClaimEpoch() {
+	m.claim_epoch = nil
+	m.addclaim_epoch = nil
+}
+
+// SetLeaseUntil sets the "lease_until" field.
+func (m *IssueAIJobMutation) SetLeaseUntil(t time.Time) {
+	m.lease_until = &t
+}
+
+// LeaseUntil returns the value of the "lease_until" field in the mutation.
+func (m *IssueAIJobMutation) LeaseUntil() (r time.Time, exists bool) {
+	v := m.lease_until
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLeaseUntil returns the old "lease_until" field's value of the IssueAIJob entity.
+// If the IssueAIJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobMutation) OldLeaseUntil(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLeaseUntil is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLeaseUntil requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLeaseUntil: %w", err)
+	}
+	return oldValue.LeaseUntil, nil
+}
+
+// ClearLeaseUntil clears the value of the "lease_until" field.
+func (m *IssueAIJobMutation) ClearLeaseUntil() {
+	m.lease_until = nil
+	m.clearedFields[issueaijob.FieldLeaseUntil] = struct{}{}
+}
+
+// LeaseUntilCleared returns if the "lease_until" field was cleared in this mutation.
+func (m *IssueAIJobMutation) LeaseUntilCleared() bool {
+	_, ok := m.clearedFields[issueaijob.FieldLeaseUntil]
+	return ok
+}
+
+// ResetLeaseUntil resets all changes to the "lease_until" field.
+func (m *IssueAIJobMutation) ResetLeaseUntil() {
+	m.lease_until = nil
+	delete(m.clearedFields, issueaijob.FieldLeaseUntil)
+}
+
+// SetCompletionNoticeState sets the "completion_notice_state" field.
+func (m *IssueAIJobMutation) SetCompletionNoticeState(ins issueaijob.CompletionNoticeState) {
+	m.completion_notice_state = &ins
+}
+
+// CompletionNoticeState returns the value of the "completion_notice_state" field in the mutation.
+func (m *IssueAIJobMutation) CompletionNoticeState() (r issueaijob.CompletionNoticeState, exists bool) {
+	v := m.completion_notice_state
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCompletionNoticeState returns the old "completion_notice_state" field's value of the IssueAIJob entity.
+// If the IssueAIJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobMutation) OldCompletionNoticeState(ctx context.Context) (v *issueaijob.CompletionNoticeState, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCompletionNoticeState is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCompletionNoticeState requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCompletionNoticeState: %w", err)
+	}
+	return oldValue.CompletionNoticeState, nil
+}
+
+// ClearCompletionNoticeState clears the value of the "completion_notice_state" field.
+func (m *IssueAIJobMutation) ClearCompletionNoticeState() {
+	m.completion_notice_state = nil
+	m.clearedFields[issueaijob.FieldCompletionNoticeState] = struct{}{}
+}
+
+// CompletionNoticeStateCleared returns if the "completion_notice_state" field was cleared in this mutation.
+func (m *IssueAIJobMutation) CompletionNoticeStateCleared() bool {
+	_, ok := m.clearedFields[issueaijob.FieldCompletionNoticeState]
+	return ok
+}
+
+// ResetCompletionNoticeState resets all changes to the "completion_notice_state" field.
+func (m *IssueAIJobMutation) ResetCompletionNoticeState() {
+	m.completion_notice_state = nil
+	delete(m.clearedFields, issueaijob.FieldCompletionNoticeState)
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *IssueAIJobMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *IssueAIJobMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the IssueAIJob entity.
+// If the IssueAIJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *IssueAIJobMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetStartedAt sets the "started_at" field.
+func (m *IssueAIJobMutation) SetStartedAt(t time.Time) {
+	m.started_at = &t
+}
+
+// StartedAt returns the value of the "started_at" field in the mutation.
+func (m *IssueAIJobMutation) StartedAt() (r time.Time, exists bool) {
+	v := m.started_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStartedAt returns the old "started_at" field's value of the IssueAIJob entity.
+// If the IssueAIJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobMutation) OldStartedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStartedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStartedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStartedAt: %w", err)
+	}
+	return oldValue.StartedAt, nil
+}
+
+// ClearStartedAt clears the value of the "started_at" field.
+func (m *IssueAIJobMutation) ClearStartedAt() {
+	m.started_at = nil
+	m.clearedFields[issueaijob.FieldStartedAt] = struct{}{}
+}
+
+// StartedAtCleared returns if the "started_at" field was cleared in this mutation.
+func (m *IssueAIJobMutation) StartedAtCleared() bool {
+	_, ok := m.clearedFields[issueaijob.FieldStartedAt]
+	return ok
+}
+
+// ResetStartedAt resets all changes to the "started_at" field.
+func (m *IssueAIJobMutation) ResetStartedAt() {
+	m.started_at = nil
+	delete(m.clearedFields, issueaijob.FieldStartedAt)
+}
+
+// SetFinishedAt sets the "finished_at" field.
+func (m *IssueAIJobMutation) SetFinishedAt(t time.Time) {
+	m.finished_at = &t
+}
+
+// FinishedAt returns the value of the "finished_at" field in the mutation.
+func (m *IssueAIJobMutation) FinishedAt() (r time.Time, exists bool) {
+	v := m.finished_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldFinishedAt returns the old "finished_at" field's value of the IssueAIJob entity.
+// If the IssueAIJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobMutation) OldFinishedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldFinishedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldFinishedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldFinishedAt: %w", err)
+	}
+	return oldValue.FinishedAt, nil
+}
+
+// ClearFinishedAt clears the value of the "finished_at" field.
+func (m *IssueAIJobMutation) ClearFinishedAt() {
+	m.finished_at = nil
+	m.clearedFields[issueaijob.FieldFinishedAt] = struct{}{}
+}
+
+// FinishedAtCleared returns if the "finished_at" field was cleared in this mutation.
+func (m *IssueAIJobMutation) FinishedAtCleared() bool {
+	_, ok := m.clearedFields[issueaijob.FieldFinishedAt]
+	return ok
+}
+
+// ResetFinishedAt resets all changes to the "finished_at" field.
+func (m *IssueAIJobMutation) ResetFinishedAt() {
+	m.finished_at = nil
+	delete(m.clearedFields, issueaijob.FieldFinishedAt)
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *IssueAIJobMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *IssueAIJobMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the IssueAIJob entity.
+// If the IssueAIJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *IssueAIJobMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// ClearProject clears the "project" edge to the Project entity.
+func (m *IssueAIJobMutation) ClearProject() {
+	m.clearedproject = true
+	m.clearedFields[issueaijob.FieldProjectID] = struct{}{}
+}
+
+// ProjectCleared reports if the "project" edge to the Project entity was cleared.
+func (m *IssueAIJobMutation) ProjectCleared() bool {
+	return m.clearedproject
+}
+
+// ProjectIDs returns the "project" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// ProjectID instead. It exists only for internal usage by the builders.
+func (m *IssueAIJobMutation) ProjectIDs() (ids []int) {
+	if id := m.project; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetProject resets all changes to the "project" edge.
+func (m *IssueAIJobMutation) ResetProject() {
+	m.project = nil
+	m.clearedproject = false
+}
+
+// ClearIssue clears the "issue" edge to the Issue entity.
+func (m *IssueAIJobMutation) ClearIssue() {
+	m.clearedissue = true
+	m.clearedFields[issueaijob.FieldIssueID] = struct{}{}
+}
+
+// IssueCleared reports if the "issue" edge to the Issue entity was cleared.
+func (m *IssueAIJobMutation) IssueCleared() bool {
+	return m.clearedissue
+}
+
+// IssueIDs returns the "issue" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// IssueID instead. It exists only for internal usage by the builders.
+func (m *IssueAIJobMutation) IssueIDs() (ids []int) {
+	if id := m.issue; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetIssue resets all changes to the "issue" edge.
+func (m *IssueAIJobMutation) ResetIssue() {
+	m.issue = nil
+	m.clearedissue = false
+}
+
+// AddRequestIDs adds the "requests" edge to the IssueAIJobRequest entity by ids.
+func (m *IssueAIJobMutation) AddRequestIDs(ids ...int) {
+	if m.requests == nil {
+		m.requests = make(map[int]struct{})
+	}
+	for i := range ids {
+		m.requests[ids[i]] = struct{}{}
+	}
+}
+
+// ClearRequests clears the "requests" edge to the IssueAIJobRequest entity.
+func (m *IssueAIJobMutation) ClearRequests() {
+	m.clearedrequests = true
+}
+
+// RequestsCleared reports if the "requests" edge to the IssueAIJobRequest entity was cleared.
+func (m *IssueAIJobMutation) RequestsCleared() bool {
+	return m.clearedrequests
+}
+
+// RemoveRequestIDs removes the "requests" edge to the IssueAIJobRequest entity by IDs.
+func (m *IssueAIJobMutation) RemoveRequestIDs(ids ...int) {
+	if m.removedrequests == nil {
+		m.removedrequests = make(map[int]struct{})
+	}
+	for i := range ids {
+		delete(m.requests, ids[i])
+		m.removedrequests[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedRequests returns the removed IDs of the "requests" edge to the IssueAIJobRequest entity.
+func (m *IssueAIJobMutation) RemovedRequestsIDs() (ids []int) {
+	for id := range m.removedrequests {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// RequestsIDs returns the "requests" edge IDs in the mutation.
+func (m *IssueAIJobMutation) RequestsIDs() (ids []int) {
+	for id := range m.requests {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetRequests resets all changes to the "requests" edge.
+func (m *IssueAIJobMutation) ResetRequests() {
+	m.requests = nil
+	m.clearedrequests = false
+	m.removedrequests = nil
+}
+
+// SetContextSnapshotID sets the "context_snapshot" edge to the IssueAIContextSnapshot entity by id.
+func (m *IssueAIJobMutation) SetContextSnapshotID(id int) {
+	m.context_snapshot = &id
+}
+
+// ClearContextSnapshot clears the "context_snapshot" edge to the IssueAIContextSnapshot entity.
+func (m *IssueAIJobMutation) ClearContextSnapshot() {
+	m.clearedcontext_snapshot = true
+}
+
+// ContextSnapshotCleared reports if the "context_snapshot" edge to the IssueAIContextSnapshot entity was cleared.
+func (m *IssueAIJobMutation) ContextSnapshotCleared() bool {
+	return m.clearedcontext_snapshot
+}
+
+// ContextSnapshotID returns the "context_snapshot" edge ID in the mutation.
+func (m *IssueAIJobMutation) ContextSnapshotID() (id int, exists bool) {
+	if m.context_snapshot != nil {
+		return *m.context_snapshot, true
+	}
+	return
+}
+
+// ContextSnapshotIDs returns the "context_snapshot" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// ContextSnapshotID instead. It exists only for internal usage by the builders.
+func (m *IssueAIJobMutation) ContextSnapshotIDs() (ids []int) {
+	if id := m.context_snapshot; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetContextSnapshot resets all changes to the "context_snapshot" edge.
+func (m *IssueAIJobMutation) ResetContextSnapshot() {
+	m.context_snapshot = nil
+	m.clearedcontext_snapshot = false
+}
+
+// AddAttemptIDs adds the "attempts" edge to the IssueAIAttempt entity by ids.
+func (m *IssueAIJobMutation) AddAttemptIDs(ids ...int) {
+	if m.attempts == nil {
+		m.attempts = make(map[int]struct{})
+	}
+	for i := range ids {
+		m.attempts[ids[i]] = struct{}{}
+	}
+}
+
+// ClearAttempts clears the "attempts" edge to the IssueAIAttempt entity.
+func (m *IssueAIJobMutation) ClearAttempts() {
+	m.clearedattempts = true
+}
+
+// AttemptsCleared reports if the "attempts" edge to the IssueAIAttempt entity was cleared.
+func (m *IssueAIJobMutation) AttemptsCleared() bool {
+	return m.clearedattempts
+}
+
+// RemoveAttemptIDs removes the "attempts" edge to the IssueAIAttempt entity by IDs.
+func (m *IssueAIJobMutation) RemoveAttemptIDs(ids ...int) {
+	if m.removedattempts == nil {
+		m.removedattempts = make(map[int]struct{})
+	}
+	for i := range ids {
+		delete(m.attempts, ids[i])
+		m.removedattempts[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedAttempts returns the removed IDs of the "attempts" edge to the IssueAIAttempt entity.
+func (m *IssueAIJobMutation) RemovedAttemptsIDs() (ids []int) {
+	for id := range m.removedattempts {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// AttemptsIDs returns the "attempts" edge IDs in the mutation.
+func (m *IssueAIJobMutation) AttemptsIDs() (ids []int) {
+	for id := range m.attempts {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetAttempts resets all changes to the "attempts" edge.
+func (m *IssueAIJobMutation) ResetAttempts() {
+	m.attempts = nil
+	m.clearedattempts = false
+	m.removedattempts = nil
+}
+
+// Where appends a list predicates to the IssueAIJobMutation builder.
+func (m *IssueAIJobMutation) Where(ps ...predicate.IssueAIJob) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the IssueAIJobMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *IssueAIJobMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.IssueAIJob, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *IssueAIJobMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *IssueAIJobMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (IssueAIJob).
+func (m *IssueAIJobMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *IssueAIJobMutation) Fields() []string {
+	fields := make([]string, 0, 21)
+	if m.project != nil {
+		fields = append(fields, issueaijob.FieldProjectID)
+	}
+	if m.issue != nil {
+		fields = append(fields, issueaijob.FieldIssueID)
+	}
+	if m.trigger != nil {
+		fields = append(fields, issueaijob.FieldTrigger)
+	}
+	if m.requested_by != nil {
+		fields = append(fields, issueaijob.FieldRequestedBy)
+	}
+	if m.lifecycle_event_id != nil {
+		fields = append(fields, issueaijob.FieldLifecycleEventID)
+	}
+	if m.status != nil {
+		fields = append(fields, issueaijob.FieldStatus)
+	}
+	if m.terminal_reason != nil {
+		fields = append(fields, issueaijob.FieldTerminalReason)
+	}
+	if m.context_cutoff_at != nil {
+		fields = append(fields, issueaijob.FieldContextCutoffAt)
+	}
+	if m.max_attempts != nil {
+		fields = append(fields, issueaijob.FieldMaxAttempts)
+	}
+	if m.context_budget_bytes != nil {
+		fields = append(fields, issueaijob.FieldContextBudgetBytes)
+	}
+	if m.attempts_used != nil {
+		fields = append(fields, issueaijob.FieldAttemptsUsed)
+	}
+	if m.prepare_failures != nil {
+		fields = append(fields, issueaijob.FieldPrepareFailures)
+	}
+	if m.eligible_at != nil {
+		fields = append(fields, issueaijob.FieldEligibleAt)
+	}
+	if m.claim_owner != nil {
+		fields = append(fields, issueaijob.FieldClaimOwner)
+	}
+	if m.claim_epoch != nil {
+		fields = append(fields, issueaijob.FieldClaimEpoch)
+	}
+	if m.lease_until != nil {
+		fields = append(fields, issueaijob.FieldLeaseUntil)
+	}
+	if m.completion_notice_state != nil {
+		fields = append(fields, issueaijob.FieldCompletionNoticeState)
+	}
+	if m.created_at != nil {
+		fields = append(fields, issueaijob.FieldCreatedAt)
+	}
+	if m.started_at != nil {
+		fields = append(fields, issueaijob.FieldStartedAt)
+	}
+	if m.finished_at != nil {
+		fields = append(fields, issueaijob.FieldFinishedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, issueaijob.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *IssueAIJobMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case issueaijob.FieldProjectID:
+		return m.ProjectID()
+	case issueaijob.FieldIssueID:
+		return m.IssueID()
+	case issueaijob.FieldTrigger:
+		return m.Trigger()
+	case issueaijob.FieldRequestedBy:
+		return m.RequestedBy()
+	case issueaijob.FieldLifecycleEventID:
+		return m.LifecycleEventID()
+	case issueaijob.FieldStatus:
+		return m.Status()
+	case issueaijob.FieldTerminalReason:
+		return m.TerminalReason()
+	case issueaijob.FieldContextCutoffAt:
+		return m.ContextCutoffAt()
+	case issueaijob.FieldMaxAttempts:
+		return m.MaxAttempts()
+	case issueaijob.FieldContextBudgetBytes:
+		return m.ContextBudgetBytes()
+	case issueaijob.FieldAttemptsUsed:
+		return m.AttemptsUsed()
+	case issueaijob.FieldPrepareFailures:
+		return m.PrepareFailures()
+	case issueaijob.FieldEligibleAt:
+		return m.EligibleAt()
+	case issueaijob.FieldClaimOwner:
+		return m.ClaimOwner()
+	case issueaijob.FieldClaimEpoch:
+		return m.ClaimEpoch()
+	case issueaijob.FieldLeaseUntil:
+		return m.LeaseUntil()
+	case issueaijob.FieldCompletionNoticeState:
+		return m.CompletionNoticeState()
+	case issueaijob.FieldCreatedAt:
+		return m.CreatedAt()
+	case issueaijob.FieldStartedAt:
+		return m.StartedAt()
+	case issueaijob.FieldFinishedAt:
+		return m.FinishedAt()
+	case issueaijob.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *IssueAIJobMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case issueaijob.FieldProjectID:
+		return m.OldProjectID(ctx)
+	case issueaijob.FieldIssueID:
+		return m.OldIssueID(ctx)
+	case issueaijob.FieldTrigger:
+		return m.OldTrigger(ctx)
+	case issueaijob.FieldRequestedBy:
+		return m.OldRequestedBy(ctx)
+	case issueaijob.FieldLifecycleEventID:
+		return m.OldLifecycleEventID(ctx)
+	case issueaijob.FieldStatus:
+		return m.OldStatus(ctx)
+	case issueaijob.FieldTerminalReason:
+		return m.OldTerminalReason(ctx)
+	case issueaijob.FieldContextCutoffAt:
+		return m.OldContextCutoffAt(ctx)
+	case issueaijob.FieldMaxAttempts:
+		return m.OldMaxAttempts(ctx)
+	case issueaijob.FieldContextBudgetBytes:
+		return m.OldContextBudgetBytes(ctx)
+	case issueaijob.FieldAttemptsUsed:
+		return m.OldAttemptsUsed(ctx)
+	case issueaijob.FieldPrepareFailures:
+		return m.OldPrepareFailures(ctx)
+	case issueaijob.FieldEligibleAt:
+		return m.OldEligibleAt(ctx)
+	case issueaijob.FieldClaimOwner:
+		return m.OldClaimOwner(ctx)
+	case issueaijob.FieldClaimEpoch:
+		return m.OldClaimEpoch(ctx)
+	case issueaijob.FieldLeaseUntil:
+		return m.OldLeaseUntil(ctx)
+	case issueaijob.FieldCompletionNoticeState:
+		return m.OldCompletionNoticeState(ctx)
+	case issueaijob.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case issueaijob.FieldStartedAt:
+		return m.OldStartedAt(ctx)
+	case issueaijob.FieldFinishedAt:
+		return m.OldFinishedAt(ctx)
+	case issueaijob.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown IssueAIJob field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *IssueAIJobMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case issueaijob.FieldProjectID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
+	case issueaijob.FieldIssueID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIssueID(v)
+		return nil
+	case issueaijob.FieldTrigger:
+		v, ok := value.(issueaijob.Trigger)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTrigger(v)
+		return nil
+	case issueaijob.FieldRequestedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRequestedBy(v)
+		return nil
+	case issueaijob.FieldLifecycleEventID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLifecycleEventID(v)
+		return nil
+	case issueaijob.FieldStatus:
+		v, ok := value.(issueaijob.Status)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStatus(v)
+		return nil
+	case issueaijob.FieldTerminalReason:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTerminalReason(v)
+		return nil
+	case issueaijob.FieldContextCutoffAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetContextCutoffAt(v)
+		return nil
+	case issueaijob.FieldMaxAttempts:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMaxAttempts(v)
+		return nil
+	case issueaijob.FieldContextBudgetBytes:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetContextBudgetBytes(v)
+		return nil
+	case issueaijob.FieldAttemptsUsed:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAttemptsUsed(v)
+		return nil
+	case issueaijob.FieldPrepareFailures:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPrepareFailures(v)
+		return nil
+	case issueaijob.FieldEligibleAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEligibleAt(v)
+		return nil
+	case issueaijob.FieldClaimOwner:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClaimOwner(v)
+		return nil
+	case issueaijob.FieldClaimEpoch:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClaimEpoch(v)
+		return nil
+	case issueaijob.FieldLeaseUntil:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLeaseUntil(v)
+		return nil
+	case issueaijob.FieldCompletionNoticeState:
+		v, ok := value.(issueaijob.CompletionNoticeState)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCompletionNoticeState(v)
+		return nil
+	case issueaijob.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case issueaijob.FieldStartedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStartedAt(v)
+		return nil
+	case issueaijob.FieldFinishedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetFinishedAt(v)
+		return nil
+	case issueaijob.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIJob field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *IssueAIJobMutation) AddedFields() []string {
+	var fields []string
+	if m.addlifecycle_event_id != nil {
+		fields = append(fields, issueaijob.FieldLifecycleEventID)
+	}
+	if m.addmax_attempts != nil {
+		fields = append(fields, issueaijob.FieldMaxAttempts)
+	}
+	if m.addcontext_budget_bytes != nil {
+		fields = append(fields, issueaijob.FieldContextBudgetBytes)
+	}
+	if m.addattempts_used != nil {
+		fields = append(fields, issueaijob.FieldAttemptsUsed)
+	}
+	if m.addprepare_failures != nil {
+		fields = append(fields, issueaijob.FieldPrepareFailures)
+	}
+	if m.addclaim_epoch != nil {
+		fields = append(fields, issueaijob.FieldClaimEpoch)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *IssueAIJobMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case issueaijob.FieldLifecycleEventID:
+		return m.AddedLifecycleEventID()
+	case issueaijob.FieldMaxAttempts:
+		return m.AddedMaxAttempts()
+	case issueaijob.FieldContextBudgetBytes:
+		return m.AddedContextBudgetBytes()
+	case issueaijob.FieldAttemptsUsed:
+		return m.AddedAttemptsUsed()
+	case issueaijob.FieldPrepareFailures:
+		return m.AddedPrepareFailures()
+	case issueaijob.FieldClaimEpoch:
+		return m.AddedClaimEpoch()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *IssueAIJobMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case issueaijob.FieldLifecycleEventID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddLifecycleEventID(v)
+		return nil
+	case issueaijob.FieldMaxAttempts:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddMaxAttempts(v)
+		return nil
+	case issueaijob.FieldContextBudgetBytes:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddContextBudgetBytes(v)
+		return nil
+	case issueaijob.FieldAttemptsUsed:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddAttemptsUsed(v)
+		return nil
+	case issueaijob.FieldPrepareFailures:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddPrepareFailures(v)
+		return nil
+	case issueaijob.FieldClaimEpoch:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddClaimEpoch(v)
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIJob numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *IssueAIJobMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(issueaijob.FieldRequestedBy) {
+		fields = append(fields, issueaijob.FieldRequestedBy)
+	}
+	if m.FieldCleared(issueaijob.FieldLifecycleEventID) {
+		fields = append(fields, issueaijob.FieldLifecycleEventID)
+	}
+	if m.FieldCleared(issueaijob.FieldTerminalReason) {
+		fields = append(fields, issueaijob.FieldTerminalReason)
+	}
+	if m.FieldCleared(issueaijob.FieldClaimOwner) {
+		fields = append(fields, issueaijob.FieldClaimOwner)
+	}
+	if m.FieldCleared(issueaijob.FieldLeaseUntil) {
+		fields = append(fields, issueaijob.FieldLeaseUntil)
+	}
+	if m.FieldCleared(issueaijob.FieldCompletionNoticeState) {
+		fields = append(fields, issueaijob.FieldCompletionNoticeState)
+	}
+	if m.FieldCleared(issueaijob.FieldStartedAt) {
+		fields = append(fields, issueaijob.FieldStartedAt)
+	}
+	if m.FieldCleared(issueaijob.FieldFinishedAt) {
+		fields = append(fields, issueaijob.FieldFinishedAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *IssueAIJobMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *IssueAIJobMutation) ClearField(name string) error {
+	switch name {
+	case issueaijob.FieldRequestedBy:
+		m.ClearRequestedBy()
+		return nil
+	case issueaijob.FieldLifecycleEventID:
+		m.ClearLifecycleEventID()
+		return nil
+	case issueaijob.FieldTerminalReason:
+		m.ClearTerminalReason()
+		return nil
+	case issueaijob.FieldClaimOwner:
+		m.ClearClaimOwner()
+		return nil
+	case issueaijob.FieldLeaseUntil:
+		m.ClearLeaseUntil()
+		return nil
+	case issueaijob.FieldCompletionNoticeState:
+		m.ClearCompletionNoticeState()
+		return nil
+	case issueaijob.FieldStartedAt:
+		m.ClearStartedAt()
+		return nil
+	case issueaijob.FieldFinishedAt:
+		m.ClearFinishedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIJob nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *IssueAIJobMutation) ResetField(name string) error {
+	switch name {
+	case issueaijob.FieldProjectID:
+		m.ResetProjectID()
+		return nil
+	case issueaijob.FieldIssueID:
+		m.ResetIssueID()
+		return nil
+	case issueaijob.FieldTrigger:
+		m.ResetTrigger()
+		return nil
+	case issueaijob.FieldRequestedBy:
+		m.ResetRequestedBy()
+		return nil
+	case issueaijob.FieldLifecycleEventID:
+		m.ResetLifecycleEventID()
+		return nil
+	case issueaijob.FieldStatus:
+		m.ResetStatus()
+		return nil
+	case issueaijob.FieldTerminalReason:
+		m.ResetTerminalReason()
+		return nil
+	case issueaijob.FieldContextCutoffAt:
+		m.ResetContextCutoffAt()
+		return nil
+	case issueaijob.FieldMaxAttempts:
+		m.ResetMaxAttempts()
+		return nil
+	case issueaijob.FieldContextBudgetBytes:
+		m.ResetContextBudgetBytes()
+		return nil
+	case issueaijob.FieldAttemptsUsed:
+		m.ResetAttemptsUsed()
+		return nil
+	case issueaijob.FieldPrepareFailures:
+		m.ResetPrepareFailures()
+		return nil
+	case issueaijob.FieldEligibleAt:
+		m.ResetEligibleAt()
+		return nil
+	case issueaijob.FieldClaimOwner:
+		m.ResetClaimOwner()
+		return nil
+	case issueaijob.FieldClaimEpoch:
+		m.ResetClaimEpoch()
+		return nil
+	case issueaijob.FieldLeaseUntil:
+		m.ResetLeaseUntil()
+		return nil
+	case issueaijob.FieldCompletionNoticeState:
+		m.ResetCompletionNoticeState()
+		return nil
+	case issueaijob.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case issueaijob.FieldStartedAt:
+		m.ResetStartedAt()
+		return nil
+	case issueaijob.FieldFinishedAt:
+		m.ResetFinishedAt()
+		return nil
+	case issueaijob.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIJob field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *IssueAIJobMutation) AddedEdges() []string {
+	edges := make([]string, 0, 5)
+	if m.project != nil {
+		edges = append(edges, issueaijob.EdgeProject)
+	}
+	if m.issue != nil {
+		edges = append(edges, issueaijob.EdgeIssue)
+	}
+	if m.requests != nil {
+		edges = append(edges, issueaijob.EdgeRequests)
+	}
+	if m.context_snapshot != nil {
+		edges = append(edges, issueaijob.EdgeContextSnapshot)
+	}
+	if m.attempts != nil {
+		edges = append(edges, issueaijob.EdgeAttempts)
+	}
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *IssueAIJobMutation) AddedIDs(name string) []ent.Value {
+	switch name {
+	case issueaijob.EdgeProject:
+		if id := m.project; id != nil {
+			return []ent.Value{*id}
+		}
+	case issueaijob.EdgeIssue:
+		if id := m.issue; id != nil {
+			return []ent.Value{*id}
+		}
+	case issueaijob.EdgeRequests:
+		ids := make([]ent.Value, 0, len(m.requests))
+		for id := range m.requests {
+			ids = append(ids, id)
+		}
+		return ids
+	case issueaijob.EdgeContextSnapshot:
+		if id := m.context_snapshot; id != nil {
+			return []ent.Value{*id}
+		}
+	case issueaijob.EdgeAttempts:
+		ids := make([]ent.Value, 0, len(m.attempts))
+		for id := range m.attempts {
+			ids = append(ids, id)
+		}
+		return ids
+	}
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *IssueAIJobMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 5)
+	if m.removedrequests != nil {
+		edges = append(edges, issueaijob.EdgeRequests)
+	}
+	if m.removedattempts != nil {
+		edges = append(edges, issueaijob.EdgeAttempts)
+	}
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *IssueAIJobMutation) RemovedIDs(name string) []ent.Value {
+	switch name {
+	case issueaijob.EdgeRequests:
+		ids := make([]ent.Value, 0, len(m.removedrequests))
+		for id := range m.removedrequests {
+			ids = append(ids, id)
+		}
+		return ids
+	case issueaijob.EdgeAttempts:
+		ids := make([]ent.Value, 0, len(m.removedattempts))
+		for id := range m.removedattempts {
+			ids = append(ids, id)
+		}
+		return ids
+	}
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *IssueAIJobMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 5)
+	if m.clearedproject {
+		edges = append(edges, issueaijob.EdgeProject)
+	}
+	if m.clearedissue {
+		edges = append(edges, issueaijob.EdgeIssue)
+	}
+	if m.clearedrequests {
+		edges = append(edges, issueaijob.EdgeRequests)
+	}
+	if m.clearedcontext_snapshot {
+		edges = append(edges, issueaijob.EdgeContextSnapshot)
+	}
+	if m.clearedattempts {
+		edges = append(edges, issueaijob.EdgeAttempts)
+	}
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *IssueAIJobMutation) EdgeCleared(name string) bool {
+	switch name {
+	case issueaijob.EdgeProject:
+		return m.clearedproject
+	case issueaijob.EdgeIssue:
+		return m.clearedissue
+	case issueaijob.EdgeRequests:
+		return m.clearedrequests
+	case issueaijob.EdgeContextSnapshot:
+		return m.clearedcontext_snapshot
+	case issueaijob.EdgeAttempts:
+		return m.clearedattempts
+	}
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *IssueAIJobMutation) ClearEdge(name string) error {
+	switch name {
+	case issueaijob.EdgeProject:
+		m.ClearProject()
+		return nil
+	case issueaijob.EdgeIssue:
+		m.ClearIssue()
+		return nil
+	case issueaijob.EdgeContextSnapshot:
+		m.ClearContextSnapshot()
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIJob unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *IssueAIJobMutation) ResetEdge(name string) error {
+	switch name {
+	case issueaijob.EdgeProject:
+		m.ResetProject()
+		return nil
+	case issueaijob.EdgeIssue:
+		m.ResetIssue()
+		return nil
+	case issueaijob.EdgeRequests:
+		m.ResetRequests()
+		return nil
+	case issueaijob.EdgeContextSnapshot:
+		m.ResetContextSnapshot()
+		return nil
+	case issueaijob.EdgeAttempts:
+		m.ResetAttempts()
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIJob edge %s", name)
+}
+
+// IssueAIJobRequestMutation represents an operation that mutates the IssueAIJobRequest nodes in the graph.
+type IssueAIJobRequestMutation struct {
+	config
+	op              Op
+	typ             string
+	id              *int
+	actor           *string
+	idempotency_key *string
+	coalesced       *bool
+	created_at      *time.Time
+	clearedFields   map[string]struct{}
+	project         *int
+	clearedproject  bool
+	issue           *int
+	clearedissue    bool
+	job             *int
+	clearedjob      bool
+	done            bool
+	oldValue        func(context.Context) (*IssueAIJobRequest, error)
+	predicates      []predicate.IssueAIJobRequest
+}
+
+var _ ent.Mutation = (*IssueAIJobRequestMutation)(nil)
+
+// issueaijobrequestOption allows management of the mutation configuration using functional options.
+type issueaijobrequestOption func(*IssueAIJobRequestMutation)
+
+// newIssueAIJobRequestMutation creates new mutation for the IssueAIJobRequest entity.
+func newIssueAIJobRequestMutation(c config, op Op, opts ...issueaijobrequestOption) *IssueAIJobRequestMutation {
+	m := &IssueAIJobRequestMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeIssueAIJobRequest,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withIssueAIJobRequestID sets the ID field of the mutation.
+func withIssueAIJobRequestID(id int) issueaijobrequestOption {
+	return func(m *IssueAIJobRequestMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *IssueAIJobRequest
+		)
+		m.oldValue = func(ctx context.Context) (*IssueAIJobRequest, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().IssueAIJobRequest.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withIssueAIJobRequest sets the old IssueAIJobRequest of the mutation.
+func withIssueAIJobRequest(node *IssueAIJobRequest) issueaijobrequestOption {
+	return func(m *IssueAIJobRequestMutation) {
+		m.oldValue = func(context.Context) (*IssueAIJobRequest, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m IssueAIJobRequestMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m IssueAIJobRequestMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *IssueAIJobRequestMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *IssueAIJobRequestMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().IssueAIJobRequest.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetProjectID sets the "project_id" field.
+func (m *IssueAIJobRequestMutation) SetProjectID(i int) {
+	m.project = &i
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *IssueAIJobRequestMutation) ProjectID() (r int, exists bool) {
+	v := m.project
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the IssueAIJobRequest entity.
+// If the IssueAIJobRequest object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobRequestMutation) OldProjectID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *IssueAIJobRequestMutation) ResetProjectID() {
+	m.project = nil
+}
+
+// SetActor sets the "actor" field.
+func (m *IssueAIJobRequestMutation) SetActor(s string) {
+	m.actor = &s
+}
+
+// Actor returns the value of the "actor" field in the mutation.
+func (m *IssueAIJobRequestMutation) Actor() (r string, exists bool) {
+	v := m.actor
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldActor returns the old "actor" field's value of the IssueAIJobRequest entity.
+// If the IssueAIJobRequest object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobRequestMutation) OldActor(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldActor is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldActor requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldActor: %w", err)
+	}
+	return oldValue.Actor, nil
+}
+
+// ResetActor resets all changes to the "actor" field.
+func (m *IssueAIJobRequestMutation) ResetActor() {
+	m.actor = nil
+}
+
+// SetIdempotencyKey sets the "idempotency_key" field.
+func (m *IssueAIJobRequestMutation) SetIdempotencyKey(s string) {
+	m.idempotency_key = &s
+}
+
+// IdempotencyKey returns the value of the "idempotency_key" field in the mutation.
+func (m *IssueAIJobRequestMutation) IdempotencyKey() (r string, exists bool) {
+	v := m.idempotency_key
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIdempotencyKey returns the old "idempotency_key" field's value of the IssueAIJobRequest entity.
+// If the IssueAIJobRequest object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobRequestMutation) OldIdempotencyKey(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIdempotencyKey is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIdempotencyKey requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIdempotencyKey: %w", err)
+	}
+	return oldValue.IdempotencyKey, nil
+}
+
+// ResetIdempotencyKey resets all changes to the "idempotency_key" field.
+func (m *IssueAIJobRequestMutation) ResetIdempotencyKey() {
+	m.idempotency_key = nil
+}
+
+// SetIssueID sets the "issue_id" field.
+func (m *IssueAIJobRequestMutation) SetIssueID(i int) {
+	m.issue = &i
+}
+
+// IssueID returns the value of the "issue_id" field in the mutation.
+func (m *IssueAIJobRequestMutation) IssueID() (r int, exists bool) {
+	v := m.issue
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIssueID returns the old "issue_id" field's value of the IssueAIJobRequest entity.
+// If the IssueAIJobRequest object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobRequestMutation) OldIssueID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIssueID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIssueID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIssueID: %w", err)
+	}
+	return oldValue.IssueID, nil
+}
+
+// ResetIssueID resets all changes to the "issue_id" field.
+func (m *IssueAIJobRequestMutation) ResetIssueID() {
+	m.issue = nil
+}
+
+// SetJobID sets the "job_id" field.
+func (m *IssueAIJobRequestMutation) SetJobID(i int) {
+	m.job = &i
+}
+
+// JobID returns the value of the "job_id" field in the mutation.
+func (m *IssueAIJobRequestMutation) JobID() (r int, exists bool) {
+	v := m.job
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldJobID returns the old "job_id" field's value of the IssueAIJobRequest entity.
+// If the IssueAIJobRequest object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobRequestMutation) OldJobID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldJobID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldJobID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldJobID: %w", err)
+	}
+	return oldValue.JobID, nil
+}
+
+// ResetJobID resets all changes to the "job_id" field.
+func (m *IssueAIJobRequestMutation) ResetJobID() {
+	m.job = nil
+}
+
+// SetCoalesced sets the "coalesced" field.
+func (m *IssueAIJobRequestMutation) SetCoalesced(b bool) {
+	m.coalesced = &b
+}
+
+// Coalesced returns the value of the "coalesced" field in the mutation.
+func (m *IssueAIJobRequestMutation) Coalesced() (r bool, exists bool) {
+	v := m.coalesced
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCoalesced returns the old "coalesced" field's value of the IssueAIJobRequest entity.
+// If the IssueAIJobRequest object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobRequestMutation) OldCoalesced(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCoalesced is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCoalesced requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCoalesced: %w", err)
+	}
+	return oldValue.Coalesced, nil
+}
+
+// ResetCoalesced resets all changes to the "coalesced" field.
+func (m *IssueAIJobRequestMutation) ResetCoalesced() {
+	m.coalesced = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *IssueAIJobRequestMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *IssueAIJobRequestMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the IssueAIJobRequest entity.
+// If the IssueAIJobRequest object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *IssueAIJobRequestMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *IssueAIJobRequestMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// ClearProject clears the "project" edge to the Project entity.
+func (m *IssueAIJobRequestMutation) ClearProject() {
+	m.clearedproject = true
+	m.clearedFields[issueaijobrequest.FieldProjectID] = struct{}{}
+}
+
+// ProjectCleared reports if the "project" edge to the Project entity was cleared.
+func (m *IssueAIJobRequestMutation) ProjectCleared() bool {
+	return m.clearedproject
+}
+
+// ProjectIDs returns the "project" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// ProjectID instead. It exists only for internal usage by the builders.
+func (m *IssueAIJobRequestMutation) ProjectIDs() (ids []int) {
+	if id := m.project; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetProject resets all changes to the "project" edge.
+func (m *IssueAIJobRequestMutation) ResetProject() {
+	m.project = nil
+	m.clearedproject = false
+}
+
+// ClearIssue clears the "issue" edge to the Issue entity.
+func (m *IssueAIJobRequestMutation) ClearIssue() {
+	m.clearedissue = true
+	m.clearedFields[issueaijobrequest.FieldIssueID] = struct{}{}
+}
+
+// IssueCleared reports if the "issue" edge to the Issue entity was cleared.
+func (m *IssueAIJobRequestMutation) IssueCleared() bool {
+	return m.clearedissue
+}
+
+// IssueIDs returns the "issue" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// IssueID instead. It exists only for internal usage by the builders.
+func (m *IssueAIJobRequestMutation) IssueIDs() (ids []int) {
+	if id := m.issue; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetIssue resets all changes to the "issue" edge.
+func (m *IssueAIJobRequestMutation) ResetIssue() {
+	m.issue = nil
+	m.clearedissue = false
+}
+
+// ClearJob clears the "job" edge to the IssueAIJob entity.
+func (m *IssueAIJobRequestMutation) ClearJob() {
+	m.clearedjob = true
+	m.clearedFields[issueaijobrequest.FieldJobID] = struct{}{}
+}
+
+// JobCleared reports if the "job" edge to the IssueAIJob entity was cleared.
+func (m *IssueAIJobRequestMutation) JobCleared() bool {
+	return m.clearedjob
+}
+
+// JobIDs returns the "job" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// JobID instead. It exists only for internal usage by the builders.
+func (m *IssueAIJobRequestMutation) JobIDs() (ids []int) {
+	if id := m.job; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetJob resets all changes to the "job" edge.
+func (m *IssueAIJobRequestMutation) ResetJob() {
+	m.job = nil
+	m.clearedjob = false
+}
+
+// Where appends a list predicates to the IssueAIJobRequestMutation builder.
+func (m *IssueAIJobRequestMutation) Where(ps ...predicate.IssueAIJobRequest) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the IssueAIJobRequestMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *IssueAIJobRequestMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.IssueAIJobRequest, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *IssueAIJobRequestMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *IssueAIJobRequestMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (IssueAIJobRequest).
+func (m *IssueAIJobRequestMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *IssueAIJobRequestMutation) Fields() []string {
+	fields := make([]string, 0, 7)
+	if m.project != nil {
+		fields = append(fields, issueaijobrequest.FieldProjectID)
+	}
+	if m.actor != nil {
+		fields = append(fields, issueaijobrequest.FieldActor)
+	}
+	if m.idempotency_key != nil {
+		fields = append(fields, issueaijobrequest.FieldIdempotencyKey)
+	}
+	if m.issue != nil {
+		fields = append(fields, issueaijobrequest.FieldIssueID)
+	}
+	if m.job != nil {
+		fields = append(fields, issueaijobrequest.FieldJobID)
+	}
+	if m.coalesced != nil {
+		fields = append(fields, issueaijobrequest.FieldCoalesced)
+	}
+	if m.created_at != nil {
+		fields = append(fields, issueaijobrequest.FieldCreatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *IssueAIJobRequestMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case issueaijobrequest.FieldProjectID:
+		return m.ProjectID()
+	case issueaijobrequest.FieldActor:
+		return m.Actor()
+	case issueaijobrequest.FieldIdempotencyKey:
+		return m.IdempotencyKey()
+	case issueaijobrequest.FieldIssueID:
+		return m.IssueID()
+	case issueaijobrequest.FieldJobID:
+		return m.JobID()
+	case issueaijobrequest.FieldCoalesced:
+		return m.Coalesced()
+	case issueaijobrequest.FieldCreatedAt:
+		return m.CreatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *IssueAIJobRequestMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case issueaijobrequest.FieldProjectID:
+		return m.OldProjectID(ctx)
+	case issueaijobrequest.FieldActor:
+		return m.OldActor(ctx)
+	case issueaijobrequest.FieldIdempotencyKey:
+		return m.OldIdempotencyKey(ctx)
+	case issueaijobrequest.FieldIssueID:
+		return m.OldIssueID(ctx)
+	case issueaijobrequest.FieldJobID:
+		return m.OldJobID(ctx)
+	case issueaijobrequest.FieldCoalesced:
+		return m.OldCoalesced(ctx)
+	case issueaijobrequest.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown IssueAIJobRequest field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *IssueAIJobRequestMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case issueaijobrequest.FieldProjectID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
+	case issueaijobrequest.FieldActor:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetActor(v)
+		return nil
+	case issueaijobrequest.FieldIdempotencyKey:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIdempotencyKey(v)
+		return nil
+	case issueaijobrequest.FieldIssueID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIssueID(v)
+		return nil
+	case issueaijobrequest.FieldJobID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetJobID(v)
+		return nil
+	case issueaijobrequest.FieldCoalesced:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCoalesced(v)
+		return nil
+	case issueaijobrequest.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIJobRequest field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *IssueAIJobRequestMutation) AddedFields() []string {
+	var fields []string
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *IssueAIJobRequestMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *IssueAIJobRequestMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	}
+	return fmt.Errorf("unknown IssueAIJobRequest numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *IssueAIJobRequestMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *IssueAIJobRequestMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *IssueAIJobRequestMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown IssueAIJobRequest nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *IssueAIJobRequestMutation) ResetField(name string) error {
+	switch name {
+	case issueaijobrequest.FieldProjectID:
+		m.ResetProjectID()
+		return nil
+	case issueaijobrequest.FieldActor:
+		m.ResetActor()
+		return nil
+	case issueaijobrequest.FieldIdempotencyKey:
+		m.ResetIdempotencyKey()
+		return nil
+	case issueaijobrequest.FieldIssueID:
+		m.ResetIssueID()
+		return nil
+	case issueaijobrequest.FieldJobID:
+		m.ResetJobID()
+		return nil
+	case issueaijobrequest.FieldCoalesced:
+		m.ResetCoalesced()
+		return nil
+	case issueaijobrequest.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIJobRequest field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *IssueAIJobRequestMutation) AddedEdges() []string {
+	edges := make([]string, 0, 3)
+	if m.project != nil {
+		edges = append(edges, issueaijobrequest.EdgeProject)
+	}
+	if m.issue != nil {
+		edges = append(edges, issueaijobrequest.EdgeIssue)
+	}
+	if m.job != nil {
+		edges = append(edges, issueaijobrequest.EdgeJob)
+	}
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *IssueAIJobRequestMutation) AddedIDs(name string) []ent.Value {
+	switch name {
+	case issueaijobrequest.EdgeProject:
+		if id := m.project; id != nil {
+			return []ent.Value{*id}
+		}
+	case issueaijobrequest.EdgeIssue:
+		if id := m.issue; id != nil {
+			return []ent.Value{*id}
+		}
+	case issueaijobrequest.EdgeJob:
+		if id := m.job; id != nil {
+			return []ent.Value{*id}
+		}
+	}
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *IssueAIJobRequestMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 3)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *IssueAIJobRequestMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *IssueAIJobRequestMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 3)
+	if m.clearedproject {
+		edges = append(edges, issueaijobrequest.EdgeProject)
+	}
+	if m.clearedissue {
+		edges = append(edges, issueaijobrequest.EdgeIssue)
+	}
+	if m.clearedjob {
+		edges = append(edges, issueaijobrequest.EdgeJob)
+	}
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *IssueAIJobRequestMutation) EdgeCleared(name string) bool {
+	switch name {
+	case issueaijobrequest.EdgeProject:
+		return m.clearedproject
+	case issueaijobrequest.EdgeIssue:
+		return m.clearedissue
+	case issueaijobrequest.EdgeJob:
+		return m.clearedjob
+	}
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *IssueAIJobRequestMutation) ClearEdge(name string) error {
+	switch name {
+	case issueaijobrequest.EdgeProject:
+		m.ClearProject()
+		return nil
+	case issueaijobrequest.EdgeIssue:
+		m.ClearIssue()
+		return nil
+	case issueaijobrequest.EdgeJob:
+		m.ClearJob()
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIJobRequest unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *IssueAIJobRequestMutation) ResetEdge(name string) error {
+	switch name {
+	case issueaijobrequest.EdgeProject:
+		m.ResetProject()
+		return nil
+	case issueaijobrequest.EdgeIssue:
+		m.ResetIssue()
+		return nil
+	case issueaijobrequest.EdgeJob:
+		m.ResetJob()
+		return nil
+	}
+	return fmt.Errorf("unknown IssueAIJobRequest edge %s", name)
 }
 
 // IssueLifecycleEventMutation represents an operation that mutates the IssueLifecycleEvent nodes in the graph.
@@ -10114,6 +20024,14 @@ type ProjectMutation struct {
 	clearedsource_map_artifacts     bool
 	alert_config                    *int
 	clearedalert_config             bool
+	ai_config                       *int
+	clearedai_config                bool
+	issue_ai_jobs                   map[int]struct{}
+	removedissue_ai_jobs            map[int]struct{}
+	clearedissue_ai_jobs            bool
+	issue_ai_job_requests           map[int]struct{}
+	removedissue_ai_job_requests    map[int]struct{}
+	clearedissue_ai_job_requests    bool
 	scrape_targets                  map[int]struct{}
 	removedscrape_targets           map[int]struct{}
 	clearedscrape_targets           bool
@@ -10922,6 +20840,153 @@ func (m *ProjectMutation) ResetAlertConfig() {
 	m.clearedalert_config = false
 }
 
+// SetAiConfigID sets the "ai_config" edge to the ProjectAIConfig entity by id.
+func (m *ProjectMutation) SetAiConfigID(id int) {
+	m.ai_config = &id
+}
+
+// ClearAiConfig clears the "ai_config" edge to the ProjectAIConfig entity.
+func (m *ProjectMutation) ClearAiConfig() {
+	m.clearedai_config = true
+}
+
+// AiConfigCleared reports if the "ai_config" edge to the ProjectAIConfig entity was cleared.
+func (m *ProjectMutation) AiConfigCleared() bool {
+	return m.clearedai_config
+}
+
+// AiConfigID returns the "ai_config" edge ID in the mutation.
+func (m *ProjectMutation) AiConfigID() (id int, exists bool) {
+	if m.ai_config != nil {
+		return *m.ai_config, true
+	}
+	return
+}
+
+// AiConfigIDs returns the "ai_config" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// AiConfigID instead. It exists only for internal usage by the builders.
+func (m *ProjectMutation) AiConfigIDs() (ids []int) {
+	if id := m.ai_config; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetAiConfig resets all changes to the "ai_config" edge.
+func (m *ProjectMutation) ResetAiConfig() {
+	m.ai_config = nil
+	m.clearedai_config = false
+}
+
+// AddIssueAiJobIDs adds the "issue_ai_jobs" edge to the IssueAIJob entity by ids.
+func (m *ProjectMutation) AddIssueAiJobIDs(ids ...int) {
+	if m.issue_ai_jobs == nil {
+		m.issue_ai_jobs = make(map[int]struct{})
+	}
+	for i := range ids {
+		m.issue_ai_jobs[ids[i]] = struct{}{}
+	}
+}
+
+// ClearIssueAiJobs clears the "issue_ai_jobs" edge to the IssueAIJob entity.
+func (m *ProjectMutation) ClearIssueAiJobs() {
+	m.clearedissue_ai_jobs = true
+}
+
+// IssueAiJobsCleared reports if the "issue_ai_jobs" edge to the IssueAIJob entity was cleared.
+func (m *ProjectMutation) IssueAiJobsCleared() bool {
+	return m.clearedissue_ai_jobs
+}
+
+// RemoveIssueAiJobIDs removes the "issue_ai_jobs" edge to the IssueAIJob entity by IDs.
+func (m *ProjectMutation) RemoveIssueAiJobIDs(ids ...int) {
+	if m.removedissue_ai_jobs == nil {
+		m.removedissue_ai_jobs = make(map[int]struct{})
+	}
+	for i := range ids {
+		delete(m.issue_ai_jobs, ids[i])
+		m.removedissue_ai_jobs[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedIssueAiJobs returns the removed IDs of the "issue_ai_jobs" edge to the IssueAIJob entity.
+func (m *ProjectMutation) RemovedIssueAiJobsIDs() (ids []int) {
+	for id := range m.removedissue_ai_jobs {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// IssueAiJobsIDs returns the "issue_ai_jobs" edge IDs in the mutation.
+func (m *ProjectMutation) IssueAiJobsIDs() (ids []int) {
+	for id := range m.issue_ai_jobs {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetIssueAiJobs resets all changes to the "issue_ai_jobs" edge.
+func (m *ProjectMutation) ResetIssueAiJobs() {
+	m.issue_ai_jobs = nil
+	m.clearedissue_ai_jobs = false
+	m.removedissue_ai_jobs = nil
+}
+
+// AddIssueAiJobRequestIDs adds the "issue_ai_job_requests" edge to the IssueAIJobRequest entity by ids.
+func (m *ProjectMutation) AddIssueAiJobRequestIDs(ids ...int) {
+	if m.issue_ai_job_requests == nil {
+		m.issue_ai_job_requests = make(map[int]struct{})
+	}
+	for i := range ids {
+		m.issue_ai_job_requests[ids[i]] = struct{}{}
+	}
+}
+
+// ClearIssueAiJobRequests clears the "issue_ai_job_requests" edge to the IssueAIJobRequest entity.
+func (m *ProjectMutation) ClearIssueAiJobRequests() {
+	m.clearedissue_ai_job_requests = true
+}
+
+// IssueAiJobRequestsCleared reports if the "issue_ai_job_requests" edge to the IssueAIJobRequest entity was cleared.
+func (m *ProjectMutation) IssueAiJobRequestsCleared() bool {
+	return m.clearedissue_ai_job_requests
+}
+
+// RemoveIssueAiJobRequestIDs removes the "issue_ai_job_requests" edge to the IssueAIJobRequest entity by IDs.
+func (m *ProjectMutation) RemoveIssueAiJobRequestIDs(ids ...int) {
+	if m.removedissue_ai_job_requests == nil {
+		m.removedissue_ai_job_requests = make(map[int]struct{})
+	}
+	for i := range ids {
+		delete(m.issue_ai_job_requests, ids[i])
+		m.removedissue_ai_job_requests[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedIssueAiJobRequests returns the removed IDs of the "issue_ai_job_requests" edge to the IssueAIJobRequest entity.
+func (m *ProjectMutation) RemovedIssueAiJobRequestsIDs() (ids []int) {
+	for id := range m.removedissue_ai_job_requests {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// IssueAiJobRequestsIDs returns the "issue_ai_job_requests" edge IDs in the mutation.
+func (m *ProjectMutation) IssueAiJobRequestsIDs() (ids []int) {
+	for id := range m.issue_ai_job_requests {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetIssueAiJobRequests resets all changes to the "issue_ai_job_requests" edge.
+func (m *ProjectMutation) ResetIssueAiJobRequests() {
+	m.issue_ai_job_requests = nil
+	m.clearedissue_ai_job_requests = false
+	m.removedissue_ai_job_requests = nil
+}
+
 // AddScrapeTargetIDs adds the "scrape_targets" edge to the ScrapeTarget entity by ids.
 func (m *ProjectMutation) AddScrapeTargetIDs(ids ...int) {
 	if m.scrape_targets == nil {
@@ -11413,7 +21478,7 @@ func (m *ProjectMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *ProjectMutation) AddedEdges() []string {
-	edges := make([]string, 0, 17)
+	edges := make([]string, 0, 20)
 	if m.api_tokens != nil {
 		edges = append(edges, project.EdgeAPITokens)
 	}
@@ -11446,6 +21511,15 @@ func (m *ProjectMutation) AddedEdges() []string {
 	}
 	if m.alert_config != nil {
 		edges = append(edges, project.EdgeAlertConfig)
+	}
+	if m.ai_config != nil {
+		edges = append(edges, project.EdgeAiConfig)
+	}
+	if m.issue_ai_jobs != nil {
+		edges = append(edges, project.EdgeIssueAiJobs)
+	}
+	if m.issue_ai_job_requests != nil {
+		edges = append(edges, project.EdgeIssueAiJobRequests)
 	}
 	if m.scrape_targets != nil {
 		edges = append(edges, project.EdgeScrapeTargets)
@@ -11536,6 +21610,22 @@ func (m *ProjectMutation) AddedIDs(name string) []ent.Value {
 		if id := m.alert_config; id != nil {
 			return []ent.Value{*id}
 		}
+	case project.EdgeAiConfig:
+		if id := m.ai_config; id != nil {
+			return []ent.Value{*id}
+		}
+	case project.EdgeIssueAiJobs:
+		ids := make([]ent.Value, 0, len(m.issue_ai_jobs))
+		for id := range m.issue_ai_jobs {
+			ids = append(ids, id)
+		}
+		return ids
+	case project.EdgeIssueAiJobRequests:
+		ids := make([]ent.Value, 0, len(m.issue_ai_job_requests))
+		for id := range m.issue_ai_job_requests {
+			ids = append(ids, id)
+		}
+		return ids
 	case project.EdgeScrapeTargets:
 		ids := make([]ent.Value, 0, len(m.scrape_targets))
 		for id := range m.scrape_targets {
@@ -11578,7 +21668,7 @@ func (m *ProjectMutation) AddedIDs(name string) []ent.Value {
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *ProjectMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 17)
+	edges := make([]string, 0, 20)
 	if m.removedapi_tokens != nil {
 		edges = append(edges, project.EdgeAPITokens)
 	}
@@ -11608,6 +21698,12 @@ func (m *ProjectMutation) RemovedEdges() []string {
 	}
 	if m.removedsource_map_artifacts != nil {
 		edges = append(edges, project.EdgeSourceMapArtifacts)
+	}
+	if m.removedissue_ai_jobs != nil {
+		edges = append(edges, project.EdgeIssueAiJobs)
+	}
+	if m.removedissue_ai_job_requests != nil {
+		edges = append(edges, project.EdgeIssueAiJobRequests)
 	}
 	if m.removedscrape_targets != nil {
 		edges = append(edges, project.EdgeScrapeTargets)
@@ -11694,6 +21790,18 @@ func (m *ProjectMutation) RemovedIDs(name string) []ent.Value {
 			ids = append(ids, id)
 		}
 		return ids
+	case project.EdgeIssueAiJobs:
+		ids := make([]ent.Value, 0, len(m.removedissue_ai_jobs))
+		for id := range m.removedissue_ai_jobs {
+			ids = append(ids, id)
+		}
+		return ids
+	case project.EdgeIssueAiJobRequests:
+		ids := make([]ent.Value, 0, len(m.removedissue_ai_job_requests))
+		for id := range m.removedissue_ai_job_requests {
+			ids = append(ids, id)
+		}
+		return ids
 	case project.EdgeScrapeTargets:
 		ids := make([]ent.Value, 0, len(m.removedscrape_targets))
 		for id := range m.removedscrape_targets {
@@ -11736,7 +21844,7 @@ func (m *ProjectMutation) RemovedIDs(name string) []ent.Value {
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *ProjectMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 17)
+	edges := make([]string, 0, 20)
 	if m.clearedapi_tokens {
 		edges = append(edges, project.EdgeAPITokens)
 	}
@@ -11769,6 +21877,15 @@ func (m *ProjectMutation) ClearedEdges() []string {
 	}
 	if m.clearedalert_config {
 		edges = append(edges, project.EdgeAlertConfig)
+	}
+	if m.clearedai_config {
+		edges = append(edges, project.EdgeAiConfig)
+	}
+	if m.clearedissue_ai_jobs {
+		edges = append(edges, project.EdgeIssueAiJobs)
+	}
+	if m.clearedissue_ai_job_requests {
+		edges = append(edges, project.EdgeIssueAiJobRequests)
 	}
 	if m.clearedscrape_targets {
 		edges = append(edges, project.EdgeScrapeTargets)
@@ -11817,6 +21934,12 @@ func (m *ProjectMutation) EdgeCleared(name string) bool {
 		return m.clearedsource_map_artifacts
 	case project.EdgeAlertConfig:
 		return m.clearedalert_config
+	case project.EdgeAiConfig:
+		return m.clearedai_config
+	case project.EdgeIssueAiJobs:
+		return m.clearedissue_ai_jobs
+	case project.EdgeIssueAiJobRequests:
+		return m.clearedissue_ai_job_requests
 	case project.EdgeScrapeTargets:
 		return m.clearedscrape_targets
 	case project.EdgeProfileMetas:
@@ -11839,6 +21962,9 @@ func (m *ProjectMutation) ClearEdge(name string) error {
 	switch name {
 	case project.EdgeAlertConfig:
 		m.ClearAlertConfig()
+		return nil
+	case project.EdgeAiConfig:
+		m.ClearAiConfig()
 		return nil
 	}
 	return fmt.Errorf("unknown Project unique edge %s", name)
@@ -11881,6 +22007,15 @@ func (m *ProjectMutation) ResetEdge(name string) error {
 	case project.EdgeAlertConfig:
 		m.ResetAlertConfig()
 		return nil
+	case project.EdgeAiConfig:
+		m.ResetAiConfig()
+		return nil
+	case project.EdgeIssueAiJobs:
+		m.ResetIssueAiJobs()
+		return nil
+	case project.EdgeIssueAiJobRequests:
+		m.ResetIssueAiJobRequests()
+		return nil
 	case project.EdgeScrapeTargets:
 		m.ResetScrapeTargets()
 		return nil
@@ -11901,6 +22036,692 @@ func (m *ProjectMutation) ResetEdge(name string) error {
 		return nil
 	}
 	return fmt.Errorf("unknown Project edge %s", name)
+}
+
+// ProjectAIConfigMutation represents an operation that mutates the ProjectAIConfig nodes in the graph.
+type ProjectAIConfigMutation struct {
+	config
+	op                               Op
+	typ                              string
+	id                               *int
+	automatic_issue_analysis_enabled *bool
+	automatic_daily_limit            *int64
+	addautomatic_daily_limit         *int64
+	notify_on_automatic_analysis     *bool
+	updated_at                       *time.Time
+	updated_by                       *string
+	clearedFields                    map[string]struct{}
+	project                          *int
+	clearedproject                   bool
+	done                             bool
+	oldValue                         func(context.Context) (*ProjectAIConfig, error)
+	predicates                       []predicate.ProjectAIConfig
+}
+
+var _ ent.Mutation = (*ProjectAIConfigMutation)(nil)
+
+// projectaiconfigOption allows management of the mutation configuration using functional options.
+type projectaiconfigOption func(*ProjectAIConfigMutation)
+
+// newProjectAIConfigMutation creates new mutation for the ProjectAIConfig entity.
+func newProjectAIConfigMutation(c config, op Op, opts ...projectaiconfigOption) *ProjectAIConfigMutation {
+	m := &ProjectAIConfigMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeProjectAIConfig,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withProjectAIConfigID sets the ID field of the mutation.
+func withProjectAIConfigID(id int) projectaiconfigOption {
+	return func(m *ProjectAIConfigMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *ProjectAIConfig
+		)
+		m.oldValue = func(ctx context.Context) (*ProjectAIConfig, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().ProjectAIConfig.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withProjectAIConfig sets the old ProjectAIConfig of the mutation.
+func withProjectAIConfig(node *ProjectAIConfig) projectaiconfigOption {
+	return func(m *ProjectAIConfigMutation) {
+		m.oldValue = func(context.Context) (*ProjectAIConfig, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m ProjectAIConfigMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m ProjectAIConfigMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *ProjectAIConfigMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *ProjectAIConfigMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().ProjectAIConfig.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetProjectID sets the "project_id" field.
+func (m *ProjectAIConfigMutation) SetProjectID(i int) {
+	m.project = &i
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *ProjectAIConfigMutation) ProjectID() (r int, exists bool) {
+	v := m.project
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the ProjectAIConfig entity.
+// If the ProjectAIConfig object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectAIConfigMutation) OldProjectID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *ProjectAIConfigMutation) ResetProjectID() {
+	m.project = nil
+}
+
+// SetAutomaticIssueAnalysisEnabled sets the "automatic_issue_analysis_enabled" field.
+func (m *ProjectAIConfigMutation) SetAutomaticIssueAnalysisEnabled(b bool) {
+	m.automatic_issue_analysis_enabled = &b
+}
+
+// AutomaticIssueAnalysisEnabled returns the value of the "automatic_issue_analysis_enabled" field in the mutation.
+func (m *ProjectAIConfigMutation) AutomaticIssueAnalysisEnabled() (r bool, exists bool) {
+	v := m.automatic_issue_analysis_enabled
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAutomaticIssueAnalysisEnabled returns the old "automatic_issue_analysis_enabled" field's value of the ProjectAIConfig entity.
+// If the ProjectAIConfig object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectAIConfigMutation) OldAutomaticIssueAnalysisEnabled(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAutomaticIssueAnalysisEnabled is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAutomaticIssueAnalysisEnabled requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAutomaticIssueAnalysisEnabled: %w", err)
+	}
+	return oldValue.AutomaticIssueAnalysisEnabled, nil
+}
+
+// ResetAutomaticIssueAnalysisEnabled resets all changes to the "automatic_issue_analysis_enabled" field.
+func (m *ProjectAIConfigMutation) ResetAutomaticIssueAnalysisEnabled() {
+	m.automatic_issue_analysis_enabled = nil
+}
+
+// SetAutomaticDailyLimit sets the "automatic_daily_limit" field.
+func (m *ProjectAIConfigMutation) SetAutomaticDailyLimit(i int64) {
+	m.automatic_daily_limit = &i
+	m.addautomatic_daily_limit = nil
+}
+
+// AutomaticDailyLimit returns the value of the "automatic_daily_limit" field in the mutation.
+func (m *ProjectAIConfigMutation) AutomaticDailyLimit() (r int64, exists bool) {
+	v := m.automatic_daily_limit
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAutomaticDailyLimit returns the old "automatic_daily_limit" field's value of the ProjectAIConfig entity.
+// If the ProjectAIConfig object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectAIConfigMutation) OldAutomaticDailyLimit(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAutomaticDailyLimit is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAutomaticDailyLimit requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAutomaticDailyLimit: %w", err)
+	}
+	return oldValue.AutomaticDailyLimit, nil
+}
+
+// AddAutomaticDailyLimit adds i to the "automatic_daily_limit" field.
+func (m *ProjectAIConfigMutation) AddAutomaticDailyLimit(i int64) {
+	if m.addautomatic_daily_limit != nil {
+		*m.addautomatic_daily_limit += i
+	} else {
+		m.addautomatic_daily_limit = &i
+	}
+}
+
+// AddedAutomaticDailyLimit returns the value that was added to the "automatic_daily_limit" field in this mutation.
+func (m *ProjectAIConfigMutation) AddedAutomaticDailyLimit() (r int64, exists bool) {
+	v := m.addautomatic_daily_limit
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetAutomaticDailyLimit resets all changes to the "automatic_daily_limit" field.
+func (m *ProjectAIConfigMutation) ResetAutomaticDailyLimit() {
+	m.automatic_daily_limit = nil
+	m.addautomatic_daily_limit = nil
+}
+
+// SetNotifyOnAutomaticAnalysis sets the "notify_on_automatic_analysis" field.
+func (m *ProjectAIConfigMutation) SetNotifyOnAutomaticAnalysis(b bool) {
+	m.notify_on_automatic_analysis = &b
+}
+
+// NotifyOnAutomaticAnalysis returns the value of the "notify_on_automatic_analysis" field in the mutation.
+func (m *ProjectAIConfigMutation) NotifyOnAutomaticAnalysis() (r bool, exists bool) {
+	v := m.notify_on_automatic_analysis
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldNotifyOnAutomaticAnalysis returns the old "notify_on_automatic_analysis" field's value of the ProjectAIConfig entity.
+// If the ProjectAIConfig object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectAIConfigMutation) OldNotifyOnAutomaticAnalysis(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldNotifyOnAutomaticAnalysis is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldNotifyOnAutomaticAnalysis requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldNotifyOnAutomaticAnalysis: %w", err)
+	}
+	return oldValue.NotifyOnAutomaticAnalysis, nil
+}
+
+// ResetNotifyOnAutomaticAnalysis resets all changes to the "notify_on_automatic_analysis" field.
+func (m *ProjectAIConfigMutation) ResetNotifyOnAutomaticAnalysis() {
+	m.notify_on_automatic_analysis = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *ProjectAIConfigMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *ProjectAIConfigMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the ProjectAIConfig entity.
+// If the ProjectAIConfig object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectAIConfigMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *ProjectAIConfigMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// SetUpdatedBy sets the "updated_by" field.
+func (m *ProjectAIConfigMutation) SetUpdatedBy(s string) {
+	m.updated_by = &s
+}
+
+// UpdatedBy returns the value of the "updated_by" field in the mutation.
+func (m *ProjectAIConfigMutation) UpdatedBy() (r string, exists bool) {
+	v := m.updated_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedBy returns the old "updated_by" field's value of the ProjectAIConfig entity.
+// If the ProjectAIConfig object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectAIConfigMutation) OldUpdatedBy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedBy: %w", err)
+	}
+	return oldValue.UpdatedBy, nil
+}
+
+// ResetUpdatedBy resets all changes to the "updated_by" field.
+func (m *ProjectAIConfigMutation) ResetUpdatedBy() {
+	m.updated_by = nil
+}
+
+// ClearProject clears the "project" edge to the Project entity.
+func (m *ProjectAIConfigMutation) ClearProject() {
+	m.clearedproject = true
+	m.clearedFields[projectaiconfig.FieldProjectID] = struct{}{}
+}
+
+// ProjectCleared reports if the "project" edge to the Project entity was cleared.
+func (m *ProjectAIConfigMutation) ProjectCleared() bool {
+	return m.clearedproject
+}
+
+// ProjectIDs returns the "project" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// ProjectID instead. It exists only for internal usage by the builders.
+func (m *ProjectAIConfigMutation) ProjectIDs() (ids []int) {
+	if id := m.project; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetProject resets all changes to the "project" edge.
+func (m *ProjectAIConfigMutation) ResetProject() {
+	m.project = nil
+	m.clearedproject = false
+}
+
+// Where appends a list predicates to the ProjectAIConfigMutation builder.
+func (m *ProjectAIConfigMutation) Where(ps ...predicate.ProjectAIConfig) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the ProjectAIConfigMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *ProjectAIConfigMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.ProjectAIConfig, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *ProjectAIConfigMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *ProjectAIConfigMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (ProjectAIConfig).
+func (m *ProjectAIConfigMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *ProjectAIConfigMutation) Fields() []string {
+	fields := make([]string, 0, 6)
+	if m.project != nil {
+		fields = append(fields, projectaiconfig.FieldProjectID)
+	}
+	if m.automatic_issue_analysis_enabled != nil {
+		fields = append(fields, projectaiconfig.FieldAutomaticIssueAnalysisEnabled)
+	}
+	if m.automatic_daily_limit != nil {
+		fields = append(fields, projectaiconfig.FieldAutomaticDailyLimit)
+	}
+	if m.notify_on_automatic_analysis != nil {
+		fields = append(fields, projectaiconfig.FieldNotifyOnAutomaticAnalysis)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, projectaiconfig.FieldUpdatedAt)
+	}
+	if m.updated_by != nil {
+		fields = append(fields, projectaiconfig.FieldUpdatedBy)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *ProjectAIConfigMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case projectaiconfig.FieldProjectID:
+		return m.ProjectID()
+	case projectaiconfig.FieldAutomaticIssueAnalysisEnabled:
+		return m.AutomaticIssueAnalysisEnabled()
+	case projectaiconfig.FieldAutomaticDailyLimit:
+		return m.AutomaticDailyLimit()
+	case projectaiconfig.FieldNotifyOnAutomaticAnalysis:
+		return m.NotifyOnAutomaticAnalysis()
+	case projectaiconfig.FieldUpdatedAt:
+		return m.UpdatedAt()
+	case projectaiconfig.FieldUpdatedBy:
+		return m.UpdatedBy()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *ProjectAIConfigMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case projectaiconfig.FieldProjectID:
+		return m.OldProjectID(ctx)
+	case projectaiconfig.FieldAutomaticIssueAnalysisEnabled:
+		return m.OldAutomaticIssueAnalysisEnabled(ctx)
+	case projectaiconfig.FieldAutomaticDailyLimit:
+		return m.OldAutomaticDailyLimit(ctx)
+	case projectaiconfig.FieldNotifyOnAutomaticAnalysis:
+		return m.OldNotifyOnAutomaticAnalysis(ctx)
+	case projectaiconfig.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	case projectaiconfig.FieldUpdatedBy:
+		return m.OldUpdatedBy(ctx)
+	}
+	return nil, fmt.Errorf("unknown ProjectAIConfig field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *ProjectAIConfigMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case projectaiconfig.FieldProjectID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
+	case projectaiconfig.FieldAutomaticIssueAnalysisEnabled:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAutomaticIssueAnalysisEnabled(v)
+		return nil
+	case projectaiconfig.FieldAutomaticDailyLimit:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAutomaticDailyLimit(v)
+		return nil
+	case projectaiconfig.FieldNotifyOnAutomaticAnalysis:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetNotifyOnAutomaticAnalysis(v)
+		return nil
+	case projectaiconfig.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	case projectaiconfig.FieldUpdatedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedBy(v)
+		return nil
+	}
+	return fmt.Errorf("unknown ProjectAIConfig field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *ProjectAIConfigMutation) AddedFields() []string {
+	var fields []string
+	if m.addautomatic_daily_limit != nil {
+		fields = append(fields, projectaiconfig.FieldAutomaticDailyLimit)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *ProjectAIConfigMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case projectaiconfig.FieldAutomaticDailyLimit:
+		return m.AddedAutomaticDailyLimit()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *ProjectAIConfigMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case projectaiconfig.FieldAutomaticDailyLimit:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddAutomaticDailyLimit(v)
+		return nil
+	}
+	return fmt.Errorf("unknown ProjectAIConfig numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *ProjectAIConfigMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *ProjectAIConfigMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *ProjectAIConfigMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown ProjectAIConfig nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *ProjectAIConfigMutation) ResetField(name string) error {
+	switch name {
+	case projectaiconfig.FieldProjectID:
+		m.ResetProjectID()
+		return nil
+	case projectaiconfig.FieldAutomaticIssueAnalysisEnabled:
+		m.ResetAutomaticIssueAnalysisEnabled()
+		return nil
+	case projectaiconfig.FieldAutomaticDailyLimit:
+		m.ResetAutomaticDailyLimit()
+		return nil
+	case projectaiconfig.FieldNotifyOnAutomaticAnalysis:
+		m.ResetNotifyOnAutomaticAnalysis()
+		return nil
+	case projectaiconfig.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	case projectaiconfig.FieldUpdatedBy:
+		m.ResetUpdatedBy()
+		return nil
+	}
+	return fmt.Errorf("unknown ProjectAIConfig field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *ProjectAIConfigMutation) AddedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.project != nil {
+		edges = append(edges, projectaiconfig.EdgeProject)
+	}
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *ProjectAIConfigMutation) AddedIDs(name string) []ent.Value {
+	switch name {
+	case projectaiconfig.EdgeProject:
+		if id := m.project; id != nil {
+			return []ent.Value{*id}
+		}
+	}
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *ProjectAIConfigMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 1)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *ProjectAIConfigMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *ProjectAIConfigMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.clearedproject {
+		edges = append(edges, projectaiconfig.EdgeProject)
+	}
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *ProjectAIConfigMutation) EdgeCleared(name string) bool {
+	switch name {
+	case projectaiconfig.EdgeProject:
+		return m.clearedproject
+	}
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *ProjectAIConfigMutation) ClearEdge(name string) error {
+	switch name {
+	case projectaiconfig.EdgeProject:
+		m.ClearProject()
+		return nil
+	}
+	return fmt.Errorf("unknown ProjectAIConfig unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *ProjectAIConfigMutation) ResetEdge(name string) error {
+	switch name {
+	case projectaiconfig.EdgeProject:
+		m.ResetProject()
+		return nil
+	}
+	return fmt.Errorf("unknown ProjectAIConfig edge %s", name)
 }
 
 // ProjectAPITokenMutation represents an operation that mutates the ProjectAPIToken nodes in the graph.

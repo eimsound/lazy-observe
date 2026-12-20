@@ -9,6 +9,30 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent"
 )
 
+// The AIAgentFunc type is an adapter to allow the use of ordinary
+// function as AIAgent mutator.
+type AIAgentFunc func(context.Context, *ent.AIAgentMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f AIAgentFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.AIAgentMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.AIAgentMutation", m)
+}
+
+// The AIAgentTokenFunc type is an adapter to allow the use of ordinary
+// function as AIAgentToken mutator.
+type AIAgentTokenFunc func(context.Context, *ent.AIAgentTokenMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f AIAgentTokenFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.AIAgentTokenMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.AIAgentTokenMutation", m)
+}
+
 // The AISettingFunc type is an adapter to allow the use of ordinary
 // function as AISetting mutator.
 type AISettingFunc func(context.Context, *ent.AISettingMutation) (ent.Value, error)
@@ -81,6 +105,66 @@ func (f IssueFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.IssueMutation", m)
 }
 
+// The IssueAIAttemptFunc type is an adapter to allow the use of ordinary
+// function as IssueAIAttempt mutator.
+type IssueAIAttemptFunc func(context.Context, *ent.IssueAIAttemptMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f IssueAIAttemptFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.IssueAIAttemptMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.IssueAIAttemptMutation", m)
+}
+
+// The IssueAIAttemptEventFunc type is an adapter to allow the use of ordinary
+// function as IssueAIAttemptEvent mutator.
+type IssueAIAttemptEventFunc func(context.Context, *ent.IssueAIAttemptEventMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f IssueAIAttemptEventFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.IssueAIAttemptEventMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.IssueAIAttemptEventMutation", m)
+}
+
+// The IssueAIContextSnapshotFunc type is an adapter to allow the use of ordinary
+// function as IssueAIContextSnapshot mutator.
+type IssueAIContextSnapshotFunc func(context.Context, *ent.IssueAIContextSnapshotMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f IssueAIContextSnapshotFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.IssueAIContextSnapshotMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.IssueAIContextSnapshotMutation", m)
+}
+
+// The IssueAIJobFunc type is an adapter to allow the use of ordinary
+// function as IssueAIJob mutator.
+type IssueAIJobFunc func(context.Context, *ent.IssueAIJobMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f IssueAIJobFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.IssueAIJobMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.IssueAIJobMutation", m)
+}
+
+// The IssueAIJobRequestFunc type is an adapter to allow the use of ordinary
+// function as IssueAIJobRequest mutator.
+type IssueAIJobRequestFunc func(context.Context, *ent.IssueAIJobRequestMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f IssueAIJobRequestFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.IssueAIJobRequestMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.IssueAIJobRequestMutation", m)
+}
+
 // The IssueLifecycleEventFunc type is an adapter to allow the use of ordinary
 // function as IssueLifecycleEvent mutator.
 type IssueLifecycleEventFunc func(context.Context, *ent.IssueLifecycleEventMutation) (ent.Value, error)
@@ -139,6 +223,18 @@ func (f ProjectFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, err
 		return f(ctx, mv)
 	}
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ProjectMutation", m)
+}
+
+// The ProjectAIConfigFunc type is an adapter to allow the use of ordinary
+// function as ProjectAIConfig mutator.
+type ProjectAIConfigFunc func(context.Context, *ent.ProjectAIConfigMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f ProjectAIConfigFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.ProjectAIConfigMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ProjectAIConfigMutation", m)
 }
 
 // The ProjectAPITokenFunc type is an adapter to allow the use of ordinary

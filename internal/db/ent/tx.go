@@ -12,6 +12,10 @@ import (
 // Tx is a transactional client that is created by calling Client.Tx().
 type Tx struct {
 	config
+	// AIAgent is the client for interacting with the AIAgent builders.
+	AIAgent *AIAgentClient
+	// AIAgentToken is the client for interacting with the AIAgentToken builders.
+	AIAgentToken *AIAgentTokenClient
 	// AISetting is the client for interacting with the AISetting builders.
 	AISetting *AISettingClient
 	// AlertEvent is the client for interacting with the AlertEvent builders.
@@ -24,6 +28,16 @@ type Tx struct {
 	InhibitionRule *InhibitionRuleClient
 	// Issue is the client for interacting with the Issue builders.
 	Issue *IssueClient
+	// IssueAIAttempt is the client for interacting with the IssueAIAttempt builders.
+	IssueAIAttempt *IssueAIAttemptClient
+	// IssueAIAttemptEvent is the client for interacting with the IssueAIAttemptEvent builders.
+	IssueAIAttemptEvent *IssueAIAttemptEventClient
+	// IssueAIContextSnapshot is the client for interacting with the IssueAIContextSnapshot builders.
+	IssueAIContextSnapshot *IssueAIContextSnapshotClient
+	// IssueAIJob is the client for interacting with the IssueAIJob builders.
+	IssueAIJob *IssueAIJobClient
+	// IssueAIJobRequest is the client for interacting with the IssueAIJobRequest builders.
+	IssueAIJobRequest *IssueAIJobRequestClient
 	// IssueLifecycleEvent is the client for interacting with the IssueLifecycleEvent builders.
 	IssueLifecycleEvent *IssueLifecycleEventClient
 	// NotificationChannel is the client for interacting with the NotificationChannel builders.
@@ -34,6 +48,8 @@ type Tx struct {
 	ProfileMeta *ProfileMetaClient
 	// Project is the client for interacting with the Project builders.
 	Project *ProjectClient
+	// ProjectAIConfig is the client for interacting with the ProjectAIConfig builders.
+	ProjectAIConfig *ProjectAIConfigClient
 	// ProjectAPIToken is the client for interacting with the ProjectAPIToken builders.
 	ProjectAPIToken *ProjectAPITokenClient
 	// ProjectAlertConfig is the client for interacting with the ProjectAlertConfig builders.
@@ -195,17 +211,25 @@ func (tx *Tx) Client() *Client {
 }
 
 func (tx *Tx) init() {
+	tx.AIAgent = NewAIAgentClient(tx.config)
+	tx.AIAgentToken = NewAIAgentTokenClient(tx.config)
 	tx.AISetting = NewAISettingClient(tx.config)
 	tx.AlertEvent = NewAlertEventClient(tx.config)
 	tx.AlertRule = NewAlertRuleClient(tx.config)
 	tx.AuditEvent = NewAuditEventClient(tx.config)
 	tx.InhibitionRule = NewInhibitionRuleClient(tx.config)
 	tx.Issue = NewIssueClient(tx.config)
+	tx.IssueAIAttempt = NewIssueAIAttemptClient(tx.config)
+	tx.IssueAIAttemptEvent = NewIssueAIAttemptEventClient(tx.config)
+	tx.IssueAIContextSnapshot = NewIssueAIContextSnapshotClient(tx.config)
+	tx.IssueAIJob = NewIssueAIJobClient(tx.config)
+	tx.IssueAIJobRequest = NewIssueAIJobRequestClient(tx.config)
 	tx.IssueLifecycleEvent = NewIssueLifecycleEventClient(tx.config)
 	tx.NotificationChannel = NewNotificationChannelClient(tx.config)
 	tx.PlatformKeyFingerprint = NewPlatformKeyFingerprintClient(tx.config)
 	tx.ProfileMeta = NewProfileMetaClient(tx.config)
 	tx.Project = NewProjectClient(tx.config)
+	tx.ProjectAIConfig = NewProjectAIConfigClient(tx.config)
 	tx.ProjectAPIToken = NewProjectAPITokenClient(tx.config)
 	tx.ProjectAlertConfig = NewProjectAlertConfigClient(tx.config)
 	tx.ProjectMember = NewProjectMemberClient(tx.config)
@@ -230,7 +254,7 @@ func (tx *Tx) init() {
 // of them in order to commit or rollback the transaction.
 //
 // If a closed transaction is embedded in one of the generated entities, and the entity
-// applies a query, for example: AISetting.QueryXXX(), the query will be executed
+// applies a query, for example: AIAgent.QueryXXX(), the query will be executed
 // through the driver which created this transaction.
 //
 // Note that txDriver is not goroutine safe.

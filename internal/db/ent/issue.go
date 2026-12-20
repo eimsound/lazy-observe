@@ -11,6 +11,7 @@ import (
 	"entgo.io/ent"
 	"entgo.io/ent/dialect/sql"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issue"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijob"
 	"github.com/eimsound/lazy-observe/internal/db/ent/project"
 )
 
@@ -47,6 +48,8 @@ type Issue struct {
 	AiAnalysis map[string]interface{} `json:"ai_analysis,omitempty"`
 	// AiAnalysisAt holds the value of the "ai_analysis_at" field.
 	AiAnalysisAt *time.Time `json:"ai_analysis_at,omitempty"`
+	// AiAnalysisJobID holds the value of the "ai_analysis_job_id" field.
+	AiAnalysisJobID *int `json:"ai_analysis_job_id,omitempty"`
 	// ProjectID holds the value of the "project_id" field.
 	ProjectID int `json:"project_id,omitempty"`
 	// Edges holds the relations/edges for other nodes in the graph.
@@ -59,9 +62,15 @@ type Issue struct {
 type IssueEdges struct {
 	// Project holds the value of the project edge.
 	Project *Project `json:"project,omitempty"`
+	// AiJobs holds the value of the ai_jobs edge.
+	AiJobs []*IssueAIJob `json:"ai_jobs,omitempty"`
+	// AiJobRequests holds the value of the ai_job_requests edge.
+	AiJobRequests []*IssueAIJobRequest `json:"ai_job_requests,omitempty"`
+	// AiAnalysisJob holds the value of the ai_analysis_job edge.
+	AiAnalysisJob *IssueAIJob `json:"ai_analysis_job,omitempty"`
 	// loadedTypes holds the information for reporting if a
 	// type was loaded (or requested) in eager-loading or not.
-	loadedTypes [1]bool
+	loadedTypes [4]bool
 }
 
 // ProjectOrErr returns the Project value or an error if the edge
@@ -75,6 +84,35 @@ func (e IssueEdges) ProjectOrErr() (*Project, error) {
 	return nil, &NotLoadedError{edge: "project"}
 }
 
+// AiJobsOrErr returns the AiJobs value or an error if the edge
+// was not loaded in eager-loading.
+func (e IssueEdges) AiJobsOrErr() ([]*IssueAIJob, error) {
+	if e.loadedTypes[1] {
+		return e.AiJobs, nil
+	}
+	return nil, &NotLoadedError{edge: "ai_jobs"}
+}
+
+// AiJobRequestsOrErr returns the AiJobRequests value or an error if the edge
+// was not loaded in eager-loading.
+func (e IssueEdges) AiJobRequestsOrErr() ([]*IssueAIJobRequest, error) {
+	if e.loadedTypes[2] {
+		return e.AiJobRequests, nil
+	}
+	return nil, &NotLoadedError{edge: "ai_job_requests"}
+}
+
+// AiAnalysisJobOrErr returns the AiAnalysisJob value or an error if the edge
+// was not loaded in eager-loading, or loaded but was not found.
+func (e IssueEdges) AiAnalysisJobOrErr() (*IssueAIJob, error) {
+	if e.AiAnalysisJob != nil {
+		return e.AiAnalysisJob, nil
+	} else if e.loadedTypes[3] {
+		return nil, &NotFoundError{label: issueaijob.Label}
+	}
+	return nil, &NotLoadedError{edge: "ai_analysis_job"}
+}
+
 // scanValues returns the types for scanning values from sql.Rows.
 func (*Issue) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
@@ -82,7 +120,7 @@ func (*Issue) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case issue.FieldAiAnalysis:
 			values[i] = new([]byte)
-		case issue.FieldID, issue.FieldCount, issue.FieldUserCount, issue.FieldUserBitmap, issue.FieldProjectID:
+		case issue.FieldID, issue.FieldCount, issue.FieldUserCount, issue.FieldUserBitmap, issue.FieldAiAnalysisJobID, issue.FieldProjectID:
 			values[i] = new(sql.NullInt64)
 		case issue.FieldFingerprint, issue.FieldTitle, issue.FieldLevel, issue.FieldStatus, issue.FieldLastEventID:
 			values[i] = new(sql.NullString)
@@ -197,6 +235,13 @@ func (_m *Issue) assignValues(columns []string, values []any) error {
 				_m.AiAnalysisAt = new(time.Time)
 				*_m.AiAnalysisAt = value.Time
 			}
+		case issue.FieldAiAnalysisJobID:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field ai_analysis_job_id", values[i])
+			} else if value.Valid {
+				_m.AiAnalysisJobID = new(int)
+				*_m.AiAnalysisJobID = int(value.Int64)
+			}
 		case issue.FieldProjectID:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
 				return fmt.Errorf("unexpected type %T for field project_id", values[i])
@@ -219,6 +264,21 @@ func (_m *Issue) Value(name string) (ent.Value, error) {
 // QueryProject queries the "project" edge of the Issue entity.
 func (_m *Issue) QueryProject() *ProjectQuery {
 	return NewIssueClient(_m.config).QueryProject(_m)
+}
+
+// QueryAiJobs queries the "ai_jobs" edge of the Issue entity.
+func (_m *Issue) QueryAiJobs() *IssueAIJobQuery {
+	return NewIssueClient(_m.config).QueryAiJobs(_m)
+}
+
+// QueryAiJobRequests queries the "ai_job_requests" edge of the Issue entity.
+func (_m *Issue) QueryAiJobRequests() *IssueAIJobRequestQuery {
+	return NewIssueClient(_m.config).QueryAiJobRequests(_m)
+}
+
+// QueryAiAnalysisJob queries the "ai_analysis_job" edge of the Issue entity.
+func (_m *Issue) QueryAiAnalysisJob() *IssueAIJobQuery {
+	return NewIssueClient(_m.config).QueryAiAnalysisJob(_m)
 }
 
 // Update returns a builder for updating this Issue.
@@ -288,6 +348,11 @@ func (_m *Issue) String() string {
 	if v := _m.AiAnalysisAt; v != nil {
 		builder.WriteString("ai_analysis_at=")
 		builder.WriteString(v.Format(time.ANSIC))
+	}
+	builder.WriteString(", ")
+	if v := _m.AiAnalysisJobID; v != nil {
+		builder.WriteString("ai_analysis_job_id=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
 	}
 	builder.WriteString(", ")
 	builder.WriteString("project_id=")

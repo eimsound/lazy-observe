@@ -10,6 +10,7 @@ import (
 	"entgo.io/ent"
 	"entgo.io/ent/dialect/sql"
 	"github.com/eimsound/lazy-observe/internal/db/ent/project"
+	"github.com/eimsound/lazy-observe/internal/db/ent/projectaiconfig"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectalertconfig"
 )
 
@@ -54,6 +55,12 @@ type ProjectEdges struct {
 	SourceMapArtifacts []*SourceMapArtifact `json:"source_map_artifacts,omitempty"`
 	// AlertConfig holds the value of the alert_config edge.
 	AlertConfig *ProjectAlertConfig `json:"alert_config,omitempty"`
+	// AiConfig holds the value of the ai_config edge.
+	AiConfig *ProjectAIConfig `json:"ai_config,omitempty"`
+	// IssueAiJobs holds the value of the issue_ai_jobs edge.
+	IssueAiJobs []*IssueAIJob `json:"issue_ai_jobs,omitempty"`
+	// IssueAiJobRequests holds the value of the issue_ai_job_requests edge.
+	IssueAiJobRequests []*IssueAIJobRequest `json:"issue_ai_job_requests,omitempty"`
 	// ScrapeTargets holds the value of the scrape_targets edge.
 	ScrapeTargets []*ScrapeTarget `json:"scrape_targets,omitempty"`
 	// ProfileMetas holds the value of the profile_metas edge.
@@ -68,7 +75,7 @@ type ProjectEdges struct {
 	UserAPITokenProjects []*UserAPITokenProject `json:"user_api_token_projects,omitempty"`
 	// loadedTypes holds the information for reporting if a
 	// type was loaded (or requested) in eager-loading or not.
-	loadedTypes [17]bool
+	loadedTypes [20]bool
 }
 
 // APITokensOrErr returns the APITokens value or an error if the edge
@@ -172,10 +179,39 @@ func (e ProjectEdges) AlertConfigOrErr() (*ProjectAlertConfig, error) {
 	return nil, &NotLoadedError{edge: "alert_config"}
 }
 
+// AiConfigOrErr returns the AiConfig value or an error if the edge
+// was not loaded in eager-loading, or loaded but was not found.
+func (e ProjectEdges) AiConfigOrErr() (*ProjectAIConfig, error) {
+	if e.AiConfig != nil {
+		return e.AiConfig, nil
+	} else if e.loadedTypes[11] {
+		return nil, &NotFoundError{label: projectaiconfig.Label}
+	}
+	return nil, &NotLoadedError{edge: "ai_config"}
+}
+
+// IssueAiJobsOrErr returns the IssueAiJobs value or an error if the edge
+// was not loaded in eager-loading.
+func (e ProjectEdges) IssueAiJobsOrErr() ([]*IssueAIJob, error) {
+	if e.loadedTypes[12] {
+		return e.IssueAiJobs, nil
+	}
+	return nil, &NotLoadedError{edge: "issue_ai_jobs"}
+}
+
+// IssueAiJobRequestsOrErr returns the IssueAiJobRequests value or an error if the edge
+// was not loaded in eager-loading.
+func (e ProjectEdges) IssueAiJobRequestsOrErr() ([]*IssueAIJobRequest, error) {
+	if e.loadedTypes[13] {
+		return e.IssueAiJobRequests, nil
+	}
+	return nil, &NotLoadedError{edge: "issue_ai_job_requests"}
+}
+
 // ScrapeTargetsOrErr returns the ScrapeTargets value or an error if the edge
 // was not loaded in eager-loading.
 func (e ProjectEdges) ScrapeTargetsOrErr() ([]*ScrapeTarget, error) {
-	if e.loadedTypes[11] {
+	if e.loadedTypes[14] {
 		return e.ScrapeTargets, nil
 	}
 	return nil, &NotLoadedError{edge: "scrape_targets"}
@@ -184,7 +220,7 @@ func (e ProjectEdges) ScrapeTargetsOrErr() ([]*ScrapeTarget, error) {
 // ProfileMetasOrErr returns the ProfileMetas value or an error if the edge
 // was not loaded in eager-loading.
 func (e ProjectEdges) ProfileMetasOrErr() ([]*ProfileMeta, error) {
-	if e.loadedTypes[12] {
+	if e.loadedTypes[15] {
 		return e.ProfileMetas, nil
 	}
 	return nil, &NotLoadedError{edge: "profile_metas"}
@@ -193,7 +229,7 @@ func (e ProjectEdges) ProfileMetasOrErr() ([]*ProfileMeta, error) {
 // TelemetryInboxOrErr returns the TelemetryInbox value or an error if the edge
 // was not loaded in eager-loading.
 func (e ProjectEdges) TelemetryInboxOrErr() ([]*TelemetryInbox, error) {
-	if e.loadedTypes[13] {
+	if e.loadedTypes[16] {
 		return e.TelemetryInbox, nil
 	}
 	return nil, &NotLoadedError{edge: "telemetry_inbox"}
@@ -202,7 +238,7 @@ func (e ProjectEdges) TelemetryInboxOrErr() ([]*TelemetryInbox, error) {
 // IssueLifecycleEventsOrErr returns the IssueLifecycleEvents value or an error if the edge
 // was not loaded in eager-loading.
 func (e ProjectEdges) IssueLifecycleEventsOrErr() ([]*IssueLifecycleEvent, error) {
-	if e.loadedTypes[14] {
+	if e.loadedTypes[17] {
 		return e.IssueLifecycleEvents, nil
 	}
 	return nil, &NotLoadedError{edge: "issue_lifecycle_events"}
@@ -211,7 +247,7 @@ func (e ProjectEdges) IssueLifecycleEventsOrErr() ([]*IssueLifecycleEvent, error
 // ProjectMembersOrErr returns the ProjectMembers value or an error if the edge
 // was not loaded in eager-loading.
 func (e ProjectEdges) ProjectMembersOrErr() ([]*ProjectMember, error) {
-	if e.loadedTypes[15] {
+	if e.loadedTypes[18] {
 		return e.ProjectMembers, nil
 	}
 	return nil, &NotLoadedError{edge: "project_members"}
@@ -220,7 +256,7 @@ func (e ProjectEdges) ProjectMembersOrErr() ([]*ProjectMember, error) {
 // UserAPITokenProjectsOrErr returns the UserAPITokenProjects value or an error if the edge
 // was not loaded in eager-loading.
 func (e ProjectEdges) UserAPITokenProjectsOrErr() ([]*UserAPITokenProject, error) {
-	if e.loadedTypes[16] {
+	if e.loadedTypes[19] {
 		return e.UserAPITokenProjects, nil
 	}
 	return nil, &NotLoadedError{edge: "user_api_token_projects"}
@@ -342,6 +378,21 @@ func (_m *Project) QuerySourceMapArtifacts() *SourceMapArtifactQuery {
 // QueryAlertConfig queries the "alert_config" edge of the Project entity.
 func (_m *Project) QueryAlertConfig() *ProjectAlertConfigQuery {
 	return NewProjectClient(_m.config).QueryAlertConfig(_m)
+}
+
+// QueryAiConfig queries the "ai_config" edge of the Project entity.
+func (_m *Project) QueryAiConfig() *ProjectAIConfigQuery {
+	return NewProjectClient(_m.config).QueryAiConfig(_m)
+}
+
+// QueryIssueAiJobs queries the "issue_ai_jobs" edge of the Project entity.
+func (_m *Project) QueryIssueAiJobs() *IssueAIJobQuery {
+	return NewProjectClient(_m.config).QueryIssueAiJobs(_m)
+}
+
+// QueryIssueAiJobRequests queries the "issue_ai_job_requests" edge of the Project entity.
+func (_m *Project) QueryIssueAiJobRequests() *IssueAIJobRequestQuery {
+	return NewProjectClient(_m.config).QueryIssueAiJobRequests(_m)
 }
 
 // QueryScrapeTargets queries the "scrape_targets" edge of the Project entity.

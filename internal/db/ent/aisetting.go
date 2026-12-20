@@ -3,6 +3,7 @@
 package ent
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -29,6 +30,20 @@ type AISetting struct {
 	APIKeyCiphertext string `json:"api_key_ciphertext,omitempty"`
 	// MaxTokens holds the value of the "max_tokens" field.
 	MaxTokens int `json:"max_tokens,omitempty"`
+	// IssueAnalysisRetryCount holds the value of the "issue_analysis_retry_count" field.
+	IssueAnalysisRetryCount int `json:"issue_analysis_retry_count,omitempty"`
+	// IssueAnalysisContextBudgetBytes holds the value of the "issue_analysis_context_budget_bytes" field.
+	IssueAnalysisContextBudgetBytes int `json:"issue_analysis_context_budget_bytes,omitempty"`
+	// IssueAnalysisHistoryRetentionDays holds the value of the "issue_analysis_history_retention_days" field.
+	IssueAnalysisHistoryRetentionDays *int `json:"issue_analysis_history_retention_days,omitempty"`
+	// IssueAnalysisMaxOutputTokens holds the value of the "issue_analysis_max_output_tokens" field.
+	IssueAnalysisMaxOutputTokens *int64 `json:"issue_analysis_max_output_tokens,omitempty"`
+	// IssueAnalysisConnectTimeoutSeconds holds the value of the "issue_analysis_connect_timeout_seconds" field.
+	IssueAnalysisConnectTimeoutSeconds int `json:"issue_analysis_connect_timeout_seconds,omitempty"`
+	// IssueAnalysisTotalTimeoutSeconds holds the value of the "issue_analysis_total_timeout_seconds" field.
+	IssueAnalysisTotalTimeoutSeconds int `json:"issue_analysis_total_timeout_seconds,omitempty"`
+	// ProviderSettings holds the value of the "provider_settings" field.
+	ProviderSettings map[string]interface{} `json:"provider_settings,omitempty"`
 	// UpdatedAt holds the value of the "updated_at" field.
 	UpdatedAt time.Time `json:"updated_at,omitempty"`
 	// UpdatedBy holds the value of the "updated_by" field.
@@ -41,9 +56,11 @@ func (*AISetting) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
+		case aisetting.FieldProviderSettings:
+			values[i] = new([]byte)
 		case aisetting.FieldEnabled:
 			values[i] = new(sql.NullBool)
-		case aisetting.FieldID, aisetting.FieldMaxTokens:
+		case aisetting.FieldID, aisetting.FieldMaxTokens, aisetting.FieldIssueAnalysisRetryCount, aisetting.FieldIssueAnalysisContextBudgetBytes, aisetting.FieldIssueAnalysisHistoryRetentionDays, aisetting.FieldIssueAnalysisMaxOutputTokens, aisetting.FieldIssueAnalysisConnectTimeoutSeconds, aisetting.FieldIssueAnalysisTotalTimeoutSeconds:
 			values[i] = new(sql.NullInt64)
 		case aisetting.FieldProvider, aisetting.FieldBaseURL, aisetting.FieldModel, aisetting.FieldAPIKeyCiphertext, aisetting.FieldUpdatedBy:
 			values[i] = new(sql.NullString)
@@ -105,6 +122,52 @@ func (_m *AISetting) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field max_tokens", values[i])
 			} else if value.Valid {
 				_m.MaxTokens = int(value.Int64)
+			}
+		case aisetting.FieldIssueAnalysisRetryCount:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field issue_analysis_retry_count", values[i])
+			} else if value.Valid {
+				_m.IssueAnalysisRetryCount = int(value.Int64)
+			}
+		case aisetting.FieldIssueAnalysisContextBudgetBytes:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field issue_analysis_context_budget_bytes", values[i])
+			} else if value.Valid {
+				_m.IssueAnalysisContextBudgetBytes = int(value.Int64)
+			}
+		case aisetting.FieldIssueAnalysisHistoryRetentionDays:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field issue_analysis_history_retention_days", values[i])
+			} else if value.Valid {
+				_m.IssueAnalysisHistoryRetentionDays = new(int)
+				*_m.IssueAnalysisHistoryRetentionDays = int(value.Int64)
+			}
+		case aisetting.FieldIssueAnalysisMaxOutputTokens:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field issue_analysis_max_output_tokens", values[i])
+			} else if value.Valid {
+				_m.IssueAnalysisMaxOutputTokens = new(int64)
+				*_m.IssueAnalysisMaxOutputTokens = value.Int64
+			}
+		case aisetting.FieldIssueAnalysisConnectTimeoutSeconds:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field issue_analysis_connect_timeout_seconds", values[i])
+			} else if value.Valid {
+				_m.IssueAnalysisConnectTimeoutSeconds = int(value.Int64)
+			}
+		case aisetting.FieldIssueAnalysisTotalTimeoutSeconds:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field issue_analysis_total_timeout_seconds", values[i])
+			} else if value.Valid {
+				_m.IssueAnalysisTotalTimeoutSeconds = int(value.Int64)
+			}
+		case aisetting.FieldProviderSettings:
+			if value, ok := values[i].(*[]byte); !ok {
+				return fmt.Errorf("unexpected type %T for field provider_settings", values[i])
+			} else if value != nil && len(*value) > 0 {
+				if err := json.Unmarshal(*value, &_m.ProviderSettings); err != nil {
+					return fmt.Errorf("unmarshal field provider_settings: %w", err)
+				}
 			}
 		case aisetting.FieldUpdatedAt:
 			if value, ok := values[i].(*sql.NullTime); !ok {
@@ -171,6 +234,31 @@ func (_m *AISetting) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("max_tokens=")
 	builder.WriteString(fmt.Sprintf("%v", _m.MaxTokens))
+	builder.WriteString(", ")
+	builder.WriteString("issue_analysis_retry_count=")
+	builder.WriteString(fmt.Sprintf("%v", _m.IssueAnalysisRetryCount))
+	builder.WriteString(", ")
+	builder.WriteString("issue_analysis_context_budget_bytes=")
+	builder.WriteString(fmt.Sprintf("%v", _m.IssueAnalysisContextBudgetBytes))
+	builder.WriteString(", ")
+	if v := _m.IssueAnalysisHistoryRetentionDays; v != nil {
+		builder.WriteString("issue_analysis_history_retention_days=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
+	builder.WriteString(", ")
+	if v := _m.IssueAnalysisMaxOutputTokens; v != nil {
+		builder.WriteString("issue_analysis_max_output_tokens=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
+	builder.WriteString(", ")
+	builder.WriteString("issue_analysis_connect_timeout_seconds=")
+	builder.WriteString(fmt.Sprintf("%v", _m.IssueAnalysisConnectTimeoutSeconds))
+	builder.WriteString(", ")
+	builder.WriteString("issue_analysis_total_timeout_seconds=")
+	builder.WriteString(fmt.Sprintf("%v", _m.IssueAnalysisTotalTimeoutSeconds))
+	builder.WriteString(", ")
+	builder.WriteString("provider_settings=")
+	builder.WriteString(fmt.Sprintf("%v", _m.ProviderSettings))
 	builder.WriteString(", ")
 	builder.WriteString("updated_at=")
 	builder.WriteString(_m.UpdatedAt.Format(time.ANSIC))

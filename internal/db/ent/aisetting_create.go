@@ -104,6 +104,96 @@ func (_c *AISettingCreate) SetNillableMaxTokens(v *int) *AISettingCreate {
 	return _c
 }
 
+// SetIssueAnalysisRetryCount sets the "issue_analysis_retry_count" field.
+func (_c *AISettingCreate) SetIssueAnalysisRetryCount(v int) *AISettingCreate {
+	_c.mutation.SetIssueAnalysisRetryCount(v)
+	return _c
+}
+
+// SetNillableIssueAnalysisRetryCount sets the "issue_analysis_retry_count" field if the given value is not nil.
+func (_c *AISettingCreate) SetNillableIssueAnalysisRetryCount(v *int) *AISettingCreate {
+	if v != nil {
+		_c.SetIssueAnalysisRetryCount(*v)
+	}
+	return _c
+}
+
+// SetIssueAnalysisContextBudgetBytes sets the "issue_analysis_context_budget_bytes" field.
+func (_c *AISettingCreate) SetIssueAnalysisContextBudgetBytes(v int) *AISettingCreate {
+	_c.mutation.SetIssueAnalysisContextBudgetBytes(v)
+	return _c
+}
+
+// SetNillableIssueAnalysisContextBudgetBytes sets the "issue_analysis_context_budget_bytes" field if the given value is not nil.
+func (_c *AISettingCreate) SetNillableIssueAnalysisContextBudgetBytes(v *int) *AISettingCreate {
+	if v != nil {
+		_c.SetIssueAnalysisContextBudgetBytes(*v)
+	}
+	return _c
+}
+
+// SetIssueAnalysisHistoryRetentionDays sets the "issue_analysis_history_retention_days" field.
+func (_c *AISettingCreate) SetIssueAnalysisHistoryRetentionDays(v int) *AISettingCreate {
+	_c.mutation.SetIssueAnalysisHistoryRetentionDays(v)
+	return _c
+}
+
+// SetNillableIssueAnalysisHistoryRetentionDays sets the "issue_analysis_history_retention_days" field if the given value is not nil.
+func (_c *AISettingCreate) SetNillableIssueAnalysisHistoryRetentionDays(v *int) *AISettingCreate {
+	if v != nil {
+		_c.SetIssueAnalysisHistoryRetentionDays(*v)
+	}
+	return _c
+}
+
+// SetIssueAnalysisMaxOutputTokens sets the "issue_analysis_max_output_tokens" field.
+func (_c *AISettingCreate) SetIssueAnalysisMaxOutputTokens(v int64) *AISettingCreate {
+	_c.mutation.SetIssueAnalysisMaxOutputTokens(v)
+	return _c
+}
+
+// SetNillableIssueAnalysisMaxOutputTokens sets the "issue_analysis_max_output_tokens" field if the given value is not nil.
+func (_c *AISettingCreate) SetNillableIssueAnalysisMaxOutputTokens(v *int64) *AISettingCreate {
+	if v != nil {
+		_c.SetIssueAnalysisMaxOutputTokens(*v)
+	}
+	return _c
+}
+
+// SetIssueAnalysisConnectTimeoutSeconds sets the "issue_analysis_connect_timeout_seconds" field.
+func (_c *AISettingCreate) SetIssueAnalysisConnectTimeoutSeconds(v int) *AISettingCreate {
+	_c.mutation.SetIssueAnalysisConnectTimeoutSeconds(v)
+	return _c
+}
+
+// SetNillableIssueAnalysisConnectTimeoutSeconds sets the "issue_analysis_connect_timeout_seconds" field if the given value is not nil.
+func (_c *AISettingCreate) SetNillableIssueAnalysisConnectTimeoutSeconds(v *int) *AISettingCreate {
+	if v != nil {
+		_c.SetIssueAnalysisConnectTimeoutSeconds(*v)
+	}
+	return _c
+}
+
+// SetIssueAnalysisTotalTimeoutSeconds sets the "issue_analysis_total_timeout_seconds" field.
+func (_c *AISettingCreate) SetIssueAnalysisTotalTimeoutSeconds(v int) *AISettingCreate {
+	_c.mutation.SetIssueAnalysisTotalTimeoutSeconds(v)
+	return _c
+}
+
+// SetNillableIssueAnalysisTotalTimeoutSeconds sets the "issue_analysis_total_timeout_seconds" field if the given value is not nil.
+func (_c *AISettingCreate) SetNillableIssueAnalysisTotalTimeoutSeconds(v *int) *AISettingCreate {
+	if v != nil {
+		_c.SetIssueAnalysisTotalTimeoutSeconds(*v)
+	}
+	return _c
+}
+
+// SetProviderSettings sets the "provider_settings" field.
+func (_c *AISettingCreate) SetProviderSettings(v map[string]interface{}) *AISettingCreate {
+	_c.mutation.SetProviderSettings(v)
+	return _c
+}
+
 // SetUpdatedAt sets the "updated_at" field.
 func (_c *AISettingCreate) SetUpdatedAt(v time.Time) *AISettingCreate {
 	_c.mutation.SetUpdatedAt(v)
@@ -197,6 +287,26 @@ func (_c *AISettingCreate) defaults() {
 		v := aisetting.DefaultMaxTokens
 		_c.mutation.SetMaxTokens(v)
 	}
+	if _, ok := _c.mutation.IssueAnalysisRetryCount(); !ok {
+		v := aisetting.DefaultIssueAnalysisRetryCount
+		_c.mutation.SetIssueAnalysisRetryCount(v)
+	}
+	if _, ok := _c.mutation.IssueAnalysisContextBudgetBytes(); !ok {
+		v := aisetting.DefaultIssueAnalysisContextBudgetBytes
+		_c.mutation.SetIssueAnalysisContextBudgetBytes(v)
+	}
+	if _, ok := _c.mutation.IssueAnalysisConnectTimeoutSeconds(); !ok {
+		v := aisetting.DefaultIssueAnalysisConnectTimeoutSeconds
+		_c.mutation.SetIssueAnalysisConnectTimeoutSeconds(v)
+	}
+	if _, ok := _c.mutation.IssueAnalysisTotalTimeoutSeconds(); !ok {
+		v := aisetting.DefaultIssueAnalysisTotalTimeoutSeconds
+		_c.mutation.SetIssueAnalysisTotalTimeoutSeconds(v)
+	}
+	if _, ok := _c.mutation.ProviderSettings(); !ok {
+		v := aisetting.DefaultProviderSettings()
+		_c.mutation.SetProviderSettings(v)
+	}
 	if _, ok := _c.mutation.UpdatedAt(); !ok {
 		v := aisetting.DefaultUpdatedAt()
 		_c.mutation.SetUpdatedAt(v)
@@ -226,6 +336,51 @@ func (_c *AISettingCreate) check() error {
 	}
 	if _, ok := _c.mutation.MaxTokens(); !ok {
 		return &ValidationError{Name: "max_tokens", err: errors.New(`ent: missing required field "AISetting.max_tokens"`)}
+	}
+	if _, ok := _c.mutation.IssueAnalysisRetryCount(); !ok {
+		return &ValidationError{Name: "issue_analysis_retry_count", err: errors.New(`ent: missing required field "AISetting.issue_analysis_retry_count"`)}
+	}
+	if v, ok := _c.mutation.IssueAnalysisRetryCount(); ok {
+		if err := aisetting.IssueAnalysisRetryCountValidator(v); err != nil {
+			return &ValidationError{Name: "issue_analysis_retry_count", err: fmt.Errorf(`ent: validator failed for field "AISetting.issue_analysis_retry_count": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.IssueAnalysisContextBudgetBytes(); !ok {
+		return &ValidationError{Name: "issue_analysis_context_budget_bytes", err: errors.New(`ent: missing required field "AISetting.issue_analysis_context_budget_bytes"`)}
+	}
+	if v, ok := _c.mutation.IssueAnalysisContextBudgetBytes(); ok {
+		if err := aisetting.IssueAnalysisContextBudgetBytesValidator(v); err != nil {
+			return &ValidationError{Name: "issue_analysis_context_budget_bytes", err: fmt.Errorf(`ent: validator failed for field "AISetting.issue_analysis_context_budget_bytes": %w`, err)}
+		}
+	}
+	if v, ok := _c.mutation.IssueAnalysisHistoryRetentionDays(); ok {
+		if err := aisetting.IssueAnalysisHistoryRetentionDaysValidator(v); err != nil {
+			return &ValidationError{Name: "issue_analysis_history_retention_days", err: fmt.Errorf(`ent: validator failed for field "AISetting.issue_analysis_history_retention_days": %w`, err)}
+		}
+	}
+	if v, ok := _c.mutation.IssueAnalysisMaxOutputTokens(); ok {
+		if err := aisetting.IssueAnalysisMaxOutputTokensValidator(v); err != nil {
+			return &ValidationError{Name: "issue_analysis_max_output_tokens", err: fmt.Errorf(`ent: validator failed for field "AISetting.issue_analysis_max_output_tokens": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.IssueAnalysisConnectTimeoutSeconds(); !ok {
+		return &ValidationError{Name: "issue_analysis_connect_timeout_seconds", err: errors.New(`ent: missing required field "AISetting.issue_analysis_connect_timeout_seconds"`)}
+	}
+	if v, ok := _c.mutation.IssueAnalysisConnectTimeoutSeconds(); ok {
+		if err := aisetting.IssueAnalysisConnectTimeoutSecondsValidator(v); err != nil {
+			return &ValidationError{Name: "issue_analysis_connect_timeout_seconds", err: fmt.Errorf(`ent: validator failed for field "AISetting.issue_analysis_connect_timeout_seconds": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.IssueAnalysisTotalTimeoutSeconds(); !ok {
+		return &ValidationError{Name: "issue_analysis_total_timeout_seconds", err: errors.New(`ent: missing required field "AISetting.issue_analysis_total_timeout_seconds"`)}
+	}
+	if v, ok := _c.mutation.IssueAnalysisTotalTimeoutSeconds(); ok {
+		if err := aisetting.IssueAnalysisTotalTimeoutSecondsValidator(v); err != nil {
+			return &ValidationError{Name: "issue_analysis_total_timeout_seconds", err: fmt.Errorf(`ent: validator failed for field "AISetting.issue_analysis_total_timeout_seconds": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.ProviderSettings(); !ok {
+		return &ValidationError{Name: "provider_settings", err: errors.New(`ent: missing required field "AISetting.provider_settings"`)}
 	}
 	if _, ok := _c.mutation.UpdatedAt(); !ok {
 		return &ValidationError{Name: "updated_at", err: errors.New(`ent: missing required field "AISetting.updated_at"`)}
@@ -288,6 +443,34 @@ func (_c *AISettingCreate) createSpec() (*AISetting, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.MaxTokens(); ok {
 		_spec.SetField(aisetting.FieldMaxTokens, field.TypeInt, value)
 		_node.MaxTokens = value
+	}
+	if value, ok := _c.mutation.IssueAnalysisRetryCount(); ok {
+		_spec.SetField(aisetting.FieldIssueAnalysisRetryCount, field.TypeInt, value)
+		_node.IssueAnalysisRetryCount = value
+	}
+	if value, ok := _c.mutation.IssueAnalysisContextBudgetBytes(); ok {
+		_spec.SetField(aisetting.FieldIssueAnalysisContextBudgetBytes, field.TypeInt, value)
+		_node.IssueAnalysisContextBudgetBytes = value
+	}
+	if value, ok := _c.mutation.IssueAnalysisHistoryRetentionDays(); ok {
+		_spec.SetField(aisetting.FieldIssueAnalysisHistoryRetentionDays, field.TypeInt, value)
+		_node.IssueAnalysisHistoryRetentionDays = &value
+	}
+	if value, ok := _c.mutation.IssueAnalysisMaxOutputTokens(); ok {
+		_spec.SetField(aisetting.FieldIssueAnalysisMaxOutputTokens, field.TypeInt64, value)
+		_node.IssueAnalysisMaxOutputTokens = &value
+	}
+	if value, ok := _c.mutation.IssueAnalysisConnectTimeoutSeconds(); ok {
+		_spec.SetField(aisetting.FieldIssueAnalysisConnectTimeoutSeconds, field.TypeInt, value)
+		_node.IssueAnalysisConnectTimeoutSeconds = value
+	}
+	if value, ok := _c.mutation.IssueAnalysisTotalTimeoutSeconds(); ok {
+		_spec.SetField(aisetting.FieldIssueAnalysisTotalTimeoutSeconds, field.TypeInt, value)
+		_node.IssueAnalysisTotalTimeoutSeconds = value
+	}
+	if value, ok := _c.mutation.ProviderSettings(); ok {
+		_spec.SetField(aisetting.FieldProviderSettings, field.TypeJSON, value)
+		_node.ProviderSettings = value
 	}
 	if value, ok := _c.mutation.UpdatedAt(); ok {
 		_spec.SetField(aisetting.FieldUpdatedAt, field.TypeTime, value)
