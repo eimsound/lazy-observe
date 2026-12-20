@@ -369,6 +369,40 @@ export function reconcileScrollTopOnLayoutChange(params: {
 }
 
 /**
+ * Decides whether entering or staying in the non-virtualized bypass path should
+ * reset the container's DOM `scrollTop` to `0`. Resets when exiting
+ * virtualization or clearing to an empty list, while preserving scroll position
+ * for scrollable small lists (e.g. a growing Live Tail buffer under threshold).
+ */
+export function shouldResetDomScrollOnNonVirtualized(params: {
+  wasVirtualized: boolean;
+  count: number;
+}): boolean {
+  return params.wasVirtualized || sanitizeCount(params.count) === 0;
+}
+
+/**
+ * Clamps an absolute vertical scroll offset against both the virtual layout
+ * extent and the live DOM `scrollHeight`.
+ */
+export function computeClampedScrollOffset(params: {
+  offset: number;
+  totalSize: number;
+  viewportHeight: number;
+  domScrollHeight?: number | null;
+}): number {
+  const { offset, totalSize, viewportHeight, domScrollHeight = null } = params;
+  const safeViewport = sanitizeSize(viewportHeight);
+  const layoutMax = Math.max(0, totalSize - safeViewport);
+  const domMax =
+    domScrollHeight !== null && Number.isFinite(domScrollHeight)
+      ? Math.max(layoutMax, domScrollHeight - safeViewport)
+      : layoutMax;
+  const safeOffset = Number.isFinite(offset) ? offset : 0;
+  return Math.max(0, Math.min(safeOffset, domMax));
+}
+
+/**
  * Isolated per-`resetKey` measurement store synced synchronously in render so
  * newly mounted children of the next entity can record heights during commit
  * without being wiped by a later layout effect.
@@ -471,35 +505,291 @@ export interface UseVirtualWindowOptions {
   defaultViewportHeight?: number;
   /** Explicitly toggle virtualization. Default true. */
   enabled?: boolean;
+  /**
+   * Controls above-viewport height delta compensation:
+   * - `"auto"` (default): respects native CSS scroll anchoring when supported and active.
+   * - `"deferred"`: always bypasses native scroll anchoring detection and defers JS
+   *   compensation until user scrolling completes (use when container sets `overflow-anchor: none`).
+   */
+  scrollAnchoring?: VirtualScrollAnchoring;
   /** Stable key per item used to cache measured variable heights. */
   getItemKey?: (index: number) => string | number;
+  /**
+   * Optional resolver mapping an element's `data-virtual-key` attribute to its
+   * current 0-based index, allowing memoized row components to omit a changing
+   * `index` prop across leading trims while still participating in height measurement.
+   */
+  getIndexByKey?: (key: string) => number;
   /**
    * Optional identity token (e.g. `trace.traceID`). Whenever `resetKey` changes,
    * clears measured height caches and resets scrollTop to 0.
    */
   resetKey?: string | number;
+  /**
+   * Optional callback invoked synchronously when an active user scroll settles,
+   * right after any deferred scroll correction has been applied and `flushScroll()` runs.
+   * Receives the actual applied `scrollTop` delta (`after - before`), or `0`.
+   */
+  onUserScrollEnd?: (appliedDelta: number) => void;
 }
 
 export interface UseVirtualWindowResult extends VirtualRange {
   /** Attach to the scrollable container element. */
   scrollRef: RefCallback<HTMLElement>;
   /**
+   * Optional ref callback for the inner content wrapper inside `scrollRef`.
+   * When attached, freezes `scrollHeight` during active scrollbar thumb drags
+   * so Chromium does not swallow mousemove steps on mid-drag height mutations.
+   */
+  scrollContentRef: RefCallback<HTMLElement>;
+  /**
    * Optional ref callback for variable-height row elements.
-   * Each observed element must carry `data-virtual-index={item.index}`.
+   * Each observed element must carry `data-virtual-index={item.index}` or
+   * `data-virtual-key={key}` paired with `getIndexByKey`.
    */
   measureElement: RefCallback<HTMLElement>;
   items: VirtualItem[];
+  getOffset: (index: number) => number;
+  /** Returns whether a non-programmatic or smooth scroll is currently in flight. */
+  isUserScrolling: () => boolean;
+  /** Returns whether the user is actively dragging the scrollbar thumb. */
+  isScrollbarDragging: () => boolean;
+  /** Returns whether a user/smooth scroll or scrollbar drag is actively in motion (excludes post-`scrollend` confirmation quiesce). */
+  isScrollInMotion: () => boolean;
+  /** Accumulates a signed `scrollTop` correction to apply once the active user scroll settles. */
+  deferScrollCorrection: (delta: number) => void;
   scrollToIndex: (
     index: number,
     options?: { align?: VirtualScrollAlign; behavior?: ScrollBehavior },
   ) => void;
+  scrollToOffset: (
+    offset: number,
+    options?: { behavior?: ScrollBehavior },
+  ) => void;
+}
+
+/** Fallback delay (ms) to end an active user scroll on engines without `scrollend` or synthetic scroll events. */
+const SCROLL_END_FALLBACK_MS = 400;
+/** Short quiesce delay (ms) after `scrollend` so stale programmatic or inter-wheel `scrollend` events on WebKit cannot cancel an active scroll animation. */
+const SCROLL_END_CONFIRM_MS = 100;
+/** Delay (ms) after releasing a scrollbar thumb drag to finish user scroll even if `scrollend` already fired. */
+const SCROLLBAR_DRAG_END_MS = 50;
+
+export interface ScrollEndTimerHost {
+  setTimeout: (callback: () => void, delayMs: number) => number;
+  clearTimeout: (id: number) => void;
+}
+
+export type UserScrollPhase = "idle" | "active" | "confirming";
+
+export interface UserScrollEndController {
+  markUserActivity: () => void;
+  onScrollEnd: (scrollTop?: number) => void;
+  scheduleScrollbarDragEnd: () => void;
+  finishNow: () => void;
+  isInMotion: () => boolean;
+  isSamePositionConfirmScroll: (scrollTop: number) => boolean;
+  dispose: () => void;
+}
+
+export function createUserScrollEndController(params: {
+  isUserScrolling: () => boolean;
+  isScrollbarDragging: () => boolean;
+  hasPendingCorrection: () => boolean;
+  clearPendingCorrection: () => void;
+  onFinishUserScroll: () => void;
+  timers?: ScrollEndTimerHost | null;
+}): UserScrollEndController {
+  let timerId: number | null = null;
+  let phase: UserScrollPhase = "idle";
+  let confirmScrollTop: number | null = null;
+  const clearTimer = () => {
+    if (timerId !== null) {
+      params.timers?.clearTimeout(timerId);
+      timerId = null;
+    }
+  };
+  const finishNow = () => {
+    if (params.isScrollbarDragging()) {
+      params.clearPendingCorrection();
+      return;
+    }
+    clearTimer();
+    phase = "idle";
+    confirmScrollTop = null;
+    params.onFinishUserScroll();
+  };
+  const schedule = (delayMs: number) => {
+    if (!params.timers) {
+      finishNow();
+      return;
+    }
+    clearTimer();
+    timerId = params.timers.setTimeout(finishNow, delayMs);
+  };
+  return {
+    markUserActivity: () => {
+      phase = "active";
+      confirmScrollTop = null;
+      if (!params.timers) return;
+      clearTimer();
+      timerId = params.timers.setTimeout(finishNow, SCROLL_END_FALLBACK_MS);
+    },
+    onScrollEnd: (scrollTop?: number) => {
+      if (params.isScrollbarDragging()) {
+        params.clearPendingCorrection();
+        return;
+      }
+      if (!params.isUserScrolling() && !params.hasPendingCorrection()) {
+        return;
+      }
+      phase = "confirming";
+      confirmScrollTop =
+        typeof scrollTop === "number" && Number.isFinite(scrollTop) ? scrollTop : null;
+      schedule(SCROLL_END_CONFIRM_MS);
+    },
+    scheduleScrollbarDragEnd: () => {
+      phase = "confirming";
+      confirmScrollTop = null;
+      schedule(SCROLLBAR_DRAG_END_MS);
+    },
+    finishNow,
+    isInMotion: () => phase === "active" || params.isScrollbarDragging(),
+    isSamePositionConfirmScroll: (scrollTop: number) =>
+      phase === "confirming" &&
+      confirmScrollTop !== null &&
+      Math.abs(scrollTop - confirmScrollTop) <= 0.5,
+    dispose: () => {
+      clearTimer();
+      phase = "idle";
+      confirmScrollTop = null;
+    },
+  };
+}
+
+export type VirtualScrollAnchoring = "auto" | "deferred";
+
+export type ScrollCorrectionAction = "skip" | "defer" | "apply";
+
+/**
+ * Resolves whether native CSS scroll anchoring should suppress JS compensation.
+ * `"deferred"` mode always returns `false` so engines like WebKit 27.2 (which
+ * report `CSS.supports("overflow-anchor", "auto") === true` yet still interrupt
+ * scroll animations) use the deterministic JS deferred path instead.
+ */
+export function resolveHasNativeScrollAnchoring(params: {
+  mode: VirtualScrollAnchoring;
+  supportsOverflowAnchor: boolean;
+  computedOverflowAnchor: string;
+}): boolean {
+  if (params.mode === "deferred") return false;
+  return params.supportsOverflowAnchor && params.computedOverflowAnchor !== "none";
+}
+
+/**
+ * Decides how to handle a measured above-viewport height delta (`delta`):
+ * - `skip` when zero, container has no height, scrollbar thumb drag is active,
+ *   or native CSS scroll anchoring is active (so the browser adjusts scrollTop
+ *   atomically without cancelling smooth scroll animations or double-adjusting).
+ * - `defer` when native scroll anchoring is unavailable/disabled and a user
+ *   scroll is currently active (defer until `scrollend` / fallback timeout).
+ * - `apply` when native scroll anchoring is unavailable/disabled and idle.
+ */
+export function decideScrollCorrectionAction(params: {
+  delta: number;
+  viewportHeight: number;
+  hasNativeScrollAnchoring: boolean;
+  isUserScrolling: boolean;
+  isScrollbarDragging?: boolean;
+}): ScrollCorrectionAction {
+  const {
+    delta,
+    viewportHeight,
+    hasNativeScrollAnchoring,
+    isUserScrolling,
+    isScrollbarDragging = false,
+  } = params;
+  if (delta === 0 || !Number.isFinite(delta) || viewportHeight <= 0) {
+    return "skip";
+  }
+  if (hasNativeScrollAnchoring || isScrollbarDragging) {
+    return "skip";
+  }
+  return isUserScrolling ? "defer" : "apply";
+}
+
+/**
+ * Guards deferred height-delta compensation so it never pulls the viewport off
+ * the top or bottom edge or jumps during/after a scrollbar thumb drag.
+ */
+export function shouldApplyDeferredScrollCorrection(params: {
+  deferred: number;
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  isScrollbarDragging: boolean;
+}): boolean {
+  const { deferred, scrollTop, scrollHeight, clientHeight, isScrollbarDragging } = params;
+  if (
+    isScrollbarDragging ||
+    deferred === 0 ||
+    !Number.isFinite(deferred) ||
+    clientHeight <= 0
+  ) {
+    return false;
+  }
+  if (scrollTop <= 1) return false;
+  const atBottom = scrollHeight - scrollTop - clientHeight <= 1;
+  if (atBottom && deferred < 0) return false;
+  return true;
+}
+
+function elementHasNativeScrollAnchoring(
+  el: HTMLElement,
+  mode: VirtualScrollAnchoring,
+): boolean {
+  if (mode === "deferred") return false;
+  if (
+    typeof window === "undefined" ||
+    typeof CSS === "undefined" ||
+    typeof CSS.supports !== "function"
+  ) {
+    return false;
+  }
+  return resolveHasNativeScrollAnchoring({
+    mode,
+    supportsOverflowAnchor: CSS.supports("overflow-anchor", "auto"),
+    computedOverflowAnchor: window.getComputedStyle(el).overflowAnchor,
+  });
+}
+
+function isPointerOnScrollbar(el: HTMLElement, event: MouseEvent): boolean {
+  if (event.button !== 0 || event.target !== el) return false;
+  if (el.scrollHeight <= el.clientHeight + 1) return false;
+  const rect = el.getBoundingClientRect();
+  const verticalTrackWidth = el.offsetWidth - el.clientWidth - el.clientLeft;
+  const isRtl =
+    typeof window !== "undefined" &&
+    window.getComputedStyle(el).direction === "rtl";
+  if (verticalTrackWidth > 0) {
+    return isRtl
+      ? event.clientX >= rect.left &&
+          event.clientX <= rect.left + el.clientLeft + verticalTrackWidth
+      : event.clientX >= rect.left + el.clientLeft + el.clientWidth &&
+          event.clientX <= rect.right;
+  }
+  // Overlay scrollbar fallback: treat clicks within 18px of the inline-end edge as thumb drags.
+  const overlayEdgePx = 18;
+  return isRtl
+    ? event.clientX >= rect.left && event.clientX <= rect.left + overlayEdgePx
+    : event.clientX >= rect.right - overlayEdgePx && event.clientX <= rect.right;
 }
 
 const useIsomorphicLayoutEffect =
   typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 export interface MeasurableVirtualElement {
-  dataset: { virtualIndex?: string };
+  dataset: { virtualIndex?: string; virtualKey?: string };
   getBoundingClientRect(): { height: number };
 }
 
@@ -517,12 +807,18 @@ export function recordVirtualElementHeight(params: {
   layout: VirtualWindowLayout;
   scrollTop: number;
   getItemKey?: (index: number) => string | number;
+  getIndexByKey?: (key: string) => number;
 }): number {
-  const { el, store, resetKey, layout, scrollTop, getItemKey } = params;
+  const { el, store, resetKey, layout, scrollTop, getItemKey, getIndexByKey } = params;
   syncMeasureStoreForResetKey(store, resetKey);
-  const indexAttr = el.dataset.virtualIndex;
-  if (indexAttr === undefined) return 0;
-  const index = Number(indexAttr);
+  let index: number;
+  if (el.dataset.virtualKey !== undefined && getIndexByKey) {
+    index = getIndexByKey(el.dataset.virtualKey);
+  } else if (el.dataset.virtualIndex !== undefined) {
+    index = Number(el.dataset.virtualIndex);
+  } else {
+    return 0;
+  }
   if (!Number.isInteger(index) || index < 0 || index >= layout.count) {
     return 0;
   }
@@ -568,8 +864,17 @@ export function flushPendingVirtualMeasurements(params: {
   layout: VirtualWindowLayout;
   scrollTop: number;
   getItemKey?: (index: number) => string | number;
+  getIndexByKey?: (key: string) => number;
 }): { changed: boolean; scrollCorrection: number } {
-  const { pendingElements, store, resetKey, layout, scrollTop, getItemKey } = params;
+  const {
+    pendingElements,
+    store,
+    resetKey,
+    layout,
+    scrollTop,
+    getItemKey,
+    getIndexByKey,
+  } = params;
   if (pendingElements.size === 0) {
     return { changed: false, scrollCorrection: 0 };
   }
@@ -586,6 +891,7 @@ export function flushPendingVirtualMeasurements(params: {
       layout,
       scrollTop,
       getItemKey,
+      getIndexByKey,
     });
     if (result !== 0) {
       changed = true;
@@ -606,11 +912,15 @@ export function useVirtualWindow({
   virtualizeThreshold = DEFAULT_VIRTUALIZE_THRESHOLD,
   defaultViewportHeight = DEFAULT_VIEWPORT_HEIGHT,
   enabled = true,
+  scrollAnchoring = "auto",
   getItemKey,
+  getIndexByKey,
   resetKey,
+  onUserScrollEnd,
 }: UseVirtualWindowOptions): UseVirtualWindowResult {
   const [scrollElement, setScrollElement] = useState<HTMLElement | null>(null);
   const scrollElementRef = useRef<HTMLElement | null>(null);
+  const scrollContentElementRef = useRef<HTMLElement | null>(null);
   const scrollTopRef = useRef(0);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(() =>
@@ -642,10 +952,50 @@ export function useVirtualWindow({
   });
   const committedScrollTopRef = useRef(effectiveScrollTop);
   const getItemKeyRef = useRef(getItemKey);
+  const getIndexByKeyRef = useRef(getIndexByKey);
   const resetKeyRef = useRef(resetKey);
   const prevLayoutResetKeyRef = useRef(resetKey);
+  const prevLayoutVirtualizedRef = useRef(false);
   const mountedElementsRef = useRef<Set<HTMLElement>>(new Set());
   const pendingElementsRef = useRef<Set<HTMLElement>>(new Set());
+  const scrollAnchoringRef = useRef<VirtualScrollAnchoring>(scrollAnchoring);
+  const scrollbarDragActiveRef = useRef(false);
+  const dragReleasePendingRef = useRef(false);
+  const pendingMeasuredFlushRef = useRef(false);
+  const dragPinnedBottomRef = useRef(false);
+  const userScrollActiveRef = useRef(false);
+  const expectedProgrammaticTopRef = useRef<number | null>(null);
+  const pendingScrollCorrectionRef = useRef(0);
+  const onUserScrollEndRef = useRef(onUserScrollEnd);
+  const scrollEndControllerRef = useRef<UserScrollEndController | null>(null);
+
+  const applyScrollCorrection = useCallback((el: HTMLElement | null, delta: number) => {
+    if (!el || delta === 0) return;
+    const action = decideScrollCorrectionAction({
+      delta,
+      viewportHeight: el.clientHeight,
+      hasNativeScrollAnchoring: elementHasNativeScrollAnchoring(
+        el,
+        scrollAnchoringRef.current,
+      ),
+      isUserScrolling: userScrollActiveRef.current,
+      isScrollbarDragging:
+        scrollbarDragActiveRef.current || dragReleasePendingRef.current,
+    });
+    if (action === "skip") return;
+    if (action === "defer") {
+      pendingScrollCorrectionRef.current += delta;
+      return;
+    }
+    const before = el.scrollTop;
+    const nextTop = Math.max(0, before + delta);
+    el.scrollTop = nextTop;
+    const after = el.scrollTop;
+    scrollTopRef.current = after;
+    if (Math.abs(after - before) > 0.5) {
+      expectedProgrammaticTopRef.current = after;
+    }
+  }, []);
 
   const layout = useMemo(
     () => buildVirtualLayout(count, estimateSize, activeMeasuredSizes, getItemKey),
@@ -693,13 +1043,16 @@ export function useVirtualWindow({
 
     committedScrollTopRef.current = effectiveScrollTop;
     getItemKeyRef.current = getItemKey;
+    getIndexByKeyRef.current = getIndexByKey;
     layoutRef.current = layout;
     rangeRef.current = range;
     viewportHeightRef.current = viewportHeight;
     overscanRef.current = overscan;
     thresholdRef.current = virtualizeThreshold;
     enabledRef.current = enabled;
+    scrollAnchoringRef.current = scrollAnchoring;
     resetKeyRef.current = resetKey;
+    onUserScrollEndRef.current = onUserScrollEnd;
 
     if (pendingElementsRef.current.size > 0) {
       const { changed, scrollCorrection } = flushPendingVirtualMeasurements({
@@ -709,17 +1062,20 @@ export function useVirtualWindow({
         layout,
         scrollTop: scrollTopRef.current,
         getItemKey,
+        getIndexByKey,
       });
-      if (scrollCorrection !== 0 && scrollElementRef.current) {
-        const nextTop = Math.max(0, scrollElementRef.current.scrollTop + scrollCorrection);
-        scrollElementRef.current.scrollTop = nextTop;
-        scrollTopRef.current = nextTop;
+      if (scrollCorrection !== 0) {
+        applyScrollCorrection(scrollElementRef.current, scrollCorrection);
       }
       if (changed) {
-        setMeasuredState({
-          resetKey,
-          sizes: new Map(measureStoreRef.current.sizes),
-        });
+        if (scrollbarDragActiveRef.current || dragReleasePendingRef.current) {
+          pendingMeasuredFlushRef.current = true;
+        } else {
+          setMeasuredState({
+            resetKey,
+            sizes: new Map(measureStoreRef.current.sizes),
+          });
+        }
       }
     }
   });
@@ -732,6 +1088,10 @@ export function useVirtualWindow({
   const scrollRef = useCallback<RefCallback<HTMLElement>>((node) => {
     scrollElementRef.current = node;
     setScrollElement(node);
+  }, []);
+
+  const scrollContentRef = useCallback<RefCallback<HTMLElement>>((node) => {
+    scrollContentElementRef.current = node;
   }, []);
 
   // Track container scroll position and viewport height.
@@ -758,6 +1118,7 @@ export function useVirtualWindow({
     syncViewport();
 
     let rafId: number | null = null;
+    let dragHeightFrozen = false;
     const flushScroll = () => {
       rafId = null;
       const nextScrollTop = el.scrollTop;
@@ -785,8 +1146,186 @@ export function useVirtualWindow({
       }
     };
 
+    const unfreezeDragContent = () => {
+      dragHeightFrozen = false;
+      const contentEl = scrollContentElementRef.current;
+      if (!contentEl) return;
+      contentEl.style.height = "";
+    };
+
+    const settlePendingDragRelease = () => {
+      if (!dragReleasePendingRef.current) return;
+      dragReleasePendingRef.current = false;
+      unfreezeDragContent();
+      if (pendingMeasuredFlushRef.current) {
+        pendingMeasuredFlushRef.current = false;
+        setMeasuredState({
+          resetKey: resetKeyRef.current,
+          sizes: new Map(measureStoreRef.current.sizes),
+        });
+      }
+    };
+
+    const scrollEndController = createUserScrollEndController({
+      isUserScrolling: () => userScrollActiveRef.current,
+      isScrollbarDragging: () => scrollbarDragActiveRef.current,
+      hasPendingCorrection: () => pendingScrollCorrectionRef.current !== 0,
+      clearPendingCorrection: () => {
+        pendingScrollCorrectionRef.current = 0;
+      },
+      onFinishUserScroll: () => {
+        if (dragReleasePendingRef.current) {
+          const wasAtBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 2;
+          dragReleasePendingRef.current = false;
+          pendingScrollCorrectionRef.current = 0;
+          unfreezeDragContent();
+          dragPinnedBottomRef.current = wasAtBottom;
+          if (wasAtBottom) {
+            const before = el.scrollTop;
+            const bottomTop = Math.max(0, el.scrollHeight - el.clientHeight);
+            if (Math.abs(before - bottomTop) > 0.5) {
+              el.scrollTop = bottomTop;
+              const after = el.scrollTop;
+              scrollTopRef.current = after;
+              if (Math.abs(after - before) > 0.5) {
+                expectedProgrammaticTopRef.current = after;
+              }
+              flushScroll();
+            }
+          }
+          const willFlush = pendingMeasuredFlushRef.current;
+          if (willFlush) {
+            pendingMeasuredFlushRef.current = false;
+            setMeasuredState({
+              resetKey: resetKeyRef.current,
+              sizes: new Map(measureStoreRef.current.sizes),
+            });
+          }
+          if (wasAtBottom || willFlush) {
+            userScrollActiveRef.current = true;
+            scrollEndController.scheduleScrollbarDragEnd();
+            return;
+          }
+        }
+        userScrollActiveRef.current = false;
+        dragPinnedBottomRef.current = false;
+        const deferred = pendingScrollCorrectionRef.current;
+        pendingScrollCorrectionRef.current = 0;
+        let appliedDelta = 0;
+        if (
+          shouldApplyDeferredScrollCorrection({
+            deferred,
+            scrollTop: el.scrollTop,
+            scrollHeight: el.scrollHeight,
+            clientHeight: el.clientHeight,
+            isScrollbarDragging:
+              scrollbarDragActiveRef.current || dragReleasePendingRef.current,
+          })
+        ) {
+          const before = el.scrollTop;
+          const nextTop = Math.max(0, before + deferred);
+          el.scrollTop = nextTop;
+          const after = el.scrollTop;
+          appliedDelta = after - before;
+          scrollTopRef.current = after;
+          if (Math.abs(appliedDelta) > 0.5) {
+            expectedProgrammaticTopRef.current = after;
+          }
+          flushScroll();
+        }
+        onUserScrollEndRef.current?.(appliedDelta);
+      },
+      timers:
+        typeof window !== "undefined"
+          ? {
+              setTimeout: (cb, ms) => window.setTimeout(cb, ms),
+              clearTimeout: (id) => window.clearTimeout(id),
+            }
+          : null,
+    });
+    scrollEndControllerRef.current = scrollEndController;
+
+    const handleMouseDown = (event: MouseEvent) => {
+      settlePendingDragRelease();
+      if (!isPointerOnScrollbar(el, event)) return;
+      scrollbarDragActiveRef.current = true;
+      userScrollActiveRef.current = true;
+      pendingScrollCorrectionRef.current = 0;
+      dragPinnedBottomRef.current = false;
+      dragHeightFrozen = false;
+      scrollEndController.markUserActivity();
+    };
+
+    const endScrollbarDrag = () => {
+      if (!scrollbarDragActiveRef.current) return;
+      scrollbarDragActiveRef.current = false;
+      dragReleasePendingRef.current = true;
+      pendingScrollCorrectionRef.current = 0;
+      dragPinnedBottomRef.current = false;
+      scrollEndController.scheduleScrollbarDragEnd();
+    };
+
+    const handleUserWheel = () => {
+      settlePendingDragRelease();
+      expectedProgrammaticTopRef.current = null;
+      dragPinnedBottomRef.current = false;
+      userScrollActiveRef.current = true;
+      scrollEndController.markUserActivity();
+    };
+
+    const handleUserKeyDown = (event: KeyboardEvent) => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.key === "Home" || event.key === "End") {
+        settlePendingDragRelease();
+        return;
+      }
+      if (
+        event.key === "ArrowUp" ||
+        event.key === "ArrowDown" ||
+        event.key === "PageUp" ||
+        event.key === "PageDown" ||
+        event.key === " "
+      ) {
+        settlePendingDragRelease();
+        expectedProgrammaticTopRef.current = null;
+        dragPinnedBottomRef.current = false;
+        userScrollActiveRef.current = true;
+        scrollEndController.markUserActivity();
+      }
+    };
+
     const handleScroll = () => {
-      scrollTopRef.current = el.scrollTop;
+      const curTop = el.scrollTop;
+      scrollTopRef.current = curTop;
+      if ((scrollbarDragActiveRef.current || dragReleasePendingRef.current) && !dragHeightFrozen) {
+        const contentEl = scrollContentElementRef.current;
+        if (contentEl && el.scrollHeight > el.clientHeight) {
+          contentEl.style.height = `${el.scrollHeight}px`;
+        }
+        dragHeightFrozen = true;
+      }
+      if (dragReleasePendingRef.current) {
+        expectedProgrammaticTopRef.current = null;
+        scrollEndController.scheduleScrollbarDragEnd();
+      } else if (
+        expectedProgrammaticTopRef.current !== null &&
+        Math.abs(curTop - expectedProgrammaticTopRef.current) <= 1.5
+      ) {
+        expectedProgrammaticTopRef.current = null;
+      } else if (
+        userScrollActiveRef.current &&
+        scrollEndController.isSamePositionConfirmScroll(curTop)
+      ) {
+        // Chromium can dispatch the final frame's `scroll` event immediately after
+        // `scrollend` at the exact same `scrollTop`. Keep the `confirming` phase and
+        // `SCROLL_END_CONFIRM_MS` timer intact instead of falling back to 400ms.
+        expectedProgrammaticTopRef.current = null;
+      } else {
+        expectedProgrammaticTopRef.current = null;
+        dragPinnedBottomRef.current = false;
+        userScrollActiveRef.current = true;
+        scrollEndController.markUserActivity();
+      }
       if (typeof requestAnimationFrame === "undefined") {
         flushScroll();
         return;
@@ -796,7 +1335,22 @@ export function useVirtualWindow({
       }
     };
 
+    const handleScrollEnd = () => {
+      if (dragReleasePendingRef.current) {
+        scrollEndController.scheduleScrollbarDragEnd();
+        return;
+      }
+      scrollEndController.onScrollEnd(el.scrollTop);
+    };
+
     el.addEventListener("scroll", handleScroll, { passive: true });
+    el.addEventListener("scrollend", handleScrollEnd, { passive: true });
+    el.addEventListener("wheel", handleUserWheel, { passive: true });
+    el.addEventListener("keydown", handleUserKeyDown, { passive: true });
+    el.addEventListener("mousedown", handleMouseDown, { passive: true });
+    window.addEventListener("mouseup", endScrollbarDrag, { passive: true });
+    window.addEventListener("pointerup", endScrollbarDrag, { passive: true });
+    window.addEventListener("blur", endScrollbarDrag, { passive: true });
 
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
@@ -806,6 +1360,23 @@ export function useVirtualWindow({
 
     return () => {
       el.removeEventListener("scroll", handleScroll);
+      el.removeEventListener("scrollend", handleScrollEnd);
+      el.removeEventListener("wheel", handleUserWheel);
+      el.removeEventListener("keydown", handleUserKeyDown);
+      el.removeEventListener("mousedown", handleMouseDown);
+      window.removeEventListener("mouseup", endScrollbarDrag);
+      window.removeEventListener("pointerup", endScrollbarDrag);
+      window.removeEventListener("blur", endScrollbarDrag);
+      scrollEndControllerRef.current = null;
+      scrollEndController.dispose();
+      unfreezeDragContent();
+      scrollbarDragActiveRef.current = false;
+      dragReleasePendingRef.current = false;
+      pendingMeasuredFlushRef.current = false;
+      dragPinnedBottomRef.current = false;
+      userScrollActiveRef.current = false;
+      pendingScrollCorrectionRef.current = 0;
+      expectedProgrammaticTopRef.current = null;
       if (rafId !== null && typeof cancelAnimationFrame !== "undefined") {
         cancelAnimationFrame(rafId);
       }
@@ -829,9 +1400,15 @@ export function useVirtualWindow({
       domScrollTop: el ? el.scrollTop : null,
       domScrollHeight,
     });
+    const wasVirtualized = prevLayoutVirtualizedRef.current;
+    prevLayoutVirtualizedRef.current = isVirtualized;
     if (!isVirtualized) {
-      scrollTopRef.current = 0;
-      if (el && el.scrollTop !== 0) el.scrollTop = 0;
+      if (shouldResetDomScrollOnNonVirtualized({ wasVirtualized, count: layout.count })) {
+        scrollTopRef.current = 0;
+        if (el && el.scrollTop !== 0) el.scrollTop = 0;
+      } else if (el) {
+        scrollTopRef.current = el.scrollTop;
+      }
       setScrollTop((prev) => (prev === 0 ? prev : 0));
       return;
     }
@@ -841,6 +1418,25 @@ export function useVirtualWindow({
       el && Number.isFinite(el.scrollHeight)
         ? Math.max(layoutMaxScrollTop, el.scrollHeight - safeViewport)
         : layoutMaxScrollTop;
+    if (
+      dragPinnedBottomRef.current &&
+      el &&
+      !scrollbarDragActiveRef.current &&
+      !dragReleasePendingRef.current
+    ) {
+      const before = el.scrollTop;
+      const bottomTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      if (Math.abs(before - bottomTop) > 0.5) {
+        el.scrollTop = bottomTop;
+        const after = el.scrollTop;
+        scrollTopRef.current = after;
+        if (Math.abs(after - before) > 0.5) {
+          expectedProgrammaticTopRef.current = after;
+        }
+        setScrollTop(after);
+        return;
+      }
+    }
     if (el && el.scrollTop > domMaxScrollTop) {
       el.scrollTop = nextTop;
     }
@@ -896,6 +1492,7 @@ export function useVirtualWindow({
             layout: layoutRef.current,
             scrollTop: scrollTopRef.current,
             getItemKey: getItemKeyRef.current,
+            getIndexByKey: getIndexByKeyRef.current,
           });
           if (result !== 0) {
             changed = true;
@@ -904,22 +1501,24 @@ export function useVirtualWindow({
             }
           }
         }
-        if (scrollCorrection !== 0 && scrollElementRef.current) {
-          const nextTop = Math.max(0, scrollElementRef.current.scrollTop + scrollCorrection);
-          scrollElementRef.current.scrollTop = nextTop;
-          scrollTopRef.current = nextTop;
+        if (scrollCorrection !== 0) {
+          applyScrollCorrection(scrollElementRef.current, scrollCorrection);
         }
         if (changed) {
-          const activeResetKey = resetKeyRef.current;
-          setMeasuredState({
-            resetKey: activeResetKey,
-            sizes: new Map(measureStoreRef.current.sizes),
-          });
+          if (scrollbarDragActiveRef.current || dragReleasePendingRef.current) {
+            pendingMeasuredFlushRef.current = true;
+          } else {
+            const activeResetKey = resetKeyRef.current;
+            setMeasuredState({
+              resetKey: activeResetKey,
+              sizes: new Map(measureStoreRef.current.sizes),
+            });
+          }
         }
       });
     }
     return itemObserverRef.current;
-  }, []);
+  }, [applyScrollCorrection]);
 
   // Stable ref callback: queues newly attached elements for pre-paint batch
   // measurement inside the parent layout effect once layout/key refs are fresh.
@@ -939,6 +1538,35 @@ export function useVirtualWindow({
     [ensureItemObserver],
   );
 
+  const getOffset = useCallback(
+    (index: number) => layout.getOffset(index),
+    [layout],
+  );
+
+  const isUserScrolling = useCallback(() => userScrollActiveRef.current, []);
+  const isScrollbarDragging = useCallback(
+    () => scrollbarDragActiveRef.current || dragReleasePendingRef.current,
+    [],
+  );
+  const isScrollInMotion = useCallback(
+    () =>
+      scrollbarDragActiveRef.current ||
+      dragReleasePendingRef.current ||
+      (scrollEndControllerRef.current?.isInMotion() ?? false),
+    [],
+  );
+  const deferScrollCorrection = useCallback((delta: number) => {
+    if (
+      delta === 0 ||
+      !Number.isFinite(delta) ||
+      scrollbarDragActiveRef.current ||
+      dragReleasePendingRef.current
+    ) {
+      return;
+    }
+    pendingScrollCorrectionRef.current += delta;
+  }, []);
+
   const scrollToIndex = useCallback(
     (
       index: number,
@@ -955,15 +1583,71 @@ export function useVirtualWindow({
       });
       if (targetTop === null) return;
 
+      const behavior = options?.behavior ?? "auto";
       scrollTopRef.current = targetTop;
       if (el) {
+        pendingScrollCorrectionRef.current = 0;
+        const before = el.scrollTop;
+        if (behavior === "smooth") {
+          userScrollActiveRef.current = true;
+          expectedProgrammaticTopRef.current = null;
+          scrollEndControllerRef.current?.markUserActivity();
+        }
         if (typeof el.scrollTo === "function") {
-          el.scrollTo({ top: targetTop, behavior: options?.behavior ?? "auto" });
+          el.scrollTo({ top: targetTop, behavior });
         } else {
           el.scrollTop = targetTop;
         }
+        if (behavior !== "smooth") {
+          const after = el.scrollTop;
+          scrollTopRef.current = after;
+          if (Math.abs(after - before) > 0.5) {
+            expectedProgrammaticTopRef.current = after;
+          }
+        }
       }
       setScrollTop(targetTop);
+    },
+    [],
+  );
+
+  const scrollToOffset = useCallback(
+    (offset: number, options?: { behavior?: ScrollBehavior }) => {
+      const el = scrollElementRef.current;
+      const effectiveViewport =
+        el && el.clientHeight > 0 ? el.clientHeight : viewportHeightRef.current;
+      const targetTop = computeClampedScrollOffset({
+        offset,
+        totalSize: layoutRef.current.totalSize,
+        viewportHeight: effectiveViewport,
+        domScrollHeight: el ? el.scrollHeight : null,
+      });
+
+      const behavior = options?.behavior ?? "auto";
+      scrollTopRef.current = targetTop;
+      if (el) {
+        pendingScrollCorrectionRef.current = 0;
+        const before = el.scrollTop;
+        if (behavior === "smooth") {
+          userScrollActiveRef.current = true;
+          expectedProgrammaticTopRef.current = null;
+          scrollEndControllerRef.current?.markUserActivity();
+        }
+        if (typeof el.scrollTo === "function") {
+          el.scrollTo({ top: targetTop, behavior });
+        } else {
+          el.scrollTop = targetTop;
+        }
+        if (behavior !== "smooth") {
+          const after = el.scrollTop;
+          scrollTopRef.current = after;
+          if (Math.abs(after - before) > 0.5) {
+            expectedProgrammaticTopRef.current = after;
+          }
+        }
+      }
+      const committed = rangeRef.current.isVirtualized ? targetTop : 0;
+      setScrollTop((prev) => (prev === committed ? prev : committed));
     },
     [],
   );
@@ -972,7 +1656,14 @@ export function useVirtualWindow({
     ...range,
     items,
     scrollRef,
+    scrollContentRef,
     measureElement,
+    getOffset,
+    isUserScrolling,
+    isScrollbarDragging,
+    isScrollInMotion,
+    deferScrollCorrection,
     scrollToIndex,
+    scrollToOffset,
   };
 }
