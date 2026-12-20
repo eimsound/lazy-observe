@@ -777,6 +777,10 @@ func (s *Store) DeleteProject(ctx context.Context, id int) error {
 		}
 	}
 
+	if err := s.lockProjectIssueAIJobsTx(ctx, tx, id); err != nil {
+		return err
+	}
+
 	statements := []string{
 		`DELETE FROM notification_outbox WHERE project_id = ?`,
 		`DELETE FROM notification_deliveries WHERE rule_id IN (SELECT id FROM alert_rules WHERE project_id = ?)`,
