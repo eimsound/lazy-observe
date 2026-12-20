@@ -5,17 +5,25 @@ package ent
 import (
 	"time"
 
+	"github.com/eimsound/lazy-observe/internal/db/ent/aiagent"
+	"github.com/eimsound/lazy-observe/internal/db/ent/aiagenttoken"
 	"github.com/eimsound/lazy-observe/internal/db/ent/aisetting"
 	"github.com/eimsound/lazy-observe/internal/db/ent/alertevent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/alertrule"
 	"github.com/eimsound/lazy-observe/internal/db/ent/auditevent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/inhibitionrule"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issue"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattempt"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattemptevent"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaicontextsnapshot"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijob"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijobrequest"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issuelifecycleevent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/notificationchannel"
 	"github.com/eimsound/lazy-observe/internal/db/ent/platformkeyfingerprint"
 	"github.com/eimsound/lazy-observe/internal/db/ent/profilemeta"
 	"github.com/eimsound/lazy-observe/internal/db/ent/project"
+	"github.com/eimsound/lazy-observe/internal/db/ent/projectaiconfig"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectalertconfig"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectapitoken"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectmember"
@@ -37,6 +45,54 @@ import (
 // (default values, validators, hooks and policies) and stitches it
 // to their package variables.
 func init() {
+	aiagentFields := schema.AIAgent{}.Fields()
+	_ = aiagentFields
+	// aiagentDescInstanceID is the schema descriptor for instance_id field.
+	aiagentDescInstanceID := aiagentFields[0].Descriptor()
+	// aiagent.InstanceIDValidator is a validator for the "instance_id" field. It is called by the builders before save.
+	aiagent.InstanceIDValidator = aiagentDescInstanceID.Validators[0].(func(string) error)
+	// aiagentDescName is the schema descriptor for name field.
+	aiagentDescName := aiagentFields[2].Descriptor()
+	// aiagent.NameValidator is a validator for the "name" field. It is called by the builders before save.
+	aiagent.NameValidator = aiagentDescName.Validators[0].(func(string) error)
+	// aiagentDescVersion is the schema descriptor for version field.
+	aiagentDescVersion := aiagentFields[4].Descriptor()
+	// aiagent.VersionValidator is a validator for the "version" field. It is called by the builders before save.
+	aiagent.VersionValidator = aiagentDescVersion.Validators[0].(func(string) error)
+	// aiagentDescProtocolVersion is the schema descriptor for protocol_version field.
+	aiagentDescProtocolVersion := aiagentFields[5].Descriptor()
+	// aiagent.ProtocolVersionValidator is a validator for the "protocol_version" field. It is called by the builders before save.
+	aiagent.ProtocolVersionValidator = aiagentDescProtocolVersion.Validators[0].(func(string) error)
+	// aiagentDescConcurrency is the schema descriptor for concurrency field.
+	aiagentDescConcurrency := aiagentFields[6].Descriptor()
+	// aiagent.ConcurrencyValidator is a validator for the "concurrency" field. It is called by the builders before save.
+	aiagent.ConcurrencyValidator = aiagentDescConcurrency.Validators[0].(func(int) error)
+	// aiagentDescRegisteredAt is the schema descriptor for registered_at field.
+	aiagentDescRegisteredAt := aiagentFields[7].Descriptor()
+	// aiagent.DefaultRegisteredAt holds the default value on creation for the registered_at field.
+	aiagent.DefaultRegisteredAt = aiagentDescRegisteredAt.Default.(func() time.Time)
+	aiagenttokenFields := schema.AIAgentToken{}.Fields()
+	_ = aiagenttokenFields
+	// aiagenttokenDescName is the schema descriptor for name field.
+	aiagenttokenDescName := aiagenttokenFields[0].Descriptor()
+	// aiagenttoken.NameValidator is a validator for the "name" field. It is called by the builders before save.
+	aiagenttoken.NameValidator = aiagenttokenDescName.Validators[0].(func(string) error)
+	// aiagenttokenDescTokenHash is the schema descriptor for token_hash field.
+	aiagenttokenDescTokenHash := aiagenttokenFields[1].Descriptor()
+	// aiagenttoken.TokenHashValidator is a validator for the "token_hash" field. It is called by the builders before save.
+	aiagenttoken.TokenHashValidator = aiagenttokenDescTokenHash.Validators[0].(func(string) error)
+	// aiagenttokenDescPrefix is the schema descriptor for prefix field.
+	aiagenttokenDescPrefix := aiagenttokenFields[2].Descriptor()
+	// aiagenttoken.PrefixValidator is a validator for the "prefix" field. It is called by the builders before save.
+	aiagenttoken.PrefixValidator = aiagenttokenDescPrefix.Validators[0].(func(string) error)
+	// aiagenttokenDescCreatedBy is the schema descriptor for created_by field.
+	aiagenttokenDescCreatedBy := aiagenttokenFields[3].Descriptor()
+	// aiagenttoken.CreatedByValidator is a validator for the "created_by" field. It is called by the builders before save.
+	aiagenttoken.CreatedByValidator = aiagenttokenDescCreatedBy.Validators[0].(func(string) error)
+	// aiagenttokenDescCreatedAt is the schema descriptor for created_at field.
+	aiagenttokenDescCreatedAt := aiagenttokenFields[4].Descriptor()
+	// aiagenttoken.DefaultCreatedAt holds the default value on creation for the created_at field.
+	aiagenttoken.DefaultCreatedAt = aiagenttokenDescCreatedAt.Default.(func() time.Time)
 	aisettingFields := schema.AISetting{}.Fields()
 	_ = aisettingFields
 	// aisettingDescEnabled is the schema descriptor for enabled field.
@@ -63,14 +119,120 @@ func init() {
 	aisettingDescMaxTokens := aisettingFields[6].Descriptor()
 	// aisetting.DefaultMaxTokens holds the default value on creation for the max_tokens field.
 	aisetting.DefaultMaxTokens = aisettingDescMaxTokens.Default.(int)
+	// aisettingDescIssueAnalysisRetryCount is the schema descriptor for issue_analysis_retry_count field.
+	aisettingDescIssueAnalysisRetryCount := aisettingFields[7].Descriptor()
+	// aisetting.DefaultIssueAnalysisRetryCount holds the default value on creation for the issue_analysis_retry_count field.
+	aisetting.DefaultIssueAnalysisRetryCount = aisettingDescIssueAnalysisRetryCount.Default.(int)
+	// aisetting.IssueAnalysisRetryCountValidator is a validator for the "issue_analysis_retry_count" field. It is called by the builders before save.
+	aisetting.IssueAnalysisRetryCountValidator = func() func(int) error {
+		validators := aisettingDescIssueAnalysisRetryCount.Validators
+		fns := [...]func(int) error{
+			validators[0].(func(int) error),
+			validators[1].(func(int) error),
+		}
+		return func(issue_analysis_retry_count int) error {
+			for _, fn := range fns {
+				if err := fn(issue_analysis_retry_count); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// aisettingDescIssueAnalysisContextBudgetBytes is the schema descriptor for issue_analysis_context_budget_bytes field.
+	aisettingDescIssueAnalysisContextBudgetBytes := aisettingFields[8].Descriptor()
+	// aisetting.DefaultIssueAnalysisContextBudgetBytes holds the default value on creation for the issue_analysis_context_budget_bytes field.
+	aisetting.DefaultIssueAnalysisContextBudgetBytes = aisettingDescIssueAnalysisContextBudgetBytes.Default.(int)
+	// aisetting.IssueAnalysisContextBudgetBytesValidator is a validator for the "issue_analysis_context_budget_bytes" field. It is called by the builders before save.
+	aisetting.IssueAnalysisContextBudgetBytesValidator = func() func(int) error {
+		validators := aisettingDescIssueAnalysisContextBudgetBytes.Validators
+		fns := [...]func(int) error{
+			validators[0].(func(int) error),
+			validators[1].(func(int) error),
+		}
+		return func(issue_analysis_context_budget_bytes int) error {
+			for _, fn := range fns {
+				if err := fn(issue_analysis_context_budget_bytes); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// aisettingDescIssueAnalysisHistoryRetentionDays is the schema descriptor for issue_analysis_history_retention_days field.
+	aisettingDescIssueAnalysisHistoryRetentionDays := aisettingFields[9].Descriptor()
+	// aisetting.IssueAnalysisHistoryRetentionDaysValidator is a validator for the "issue_analysis_history_retention_days" field. It is called by the builders before save.
+	aisetting.IssueAnalysisHistoryRetentionDaysValidator = func() func(int) error {
+		validators := aisettingDescIssueAnalysisHistoryRetentionDays.Validators
+		fns := [...]func(int) error{
+			validators[0].(func(int) error),
+			validators[1].(func(int) error),
+		}
+		return func(issue_analysis_history_retention_days int) error {
+			for _, fn := range fns {
+				if err := fn(issue_analysis_history_retention_days); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// aisettingDescIssueAnalysisMaxOutputTokens is the schema descriptor for issue_analysis_max_output_tokens field.
+	aisettingDescIssueAnalysisMaxOutputTokens := aisettingFields[10].Descriptor()
+	// aisetting.IssueAnalysisMaxOutputTokensValidator is a validator for the "issue_analysis_max_output_tokens" field. It is called by the builders before save.
+	aisetting.IssueAnalysisMaxOutputTokensValidator = aisettingDescIssueAnalysisMaxOutputTokens.Validators[0].(func(int64) error)
+	// aisettingDescIssueAnalysisConnectTimeoutSeconds is the schema descriptor for issue_analysis_connect_timeout_seconds field.
+	aisettingDescIssueAnalysisConnectTimeoutSeconds := aisettingFields[11].Descriptor()
+	// aisetting.DefaultIssueAnalysisConnectTimeoutSeconds holds the default value on creation for the issue_analysis_connect_timeout_seconds field.
+	aisetting.DefaultIssueAnalysisConnectTimeoutSeconds = aisettingDescIssueAnalysisConnectTimeoutSeconds.Default.(int)
+	// aisetting.IssueAnalysisConnectTimeoutSecondsValidator is a validator for the "issue_analysis_connect_timeout_seconds" field. It is called by the builders before save.
+	aisetting.IssueAnalysisConnectTimeoutSecondsValidator = func() func(int) error {
+		validators := aisettingDescIssueAnalysisConnectTimeoutSeconds.Validators
+		fns := [...]func(int) error{
+			validators[0].(func(int) error),
+			validators[1].(func(int) error),
+		}
+		return func(issue_analysis_connect_timeout_seconds int) error {
+			for _, fn := range fns {
+				if err := fn(issue_analysis_connect_timeout_seconds); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// aisettingDescIssueAnalysisTotalTimeoutSeconds is the schema descriptor for issue_analysis_total_timeout_seconds field.
+	aisettingDescIssueAnalysisTotalTimeoutSeconds := aisettingFields[12].Descriptor()
+	// aisetting.DefaultIssueAnalysisTotalTimeoutSeconds holds the default value on creation for the issue_analysis_total_timeout_seconds field.
+	aisetting.DefaultIssueAnalysisTotalTimeoutSeconds = aisettingDescIssueAnalysisTotalTimeoutSeconds.Default.(int)
+	// aisetting.IssueAnalysisTotalTimeoutSecondsValidator is a validator for the "issue_analysis_total_timeout_seconds" field. It is called by the builders before save.
+	aisetting.IssueAnalysisTotalTimeoutSecondsValidator = func() func(int) error {
+		validators := aisettingDescIssueAnalysisTotalTimeoutSeconds.Validators
+		fns := [...]func(int) error{
+			validators[0].(func(int) error),
+			validators[1].(func(int) error),
+		}
+		return func(issue_analysis_total_timeout_seconds int) error {
+			for _, fn := range fns {
+				if err := fn(issue_analysis_total_timeout_seconds); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// aisettingDescProviderSettings is the schema descriptor for provider_settings field.
+	aisettingDescProviderSettings := aisettingFields[13].Descriptor()
+	// aisetting.DefaultProviderSettings holds the default value on creation for the provider_settings field.
+	aisetting.DefaultProviderSettings = aisettingDescProviderSettings.Default.(func() map[string]interface{})
 	// aisettingDescUpdatedAt is the schema descriptor for updated_at field.
-	aisettingDescUpdatedAt := aisettingFields[7].Descriptor()
+	aisettingDescUpdatedAt := aisettingFields[14].Descriptor()
 	// aisetting.DefaultUpdatedAt holds the default value on creation for the updated_at field.
 	aisetting.DefaultUpdatedAt = aisettingDescUpdatedAt.Default.(func() time.Time)
 	// aisetting.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
 	aisetting.UpdateDefaultUpdatedAt = aisettingDescUpdatedAt.UpdateDefault.(func() time.Time)
 	// aisettingDescUpdatedBy is the schema descriptor for updated_by field.
-	aisettingDescUpdatedBy := aisettingFields[8].Descriptor()
+	aisettingDescUpdatedBy := aisettingFields[15].Descriptor()
 	// aisetting.DefaultUpdatedBy holds the default value on creation for the updated_by field.
 	aisetting.DefaultUpdatedBy = aisettingDescUpdatedBy.Default.(string)
 	alerteventFields := schema.AlertEvent{}.Fields()
@@ -233,6 +395,174 @@ func init() {
 	issueDescLastEventID := issueFields[11].Descriptor()
 	// issue.LastEventIDValidator is a validator for the "last_event_id" field. It is called by the builders before save.
 	issue.LastEventIDValidator = issueDescLastEventID.Validators[0].(func(string) error)
+	issueaiattemptFields := schema.IssueAIAttempt{}.Fields()
+	_ = issueaiattemptFields
+	// issueaiattemptDescSeq is the schema descriptor for seq field.
+	issueaiattemptDescSeq := issueaiattemptFields[1].Descriptor()
+	// issueaiattempt.SeqValidator is a validator for the "seq" field. It is called by the builders before save.
+	issueaiattempt.SeqValidator = issueaiattemptDescSeq.Validators[0].(func(int) error)
+	// issueaiattemptDescClaimEpoch is the schema descriptor for claim_epoch field.
+	issueaiattemptDescClaimEpoch := issueaiattemptFields[2].Descriptor()
+	// issueaiattempt.ClaimEpochValidator is a validator for the "claim_epoch" field. It is called by the builders before save.
+	issueaiattempt.ClaimEpochValidator = issueaiattemptDescClaimEpoch.Validators[0].(func(int64) error)
+	// issueaiattemptDescHTTPStatus is the schema descriptor for http_status field.
+	issueaiattemptDescHTTPStatus := issueaiattemptFields[6].Descriptor()
+	// issueaiattempt.HTTPStatusValidator is a validator for the "http_status" field. It is called by the builders before save.
+	issueaiattempt.HTTPStatusValidator = func() func(int) error {
+		validators := issueaiattemptDescHTTPStatus.Validators
+		fns := [...]func(int) error{
+			validators[0].(func(int) error),
+			validators[1].(func(int) error),
+		}
+		return func(http_status int) error {
+			for _, fn := range fns {
+				if err := fn(http_status); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// issueaiattemptDescProvider is the schema descriptor for provider field.
+	issueaiattemptDescProvider := issueaiattemptFields[10].Descriptor()
+	// issueaiattempt.ProviderValidator is a validator for the "provider" field. It is called by the builders before save.
+	issueaiattempt.ProviderValidator = issueaiattemptDescProvider.Validators[0].(func(string) error)
+	// issueaiattemptDescModel is the schema descriptor for model field.
+	issueaiattemptDescModel := issueaiattemptFields[11].Descriptor()
+	// issueaiattempt.ModelValidator is a validator for the "model" field. It is called by the builders before save.
+	issueaiattempt.ModelValidator = issueaiattemptDescModel.Validators[0].(func(string) error)
+	// issueaiattemptDescBaseURL is the schema descriptor for base_url field.
+	issueaiattemptDescBaseURL := issueaiattemptFields[13].Descriptor()
+	// issueaiattempt.BaseURLValidator is a validator for the "base_url" field. It is called by the builders before save.
+	issueaiattempt.BaseURLValidator = issueaiattemptDescBaseURL.Validators[0].(func(string) error)
+	// issueaiattemptDescProtocol is the schema descriptor for protocol field.
+	issueaiattemptDescProtocol := issueaiattemptFields[14].Descriptor()
+	// issueaiattempt.ProtocolValidator is a validator for the "protocol" field. It is called by the builders before save.
+	issueaiattempt.ProtocolValidator = issueaiattemptDescProtocol.Validators[0].(func(string) error)
+	// issueaiattemptDescConnectTimeoutSeconds is the schema descriptor for connect_timeout_seconds field.
+	issueaiattemptDescConnectTimeoutSeconds := issueaiattemptFields[15].Descriptor()
+	// issueaiattempt.ConnectTimeoutSecondsValidator is a validator for the "connect_timeout_seconds" field. It is called by the builders before save.
+	issueaiattempt.ConnectTimeoutSecondsValidator = issueaiattemptDescConnectTimeoutSeconds.Validators[0].(func(int) error)
+	// issueaiattemptDescTotalTimeoutSeconds is the schema descriptor for total_timeout_seconds field.
+	issueaiattemptDescTotalTimeoutSeconds := issueaiattemptFields[16].Descriptor()
+	// issueaiattempt.TotalTimeoutSecondsValidator is a validator for the "total_timeout_seconds" field. It is called by the builders before save.
+	issueaiattempt.TotalTimeoutSecondsValidator = issueaiattemptDescTotalTimeoutSeconds.Validators[0].(func(int) error)
+	// issueaiattemptDescMaxResponseBytes is the schema descriptor for max_response_bytes field.
+	issueaiattemptDescMaxResponseBytes := issueaiattemptFields[17].Descriptor()
+	// issueaiattempt.MaxResponseBytesValidator is a validator for the "max_response_bytes" field. It is called by the builders before save.
+	issueaiattempt.MaxResponseBytesValidator = issueaiattemptDescMaxResponseBytes.Validators[0].(func(int) error)
+	// issueaiattemptDescInputTokens is the schema descriptor for input_tokens field.
+	issueaiattemptDescInputTokens := issueaiattemptFields[22].Descriptor()
+	// issueaiattempt.InputTokensValidator is a validator for the "input_tokens" field. It is called by the builders before save.
+	issueaiattempt.InputTokensValidator = issueaiattemptDescInputTokens.Validators[0].(func(int64) error)
+	// issueaiattemptDescOutputTokens is the schema descriptor for output_tokens field.
+	issueaiattemptDescOutputTokens := issueaiattemptFields[23].Descriptor()
+	// issueaiattempt.OutputTokensValidator is a validator for the "output_tokens" field. It is called by the builders before save.
+	issueaiattempt.OutputTokensValidator = issueaiattemptDescOutputTokens.Validators[0].(func(int64) error)
+	// issueaiattemptDescTotalTokens is the schema descriptor for total_tokens field.
+	issueaiattemptDescTotalTokens := issueaiattemptFields[24].Descriptor()
+	// issueaiattempt.TotalTokensValidator is a validator for the "total_tokens" field. It is called by the builders before save.
+	issueaiattempt.TotalTokensValidator = issueaiattemptDescTotalTokens.Validators[0].(func(int64) error)
+	// issueaiattemptDescReasoningTokens is the schema descriptor for reasoning_tokens field.
+	issueaiattemptDescReasoningTokens := issueaiattemptFields[25].Descriptor()
+	// issueaiattempt.ReasoningTokensValidator is a validator for the "reasoning_tokens" field. It is called by the builders before save.
+	issueaiattempt.ReasoningTokensValidator = issueaiattemptDescReasoningTokens.Validators[0].(func(int64) error)
+	// issueaiattemptDescCacheReadTokens is the schema descriptor for cache_read_tokens field.
+	issueaiattemptDescCacheReadTokens := issueaiattemptFields[26].Descriptor()
+	// issueaiattempt.CacheReadTokensValidator is a validator for the "cache_read_tokens" field. It is called by the builders before save.
+	issueaiattempt.CacheReadTokensValidator = issueaiattemptDescCacheReadTokens.Validators[0].(func(int64) error)
+	// issueaiattemptDescCacheCreationTokens is the schema descriptor for cache_creation_tokens field.
+	issueaiattemptDescCacheCreationTokens := issueaiattemptFields[27].Descriptor()
+	// issueaiattempt.CacheCreationTokensValidator is a validator for the "cache_creation_tokens" field. It is called by the builders before save.
+	issueaiattempt.CacheCreationTokensValidator = issueaiattemptDescCacheCreationTokens.Validators[0].(func(int64) error)
+	// issueaiattemptDescEventsIncomplete is the schema descriptor for events_incomplete field.
+	issueaiattemptDescEventsIncomplete := issueaiattemptFields[31].Descriptor()
+	// issueaiattempt.DefaultEventsIncomplete holds the default value on creation for the events_incomplete field.
+	issueaiattempt.DefaultEventsIncomplete = issueaiattemptDescEventsIncomplete.Default.(bool)
+	issueaiattempteventFields := schema.IssueAIAttemptEvent{}.Fields()
+	_ = issueaiattempteventFields
+	// issueaiattempteventDescSeq is the schema descriptor for seq field.
+	issueaiattempteventDescSeq := issueaiattempteventFields[2].Descriptor()
+	// issueaiattemptevent.SeqValidator is a validator for the "seq" field. It is called by the builders before save.
+	issueaiattemptevent.SeqValidator = issueaiattempteventDescSeq.Validators[0].(func(int) error)
+	// issueaiattempteventDescCreatedAt is the schema descriptor for created_at field.
+	issueaiattempteventDescCreatedAt := issueaiattempteventFields[5].Descriptor()
+	// issueaiattemptevent.DefaultCreatedAt holds the default value on creation for the created_at field.
+	issueaiattemptevent.DefaultCreatedAt = issueaiattempteventDescCreatedAt.Default.(func() time.Time)
+	issueaicontextsnapshotFields := schema.IssueAIContextSnapshot{}.Fields()
+	_ = issueaicontextsnapshotFields
+	// issueaicontextsnapshotDescContextText is the schema descriptor for context_text field.
+	issueaicontextsnapshotDescContextText := issueaicontextsnapshotFields[1].Descriptor()
+	// issueaicontextsnapshot.ContextTextValidator is a validator for the "context_text" field. It is called by the builders before save.
+	issueaicontextsnapshot.ContextTextValidator = issueaicontextsnapshotDescContextText.Validators[0].(func(string) error)
+	// issueaicontextsnapshotDescDigest is the schema descriptor for digest field.
+	issueaicontextsnapshotDescDigest := issueaicontextsnapshotFields[2].Descriptor()
+	// issueaicontextsnapshot.DigestValidator is a validator for the "digest" field. It is called by the builders before save.
+	issueaicontextsnapshot.DigestValidator = issueaicontextsnapshotDescDigest.Validators[0].(func(string) error)
+	// issueaicontextsnapshotDescContextBytes is the schema descriptor for context_bytes field.
+	issueaicontextsnapshotDescContextBytes := issueaicontextsnapshotFields[4].Descriptor()
+	// issueaicontextsnapshot.ContextBytesValidator is a validator for the "context_bytes" field. It is called by the builders before save.
+	issueaicontextsnapshot.ContextBytesValidator = issueaicontextsnapshotDescContextBytes.Validators[0].(func(int) error)
+	// issueaicontextsnapshotDescCreatedAt is the schema descriptor for created_at field.
+	issueaicontextsnapshotDescCreatedAt := issueaicontextsnapshotFields[5].Descriptor()
+	// issueaicontextsnapshot.DefaultCreatedAt holds the default value on creation for the created_at field.
+	issueaicontextsnapshot.DefaultCreatedAt = issueaicontextsnapshotDescCreatedAt.Default.(func() time.Time)
+	issueaijobFields := schema.IssueAIJob{}.Fields()
+	_ = issueaijobFields
+	// issueaijobDescMaxAttempts is the schema descriptor for max_attempts field.
+	issueaijobDescMaxAttempts := issueaijobFields[8].Descriptor()
+	// issueaijob.MaxAttemptsValidator is a validator for the "max_attempts" field. It is called by the builders before save.
+	issueaijob.MaxAttemptsValidator = issueaijobDescMaxAttempts.Validators[0].(func(int) error)
+	// issueaijobDescContextBudgetBytes is the schema descriptor for context_budget_bytes field.
+	issueaijobDescContextBudgetBytes := issueaijobFields[9].Descriptor()
+	// issueaijob.ContextBudgetBytesValidator is a validator for the "context_budget_bytes" field. It is called by the builders before save.
+	issueaijob.ContextBudgetBytesValidator = issueaijobDescContextBudgetBytes.Validators[0].(func(int) error)
+	// issueaijobDescAttemptsUsed is the schema descriptor for attempts_used field.
+	issueaijobDescAttemptsUsed := issueaijobFields[10].Descriptor()
+	// issueaijob.DefaultAttemptsUsed holds the default value on creation for the attempts_used field.
+	issueaijob.DefaultAttemptsUsed = issueaijobDescAttemptsUsed.Default.(int)
+	// issueaijob.AttemptsUsedValidator is a validator for the "attempts_used" field. It is called by the builders before save.
+	issueaijob.AttemptsUsedValidator = issueaijobDescAttemptsUsed.Validators[0].(func(int) error)
+	// issueaijobDescPrepareFailures is the schema descriptor for prepare_failures field.
+	issueaijobDescPrepareFailures := issueaijobFields[11].Descriptor()
+	// issueaijob.DefaultPrepareFailures holds the default value on creation for the prepare_failures field.
+	issueaijob.DefaultPrepareFailures = issueaijobDescPrepareFailures.Default.(int)
+	// issueaijob.PrepareFailuresValidator is a validator for the "prepare_failures" field. It is called by the builders before save.
+	issueaijob.PrepareFailuresValidator = issueaijobDescPrepareFailures.Validators[0].(func(int) error)
+	// issueaijobDescClaimEpoch is the schema descriptor for claim_epoch field.
+	issueaijobDescClaimEpoch := issueaijobFields[14].Descriptor()
+	// issueaijob.DefaultClaimEpoch holds the default value on creation for the claim_epoch field.
+	issueaijob.DefaultClaimEpoch = issueaijobDescClaimEpoch.Default.(int64)
+	// issueaijob.ClaimEpochValidator is a validator for the "claim_epoch" field. It is called by the builders before save.
+	issueaijob.ClaimEpochValidator = issueaijobDescClaimEpoch.Validators[0].(func(int64) error)
+	// issueaijobDescCreatedAt is the schema descriptor for created_at field.
+	issueaijobDescCreatedAt := issueaijobFields[17].Descriptor()
+	// issueaijob.DefaultCreatedAt holds the default value on creation for the created_at field.
+	issueaijob.DefaultCreatedAt = issueaijobDescCreatedAt.Default.(func() time.Time)
+	// issueaijobDescUpdatedAt is the schema descriptor for updated_at field.
+	issueaijobDescUpdatedAt := issueaijobFields[20].Descriptor()
+	// issueaijob.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	issueaijob.DefaultUpdatedAt = issueaijobDescUpdatedAt.Default.(func() time.Time)
+	// issueaijob.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	issueaijob.UpdateDefaultUpdatedAt = issueaijobDescUpdatedAt.UpdateDefault.(func() time.Time)
+	issueaijobrequestFields := schema.IssueAIJobRequest{}.Fields()
+	_ = issueaijobrequestFields
+	// issueaijobrequestDescActor is the schema descriptor for actor field.
+	issueaijobrequestDescActor := issueaijobrequestFields[1].Descriptor()
+	// issueaijobrequest.ActorValidator is a validator for the "actor" field. It is called by the builders before save.
+	issueaijobrequest.ActorValidator = issueaijobrequestDescActor.Validators[0].(func(string) error)
+	// issueaijobrequestDescIdempotencyKey is the schema descriptor for idempotency_key field.
+	issueaijobrequestDescIdempotencyKey := issueaijobrequestFields[2].Descriptor()
+	// issueaijobrequest.IdempotencyKeyValidator is a validator for the "idempotency_key" field. It is called by the builders before save.
+	issueaijobrequest.IdempotencyKeyValidator = issueaijobrequestDescIdempotencyKey.Validators[0].(func(string) error)
+	// issueaijobrequestDescCoalesced is the schema descriptor for coalesced field.
+	issueaijobrequestDescCoalesced := issueaijobrequestFields[5].Descriptor()
+	// issueaijobrequest.DefaultCoalesced holds the default value on creation for the coalesced field.
+	issueaijobrequest.DefaultCoalesced = issueaijobrequestDescCoalesced.Default.(bool)
+	// issueaijobrequestDescCreatedAt is the schema descriptor for created_at field.
+	issueaijobrequestDescCreatedAt := issueaijobrequestFields[6].Descriptor()
+	// issueaijobrequest.DefaultCreatedAt holds the default value on creation for the created_at field.
+	issueaijobrequest.DefaultCreatedAt = issueaijobrequestDescCreatedAt.Default.(func() time.Time)
 	issuelifecycleeventFields := schema.IssueLifecycleEvent{}.Fields()
 	_ = issuelifecycleeventFields
 	// issuelifecycleeventDescInboxItemID is the schema descriptor for inbox_item_id field.
@@ -349,6 +679,32 @@ func init() {
 	projectDescCreatedAt := projectFields[2].Descriptor()
 	// project.DefaultCreatedAt holds the default value on creation for the created_at field.
 	project.DefaultCreatedAt = projectDescCreatedAt.Default.(func() time.Time)
+	projectaiconfigFields := schema.ProjectAIConfig{}.Fields()
+	_ = projectaiconfigFields
+	// projectaiconfigDescAutomaticIssueAnalysisEnabled is the schema descriptor for automatic_issue_analysis_enabled field.
+	projectaiconfigDescAutomaticIssueAnalysisEnabled := projectaiconfigFields[1].Descriptor()
+	// projectaiconfig.DefaultAutomaticIssueAnalysisEnabled holds the default value on creation for the automatic_issue_analysis_enabled field.
+	projectaiconfig.DefaultAutomaticIssueAnalysisEnabled = projectaiconfigDescAutomaticIssueAnalysisEnabled.Default.(bool)
+	// projectaiconfigDescAutomaticDailyLimit is the schema descriptor for automatic_daily_limit field.
+	projectaiconfigDescAutomaticDailyLimit := projectaiconfigFields[2].Descriptor()
+	// projectaiconfig.DefaultAutomaticDailyLimit holds the default value on creation for the automatic_daily_limit field.
+	projectaiconfig.DefaultAutomaticDailyLimit = projectaiconfigDescAutomaticDailyLimit.Default.(int64)
+	// projectaiconfig.AutomaticDailyLimitValidator is a validator for the "automatic_daily_limit" field. It is called by the builders before save.
+	projectaiconfig.AutomaticDailyLimitValidator = projectaiconfigDescAutomaticDailyLimit.Validators[0].(func(int64) error)
+	// projectaiconfigDescNotifyOnAutomaticAnalysis is the schema descriptor for notify_on_automatic_analysis field.
+	projectaiconfigDescNotifyOnAutomaticAnalysis := projectaiconfigFields[3].Descriptor()
+	// projectaiconfig.DefaultNotifyOnAutomaticAnalysis holds the default value on creation for the notify_on_automatic_analysis field.
+	projectaiconfig.DefaultNotifyOnAutomaticAnalysis = projectaiconfigDescNotifyOnAutomaticAnalysis.Default.(bool)
+	// projectaiconfigDescUpdatedAt is the schema descriptor for updated_at field.
+	projectaiconfigDescUpdatedAt := projectaiconfigFields[4].Descriptor()
+	// projectaiconfig.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	projectaiconfig.DefaultUpdatedAt = projectaiconfigDescUpdatedAt.Default.(func() time.Time)
+	// projectaiconfig.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	projectaiconfig.UpdateDefaultUpdatedAt = projectaiconfigDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// projectaiconfigDescUpdatedBy is the schema descriptor for updated_by field.
+	projectaiconfigDescUpdatedBy := projectaiconfigFields[5].Descriptor()
+	// projectaiconfig.DefaultUpdatedBy holds the default value on creation for the updated_by field.
+	projectaiconfig.DefaultUpdatedBy = projectaiconfigDescUpdatedBy.Default.(string)
 	projectapitokenFields := schema.ProjectAPIToken{}.Fields()
 	_ = projectapitokenFields
 	// projectapitokenDescToken is the schema descriptor for token field.

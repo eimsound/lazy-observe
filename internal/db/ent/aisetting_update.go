@@ -119,6 +119,150 @@ func (_u *AISettingUpdate) AddMaxTokens(v int) *AISettingUpdate {
 	return _u
 }
 
+// SetIssueAnalysisRetryCount sets the "issue_analysis_retry_count" field.
+func (_u *AISettingUpdate) SetIssueAnalysisRetryCount(v int) *AISettingUpdate {
+	_u.mutation.ResetIssueAnalysisRetryCount()
+	_u.mutation.SetIssueAnalysisRetryCount(v)
+	return _u
+}
+
+// SetNillableIssueAnalysisRetryCount sets the "issue_analysis_retry_count" field if the given value is not nil.
+func (_u *AISettingUpdate) SetNillableIssueAnalysisRetryCount(v *int) *AISettingUpdate {
+	if v != nil {
+		_u.SetIssueAnalysisRetryCount(*v)
+	}
+	return _u
+}
+
+// AddIssueAnalysisRetryCount adds value to the "issue_analysis_retry_count" field.
+func (_u *AISettingUpdate) AddIssueAnalysisRetryCount(v int) *AISettingUpdate {
+	_u.mutation.AddIssueAnalysisRetryCount(v)
+	return _u
+}
+
+// SetIssueAnalysisContextBudgetBytes sets the "issue_analysis_context_budget_bytes" field.
+func (_u *AISettingUpdate) SetIssueAnalysisContextBudgetBytes(v int) *AISettingUpdate {
+	_u.mutation.ResetIssueAnalysisContextBudgetBytes()
+	_u.mutation.SetIssueAnalysisContextBudgetBytes(v)
+	return _u
+}
+
+// SetNillableIssueAnalysisContextBudgetBytes sets the "issue_analysis_context_budget_bytes" field if the given value is not nil.
+func (_u *AISettingUpdate) SetNillableIssueAnalysisContextBudgetBytes(v *int) *AISettingUpdate {
+	if v != nil {
+		_u.SetIssueAnalysisContextBudgetBytes(*v)
+	}
+	return _u
+}
+
+// AddIssueAnalysisContextBudgetBytes adds value to the "issue_analysis_context_budget_bytes" field.
+func (_u *AISettingUpdate) AddIssueAnalysisContextBudgetBytes(v int) *AISettingUpdate {
+	_u.mutation.AddIssueAnalysisContextBudgetBytes(v)
+	return _u
+}
+
+// SetIssueAnalysisHistoryRetentionDays sets the "issue_analysis_history_retention_days" field.
+func (_u *AISettingUpdate) SetIssueAnalysisHistoryRetentionDays(v int) *AISettingUpdate {
+	_u.mutation.ResetIssueAnalysisHistoryRetentionDays()
+	_u.mutation.SetIssueAnalysisHistoryRetentionDays(v)
+	return _u
+}
+
+// SetNillableIssueAnalysisHistoryRetentionDays sets the "issue_analysis_history_retention_days" field if the given value is not nil.
+func (_u *AISettingUpdate) SetNillableIssueAnalysisHistoryRetentionDays(v *int) *AISettingUpdate {
+	if v != nil {
+		_u.SetIssueAnalysisHistoryRetentionDays(*v)
+	}
+	return _u
+}
+
+// AddIssueAnalysisHistoryRetentionDays adds value to the "issue_analysis_history_retention_days" field.
+func (_u *AISettingUpdate) AddIssueAnalysisHistoryRetentionDays(v int) *AISettingUpdate {
+	_u.mutation.AddIssueAnalysisHistoryRetentionDays(v)
+	return _u
+}
+
+// ClearIssueAnalysisHistoryRetentionDays clears the value of the "issue_analysis_history_retention_days" field.
+func (_u *AISettingUpdate) ClearIssueAnalysisHistoryRetentionDays() *AISettingUpdate {
+	_u.mutation.ClearIssueAnalysisHistoryRetentionDays()
+	return _u
+}
+
+// SetIssueAnalysisMaxOutputTokens sets the "issue_analysis_max_output_tokens" field.
+func (_u *AISettingUpdate) SetIssueAnalysisMaxOutputTokens(v int64) *AISettingUpdate {
+	_u.mutation.ResetIssueAnalysisMaxOutputTokens()
+	_u.mutation.SetIssueAnalysisMaxOutputTokens(v)
+	return _u
+}
+
+// SetNillableIssueAnalysisMaxOutputTokens sets the "issue_analysis_max_output_tokens" field if the given value is not nil.
+func (_u *AISettingUpdate) SetNillableIssueAnalysisMaxOutputTokens(v *int64) *AISettingUpdate {
+	if v != nil {
+		_u.SetIssueAnalysisMaxOutputTokens(*v)
+	}
+	return _u
+}
+
+// AddIssueAnalysisMaxOutputTokens adds value to the "issue_analysis_max_output_tokens" field.
+func (_u *AISettingUpdate) AddIssueAnalysisMaxOutputTokens(v int64) *AISettingUpdate {
+	_u.mutation.AddIssueAnalysisMaxOutputTokens(v)
+	return _u
+}
+
+// ClearIssueAnalysisMaxOutputTokens clears the value of the "issue_analysis_max_output_tokens" field.
+func (_u *AISettingUpdate) ClearIssueAnalysisMaxOutputTokens() *AISettingUpdate {
+	_u.mutation.ClearIssueAnalysisMaxOutputTokens()
+	return _u
+}
+
+// SetIssueAnalysisConnectTimeoutSeconds sets the "issue_analysis_connect_timeout_seconds" field.
+func (_u *AISettingUpdate) SetIssueAnalysisConnectTimeoutSeconds(v int) *AISettingUpdate {
+	_u.mutation.ResetIssueAnalysisConnectTimeoutSeconds()
+	_u.mutation.SetIssueAnalysisConnectTimeoutSeconds(v)
+	return _u
+}
+
+// SetNillableIssueAnalysisConnectTimeoutSeconds sets the "issue_analysis_connect_timeout_seconds" field if the given value is not nil.
+func (_u *AISettingUpdate) SetNillableIssueAnalysisConnectTimeoutSeconds(v *int) *AISettingUpdate {
+	if v != nil {
+		_u.SetIssueAnalysisConnectTimeoutSeconds(*v)
+	}
+	return _u
+}
+
+// AddIssueAnalysisConnectTimeoutSeconds adds value to the "issue_analysis_connect_timeout_seconds" field.
+func (_u *AISettingUpdate) AddIssueAnalysisConnectTimeoutSeconds(v int) *AISettingUpdate {
+	_u.mutation.AddIssueAnalysisConnectTimeoutSeconds(v)
+	return _u
+}
+
+// SetIssueAnalysisTotalTimeoutSeconds sets the "issue_analysis_total_timeout_seconds" field.
+func (_u *AISettingUpdate) SetIssueAnalysisTotalTimeoutSeconds(v int) *AISettingUpdate {
+	_u.mutation.ResetIssueAnalysisTotalTimeoutSeconds()
+	_u.mutation.SetIssueAnalysisTotalTimeoutSeconds(v)
+	return _u
+}
+
+// SetNillableIssueAnalysisTotalTimeoutSeconds sets the "issue_analysis_total_timeout_seconds" field if the given value is not nil.
+func (_u *AISettingUpdate) SetNillableIssueAnalysisTotalTimeoutSeconds(v *int) *AISettingUpdate {
+	if v != nil {
+		_u.SetIssueAnalysisTotalTimeoutSeconds(*v)
+	}
+	return _u
+}
+
+// AddIssueAnalysisTotalTimeoutSeconds adds value to the "issue_analysis_total_timeout_seconds" field.
+func (_u *AISettingUpdate) AddIssueAnalysisTotalTimeoutSeconds(v int) *AISettingUpdate {
+	_u.mutation.AddIssueAnalysisTotalTimeoutSeconds(v)
+	return _u
+}
+
+// SetProviderSettings sets the "provider_settings" field.
+func (_u *AISettingUpdate) SetProviderSettings(v map[string]interface{}) *AISettingUpdate {
+	_u.mutation.SetProviderSettings(v)
+	return _u
+}
+
 // SetUpdatedAt sets the "updated_at" field.
 func (_u *AISettingUpdate) SetUpdatedAt(v time.Time) *AISettingUpdate {
 	_u.mutation.SetUpdatedAt(v)
@@ -180,7 +324,45 @@ func (_u *AISettingUpdate) defaults() {
 	}
 }
 
+// check runs all checks and user-defined validators on the builder.
+func (_u *AISettingUpdate) check() error {
+	if v, ok := _u.mutation.IssueAnalysisRetryCount(); ok {
+		if err := aisetting.IssueAnalysisRetryCountValidator(v); err != nil {
+			return &ValidationError{Name: "issue_analysis_retry_count", err: fmt.Errorf(`ent: validator failed for field "AISetting.issue_analysis_retry_count": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.IssueAnalysisContextBudgetBytes(); ok {
+		if err := aisetting.IssueAnalysisContextBudgetBytesValidator(v); err != nil {
+			return &ValidationError{Name: "issue_analysis_context_budget_bytes", err: fmt.Errorf(`ent: validator failed for field "AISetting.issue_analysis_context_budget_bytes": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.IssueAnalysisHistoryRetentionDays(); ok {
+		if err := aisetting.IssueAnalysisHistoryRetentionDaysValidator(v); err != nil {
+			return &ValidationError{Name: "issue_analysis_history_retention_days", err: fmt.Errorf(`ent: validator failed for field "AISetting.issue_analysis_history_retention_days": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.IssueAnalysisMaxOutputTokens(); ok {
+		if err := aisetting.IssueAnalysisMaxOutputTokensValidator(v); err != nil {
+			return &ValidationError{Name: "issue_analysis_max_output_tokens", err: fmt.Errorf(`ent: validator failed for field "AISetting.issue_analysis_max_output_tokens": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.IssueAnalysisConnectTimeoutSeconds(); ok {
+		if err := aisetting.IssueAnalysisConnectTimeoutSecondsValidator(v); err != nil {
+			return &ValidationError{Name: "issue_analysis_connect_timeout_seconds", err: fmt.Errorf(`ent: validator failed for field "AISetting.issue_analysis_connect_timeout_seconds": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.IssueAnalysisTotalTimeoutSeconds(); ok {
+		if err := aisetting.IssueAnalysisTotalTimeoutSecondsValidator(v); err != nil {
+			return &ValidationError{Name: "issue_analysis_total_timeout_seconds", err: fmt.Errorf(`ent: validator failed for field "AISetting.issue_analysis_total_timeout_seconds": %w`, err)}
+		}
+	}
+	return nil
+}
+
 func (_u *AISettingUpdate) sqlSave(ctx context.Context) (_node int, err error) {
+	if err := _u.check(); err != nil {
+		return _node, err
+	}
 	_spec := sqlgraph.NewUpdateSpec(aisetting.Table, aisetting.Columns, sqlgraph.NewFieldSpec(aisetting.FieldID, field.TypeInt))
 	if ps := _u.mutation.predicates; len(ps) > 0 {
 		_spec.Predicate = func(selector *sql.Selector) {
@@ -209,6 +391,51 @@ func (_u *AISettingUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.AddedMaxTokens(); ok {
 		_spec.AddField(aisetting.FieldMaxTokens, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.IssueAnalysisRetryCount(); ok {
+		_spec.SetField(aisetting.FieldIssueAnalysisRetryCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedIssueAnalysisRetryCount(); ok {
+		_spec.AddField(aisetting.FieldIssueAnalysisRetryCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.IssueAnalysisContextBudgetBytes(); ok {
+		_spec.SetField(aisetting.FieldIssueAnalysisContextBudgetBytes, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedIssueAnalysisContextBudgetBytes(); ok {
+		_spec.AddField(aisetting.FieldIssueAnalysisContextBudgetBytes, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.IssueAnalysisHistoryRetentionDays(); ok {
+		_spec.SetField(aisetting.FieldIssueAnalysisHistoryRetentionDays, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedIssueAnalysisHistoryRetentionDays(); ok {
+		_spec.AddField(aisetting.FieldIssueAnalysisHistoryRetentionDays, field.TypeInt, value)
+	}
+	if _u.mutation.IssueAnalysisHistoryRetentionDaysCleared() {
+		_spec.ClearField(aisetting.FieldIssueAnalysisHistoryRetentionDays, field.TypeInt)
+	}
+	if value, ok := _u.mutation.IssueAnalysisMaxOutputTokens(); ok {
+		_spec.SetField(aisetting.FieldIssueAnalysisMaxOutputTokens, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedIssueAnalysisMaxOutputTokens(); ok {
+		_spec.AddField(aisetting.FieldIssueAnalysisMaxOutputTokens, field.TypeInt64, value)
+	}
+	if _u.mutation.IssueAnalysisMaxOutputTokensCleared() {
+		_spec.ClearField(aisetting.FieldIssueAnalysisMaxOutputTokens, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.IssueAnalysisConnectTimeoutSeconds(); ok {
+		_spec.SetField(aisetting.FieldIssueAnalysisConnectTimeoutSeconds, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedIssueAnalysisConnectTimeoutSeconds(); ok {
+		_spec.AddField(aisetting.FieldIssueAnalysisConnectTimeoutSeconds, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.IssueAnalysisTotalTimeoutSeconds(); ok {
+		_spec.SetField(aisetting.FieldIssueAnalysisTotalTimeoutSeconds, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedIssueAnalysisTotalTimeoutSeconds(); ok {
+		_spec.AddField(aisetting.FieldIssueAnalysisTotalTimeoutSeconds, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.ProviderSettings(); ok {
+		_spec.SetField(aisetting.FieldProviderSettings, field.TypeJSON, value)
 	}
 	if value, ok := _u.mutation.UpdatedAt(); ok {
 		_spec.SetField(aisetting.FieldUpdatedAt, field.TypeTime, value)
@@ -327,6 +554,150 @@ func (_u *AISettingUpdateOne) AddMaxTokens(v int) *AISettingUpdateOne {
 	return _u
 }
 
+// SetIssueAnalysisRetryCount sets the "issue_analysis_retry_count" field.
+func (_u *AISettingUpdateOne) SetIssueAnalysisRetryCount(v int) *AISettingUpdateOne {
+	_u.mutation.ResetIssueAnalysisRetryCount()
+	_u.mutation.SetIssueAnalysisRetryCount(v)
+	return _u
+}
+
+// SetNillableIssueAnalysisRetryCount sets the "issue_analysis_retry_count" field if the given value is not nil.
+func (_u *AISettingUpdateOne) SetNillableIssueAnalysisRetryCount(v *int) *AISettingUpdateOne {
+	if v != nil {
+		_u.SetIssueAnalysisRetryCount(*v)
+	}
+	return _u
+}
+
+// AddIssueAnalysisRetryCount adds value to the "issue_analysis_retry_count" field.
+func (_u *AISettingUpdateOne) AddIssueAnalysisRetryCount(v int) *AISettingUpdateOne {
+	_u.mutation.AddIssueAnalysisRetryCount(v)
+	return _u
+}
+
+// SetIssueAnalysisContextBudgetBytes sets the "issue_analysis_context_budget_bytes" field.
+func (_u *AISettingUpdateOne) SetIssueAnalysisContextBudgetBytes(v int) *AISettingUpdateOne {
+	_u.mutation.ResetIssueAnalysisContextBudgetBytes()
+	_u.mutation.SetIssueAnalysisContextBudgetBytes(v)
+	return _u
+}
+
+// SetNillableIssueAnalysisContextBudgetBytes sets the "issue_analysis_context_budget_bytes" field if the given value is not nil.
+func (_u *AISettingUpdateOne) SetNillableIssueAnalysisContextBudgetBytes(v *int) *AISettingUpdateOne {
+	if v != nil {
+		_u.SetIssueAnalysisContextBudgetBytes(*v)
+	}
+	return _u
+}
+
+// AddIssueAnalysisContextBudgetBytes adds value to the "issue_analysis_context_budget_bytes" field.
+func (_u *AISettingUpdateOne) AddIssueAnalysisContextBudgetBytes(v int) *AISettingUpdateOne {
+	_u.mutation.AddIssueAnalysisContextBudgetBytes(v)
+	return _u
+}
+
+// SetIssueAnalysisHistoryRetentionDays sets the "issue_analysis_history_retention_days" field.
+func (_u *AISettingUpdateOne) SetIssueAnalysisHistoryRetentionDays(v int) *AISettingUpdateOne {
+	_u.mutation.ResetIssueAnalysisHistoryRetentionDays()
+	_u.mutation.SetIssueAnalysisHistoryRetentionDays(v)
+	return _u
+}
+
+// SetNillableIssueAnalysisHistoryRetentionDays sets the "issue_analysis_history_retention_days" field if the given value is not nil.
+func (_u *AISettingUpdateOne) SetNillableIssueAnalysisHistoryRetentionDays(v *int) *AISettingUpdateOne {
+	if v != nil {
+		_u.SetIssueAnalysisHistoryRetentionDays(*v)
+	}
+	return _u
+}
+
+// AddIssueAnalysisHistoryRetentionDays adds value to the "issue_analysis_history_retention_days" field.
+func (_u *AISettingUpdateOne) AddIssueAnalysisHistoryRetentionDays(v int) *AISettingUpdateOne {
+	_u.mutation.AddIssueAnalysisHistoryRetentionDays(v)
+	return _u
+}
+
+// ClearIssueAnalysisHistoryRetentionDays clears the value of the "issue_analysis_history_retention_days" field.
+func (_u *AISettingUpdateOne) ClearIssueAnalysisHistoryRetentionDays() *AISettingUpdateOne {
+	_u.mutation.ClearIssueAnalysisHistoryRetentionDays()
+	return _u
+}
+
+// SetIssueAnalysisMaxOutputTokens sets the "issue_analysis_max_output_tokens" field.
+func (_u *AISettingUpdateOne) SetIssueAnalysisMaxOutputTokens(v int64) *AISettingUpdateOne {
+	_u.mutation.ResetIssueAnalysisMaxOutputTokens()
+	_u.mutation.SetIssueAnalysisMaxOutputTokens(v)
+	return _u
+}
+
+// SetNillableIssueAnalysisMaxOutputTokens sets the "issue_analysis_max_output_tokens" field if the given value is not nil.
+func (_u *AISettingUpdateOne) SetNillableIssueAnalysisMaxOutputTokens(v *int64) *AISettingUpdateOne {
+	if v != nil {
+		_u.SetIssueAnalysisMaxOutputTokens(*v)
+	}
+	return _u
+}
+
+// AddIssueAnalysisMaxOutputTokens adds value to the "issue_analysis_max_output_tokens" field.
+func (_u *AISettingUpdateOne) AddIssueAnalysisMaxOutputTokens(v int64) *AISettingUpdateOne {
+	_u.mutation.AddIssueAnalysisMaxOutputTokens(v)
+	return _u
+}
+
+// ClearIssueAnalysisMaxOutputTokens clears the value of the "issue_analysis_max_output_tokens" field.
+func (_u *AISettingUpdateOne) ClearIssueAnalysisMaxOutputTokens() *AISettingUpdateOne {
+	_u.mutation.ClearIssueAnalysisMaxOutputTokens()
+	return _u
+}
+
+// SetIssueAnalysisConnectTimeoutSeconds sets the "issue_analysis_connect_timeout_seconds" field.
+func (_u *AISettingUpdateOne) SetIssueAnalysisConnectTimeoutSeconds(v int) *AISettingUpdateOne {
+	_u.mutation.ResetIssueAnalysisConnectTimeoutSeconds()
+	_u.mutation.SetIssueAnalysisConnectTimeoutSeconds(v)
+	return _u
+}
+
+// SetNillableIssueAnalysisConnectTimeoutSeconds sets the "issue_analysis_connect_timeout_seconds" field if the given value is not nil.
+func (_u *AISettingUpdateOne) SetNillableIssueAnalysisConnectTimeoutSeconds(v *int) *AISettingUpdateOne {
+	if v != nil {
+		_u.SetIssueAnalysisConnectTimeoutSeconds(*v)
+	}
+	return _u
+}
+
+// AddIssueAnalysisConnectTimeoutSeconds adds value to the "issue_analysis_connect_timeout_seconds" field.
+func (_u *AISettingUpdateOne) AddIssueAnalysisConnectTimeoutSeconds(v int) *AISettingUpdateOne {
+	_u.mutation.AddIssueAnalysisConnectTimeoutSeconds(v)
+	return _u
+}
+
+// SetIssueAnalysisTotalTimeoutSeconds sets the "issue_analysis_total_timeout_seconds" field.
+func (_u *AISettingUpdateOne) SetIssueAnalysisTotalTimeoutSeconds(v int) *AISettingUpdateOne {
+	_u.mutation.ResetIssueAnalysisTotalTimeoutSeconds()
+	_u.mutation.SetIssueAnalysisTotalTimeoutSeconds(v)
+	return _u
+}
+
+// SetNillableIssueAnalysisTotalTimeoutSeconds sets the "issue_analysis_total_timeout_seconds" field if the given value is not nil.
+func (_u *AISettingUpdateOne) SetNillableIssueAnalysisTotalTimeoutSeconds(v *int) *AISettingUpdateOne {
+	if v != nil {
+		_u.SetIssueAnalysisTotalTimeoutSeconds(*v)
+	}
+	return _u
+}
+
+// AddIssueAnalysisTotalTimeoutSeconds adds value to the "issue_analysis_total_timeout_seconds" field.
+func (_u *AISettingUpdateOne) AddIssueAnalysisTotalTimeoutSeconds(v int) *AISettingUpdateOne {
+	_u.mutation.AddIssueAnalysisTotalTimeoutSeconds(v)
+	return _u
+}
+
+// SetProviderSettings sets the "provider_settings" field.
+func (_u *AISettingUpdateOne) SetProviderSettings(v map[string]interface{}) *AISettingUpdateOne {
+	_u.mutation.SetProviderSettings(v)
+	return _u
+}
+
 // SetUpdatedAt sets the "updated_at" field.
 func (_u *AISettingUpdateOne) SetUpdatedAt(v time.Time) *AISettingUpdateOne {
 	_u.mutation.SetUpdatedAt(v)
@@ -401,7 +772,45 @@ func (_u *AISettingUpdateOne) defaults() {
 	}
 }
 
+// check runs all checks and user-defined validators on the builder.
+func (_u *AISettingUpdateOne) check() error {
+	if v, ok := _u.mutation.IssueAnalysisRetryCount(); ok {
+		if err := aisetting.IssueAnalysisRetryCountValidator(v); err != nil {
+			return &ValidationError{Name: "issue_analysis_retry_count", err: fmt.Errorf(`ent: validator failed for field "AISetting.issue_analysis_retry_count": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.IssueAnalysisContextBudgetBytes(); ok {
+		if err := aisetting.IssueAnalysisContextBudgetBytesValidator(v); err != nil {
+			return &ValidationError{Name: "issue_analysis_context_budget_bytes", err: fmt.Errorf(`ent: validator failed for field "AISetting.issue_analysis_context_budget_bytes": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.IssueAnalysisHistoryRetentionDays(); ok {
+		if err := aisetting.IssueAnalysisHistoryRetentionDaysValidator(v); err != nil {
+			return &ValidationError{Name: "issue_analysis_history_retention_days", err: fmt.Errorf(`ent: validator failed for field "AISetting.issue_analysis_history_retention_days": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.IssueAnalysisMaxOutputTokens(); ok {
+		if err := aisetting.IssueAnalysisMaxOutputTokensValidator(v); err != nil {
+			return &ValidationError{Name: "issue_analysis_max_output_tokens", err: fmt.Errorf(`ent: validator failed for field "AISetting.issue_analysis_max_output_tokens": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.IssueAnalysisConnectTimeoutSeconds(); ok {
+		if err := aisetting.IssueAnalysisConnectTimeoutSecondsValidator(v); err != nil {
+			return &ValidationError{Name: "issue_analysis_connect_timeout_seconds", err: fmt.Errorf(`ent: validator failed for field "AISetting.issue_analysis_connect_timeout_seconds": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.IssueAnalysisTotalTimeoutSeconds(); ok {
+		if err := aisetting.IssueAnalysisTotalTimeoutSecondsValidator(v); err != nil {
+			return &ValidationError{Name: "issue_analysis_total_timeout_seconds", err: fmt.Errorf(`ent: validator failed for field "AISetting.issue_analysis_total_timeout_seconds": %w`, err)}
+		}
+	}
+	return nil
+}
+
 func (_u *AISettingUpdateOne) sqlSave(ctx context.Context) (_node *AISetting, err error) {
+	if err := _u.check(); err != nil {
+		return _node, err
+	}
 	_spec := sqlgraph.NewUpdateSpec(aisetting.Table, aisetting.Columns, sqlgraph.NewFieldSpec(aisetting.FieldID, field.TypeInt))
 	id, ok := _u.mutation.ID()
 	if !ok {
@@ -447,6 +856,51 @@ func (_u *AISettingUpdateOne) sqlSave(ctx context.Context) (_node *AISetting, er
 	}
 	if value, ok := _u.mutation.AddedMaxTokens(); ok {
 		_spec.AddField(aisetting.FieldMaxTokens, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.IssueAnalysisRetryCount(); ok {
+		_spec.SetField(aisetting.FieldIssueAnalysisRetryCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedIssueAnalysisRetryCount(); ok {
+		_spec.AddField(aisetting.FieldIssueAnalysisRetryCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.IssueAnalysisContextBudgetBytes(); ok {
+		_spec.SetField(aisetting.FieldIssueAnalysisContextBudgetBytes, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedIssueAnalysisContextBudgetBytes(); ok {
+		_spec.AddField(aisetting.FieldIssueAnalysisContextBudgetBytes, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.IssueAnalysisHistoryRetentionDays(); ok {
+		_spec.SetField(aisetting.FieldIssueAnalysisHistoryRetentionDays, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedIssueAnalysisHistoryRetentionDays(); ok {
+		_spec.AddField(aisetting.FieldIssueAnalysisHistoryRetentionDays, field.TypeInt, value)
+	}
+	if _u.mutation.IssueAnalysisHistoryRetentionDaysCleared() {
+		_spec.ClearField(aisetting.FieldIssueAnalysisHistoryRetentionDays, field.TypeInt)
+	}
+	if value, ok := _u.mutation.IssueAnalysisMaxOutputTokens(); ok {
+		_spec.SetField(aisetting.FieldIssueAnalysisMaxOutputTokens, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedIssueAnalysisMaxOutputTokens(); ok {
+		_spec.AddField(aisetting.FieldIssueAnalysisMaxOutputTokens, field.TypeInt64, value)
+	}
+	if _u.mutation.IssueAnalysisMaxOutputTokensCleared() {
+		_spec.ClearField(aisetting.FieldIssueAnalysisMaxOutputTokens, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.IssueAnalysisConnectTimeoutSeconds(); ok {
+		_spec.SetField(aisetting.FieldIssueAnalysisConnectTimeoutSeconds, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedIssueAnalysisConnectTimeoutSeconds(); ok {
+		_spec.AddField(aisetting.FieldIssueAnalysisConnectTimeoutSeconds, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.IssueAnalysisTotalTimeoutSeconds(); ok {
+		_spec.SetField(aisetting.FieldIssueAnalysisTotalTimeoutSeconds, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedIssueAnalysisTotalTimeoutSeconds(); ok {
+		_spec.AddField(aisetting.FieldIssueAnalysisTotalTimeoutSeconds, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.ProviderSettings(); ok {
+		_spec.SetField(aisetting.FieldProviderSettings, field.TypeJSON, value)
 	}
 	if value, ok := _u.mutation.UpdatedAt(); ok {
 		_spec.SetField(aisetting.FieldUpdatedAt, field.TypeTime, value)

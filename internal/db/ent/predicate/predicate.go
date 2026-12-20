@@ -6,6 +6,12 @@ import (
 	"entgo.io/ent/dialect/sql"
 )
 
+// AIAgent is the predicate function for aiagent builders.
+type AIAgent func(*sql.Selector)
+
+// AIAgentToken is the predicate function for aiagenttoken builders.
+type AIAgentToken func(*sql.Selector)
+
 // AISetting is the predicate function for aisetting builders.
 type AISetting func(*sql.Selector)
 
@@ -24,6 +30,21 @@ type InhibitionRule func(*sql.Selector)
 // Issue is the predicate function for issue builders.
 type Issue func(*sql.Selector)
 
+// IssueAIAttempt is the predicate function for issueaiattempt builders.
+type IssueAIAttempt func(*sql.Selector)
+
+// IssueAIAttemptEvent is the predicate function for issueaiattemptevent builders.
+type IssueAIAttemptEvent func(*sql.Selector)
+
+// IssueAIContextSnapshot is the predicate function for issueaicontextsnapshot builders.
+type IssueAIContextSnapshot func(*sql.Selector)
+
+// IssueAIJob is the predicate function for issueaijob builders.
+type IssueAIJob func(*sql.Selector)
+
+// IssueAIJobRequest is the predicate function for issueaijobrequest builders.
+type IssueAIJobRequest func(*sql.Selector)
+
 // IssueLifecycleEvent is the predicate function for issuelifecycleevent builders.
 type IssueLifecycleEvent func(*sql.Selector)
 
@@ -38,6 +59,9 @@ type ProfileMeta func(*sql.Selector)
 
 // Project is the predicate function for project builders.
 type Project func(*sql.Selector)
+
+// ProjectAIConfig is the predicate function for projectaiconfig builders.
+type ProjectAIConfig func(*sql.Selector)
 
 // ProjectAPIToken is the predicate function for projectapitoken builders.
 type ProjectAPIToken func(*sql.Selector)

@@ -12,17 +12,25 @@ import (
 	"entgo.io/ent"
 	"entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqlgraph"
+	"github.com/eimsound/lazy-observe/internal/db/ent/aiagent"
+	"github.com/eimsound/lazy-observe/internal/db/ent/aiagenttoken"
 	"github.com/eimsound/lazy-observe/internal/db/ent/aisetting"
 	"github.com/eimsound/lazy-observe/internal/db/ent/alertevent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/alertrule"
 	"github.com/eimsound/lazy-observe/internal/db/ent/auditevent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/inhibitionrule"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issue"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattempt"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattemptevent"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaicontextsnapshot"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijob"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijobrequest"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issuelifecycleevent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/notificationchannel"
 	"github.com/eimsound/lazy-observe/internal/db/ent/platformkeyfingerprint"
 	"github.com/eimsound/lazy-observe/internal/db/ent/profilemeta"
 	"github.com/eimsound/lazy-observe/internal/db/ent/project"
+	"github.com/eimsound/lazy-observe/internal/db/ent/projectaiconfig"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectalertconfig"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectapitoken"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectmember"
@@ -98,17 +106,25 @@ var (
 func checkColumn(t, c string) error {
 	initCheck.Do(func() {
 		columnCheck = sql.NewColumnCheck(map[string]func(string) bool{
+			aiagent.Table:                aiagent.ValidColumn,
+			aiagenttoken.Table:           aiagenttoken.ValidColumn,
 			aisetting.Table:              aisetting.ValidColumn,
 			alertevent.Table:             alertevent.ValidColumn,
 			alertrule.Table:              alertrule.ValidColumn,
 			auditevent.Table:             auditevent.ValidColumn,
 			inhibitionrule.Table:         inhibitionrule.ValidColumn,
 			issue.Table:                  issue.ValidColumn,
+			issueaiattempt.Table:         issueaiattempt.ValidColumn,
+			issueaiattemptevent.Table:    issueaiattemptevent.ValidColumn,
+			issueaicontextsnapshot.Table: issueaicontextsnapshot.ValidColumn,
+			issueaijob.Table:             issueaijob.ValidColumn,
+			issueaijobrequest.Table:      issueaijobrequest.ValidColumn,
 			issuelifecycleevent.Table:    issuelifecycleevent.ValidColumn,
 			notificationchannel.Table:    notificationchannel.ValidColumn,
 			platformkeyfingerprint.Table: platformkeyfingerprint.ValidColumn,
 			profilemeta.Table:            profilemeta.ValidColumn,
 			project.Table:                project.ValidColumn,
+			projectaiconfig.Table:        projectaiconfig.ValidColumn,
 			projectapitoken.Table:        projectapitoken.ValidColumn,
 			projectalertconfig.Table:     projectalertconfig.ValidColumn,
 			projectmember.Table:          projectmember.ValidColumn,

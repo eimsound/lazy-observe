@@ -42,10 +42,18 @@ const (
 	FieldAiAnalysis = "ai_analysis"
 	// FieldAiAnalysisAt holds the string denoting the ai_analysis_at field in the database.
 	FieldAiAnalysisAt = "ai_analysis_at"
+	// FieldAiAnalysisJobID holds the string denoting the ai_analysis_job_id field in the database.
+	FieldAiAnalysisJobID = "ai_analysis_job_id"
 	// FieldProjectID holds the string denoting the project_id field in the database.
 	FieldProjectID = "project_id"
 	// EdgeProject holds the string denoting the project edge name in mutations.
 	EdgeProject = "project"
+	// EdgeAiJobs holds the string denoting the ai_jobs edge name in mutations.
+	EdgeAiJobs = "ai_jobs"
+	// EdgeAiJobRequests holds the string denoting the ai_job_requests edge name in mutations.
+	EdgeAiJobRequests = "ai_job_requests"
+	// EdgeAiAnalysisJob holds the string denoting the ai_analysis_job edge name in mutations.
+	EdgeAiAnalysisJob = "ai_analysis_job"
 	// Table holds the table name of the issue in the database.
 	Table = "issues"
 	// ProjectTable is the table that holds the project relation/edge.
@@ -55,6 +63,27 @@ const (
 	ProjectInverseTable = "projects"
 	// ProjectColumn is the table column denoting the project relation/edge.
 	ProjectColumn = "project_id"
+	// AiJobsTable is the table that holds the ai_jobs relation/edge.
+	AiJobsTable = "issue_ai_jobs"
+	// AiJobsInverseTable is the table name for the IssueAIJob entity.
+	// It exists in this package in order to avoid circular dependency with the "issueaijob" package.
+	AiJobsInverseTable = "issue_ai_jobs"
+	// AiJobsColumn is the table column denoting the ai_jobs relation/edge.
+	AiJobsColumn = "issue_id"
+	// AiJobRequestsTable is the table that holds the ai_job_requests relation/edge.
+	AiJobRequestsTable = "issue_ai_job_requests"
+	// AiJobRequestsInverseTable is the table name for the IssueAIJobRequest entity.
+	// It exists in this package in order to avoid circular dependency with the "issueaijobrequest" package.
+	AiJobRequestsInverseTable = "issue_ai_job_requests"
+	// AiJobRequestsColumn is the table column denoting the ai_job_requests relation/edge.
+	AiJobRequestsColumn = "issue_id"
+	// AiAnalysisJobTable is the table that holds the ai_analysis_job relation/edge.
+	AiAnalysisJobTable = "issues"
+	// AiAnalysisJobInverseTable is the table name for the IssueAIJob entity.
+	// It exists in this package in order to avoid circular dependency with the "issueaijob" package.
+	AiAnalysisJobInverseTable = "issue_ai_jobs"
+	// AiAnalysisJobColumn is the table column denoting the ai_analysis_job relation/edge.
+	AiAnalysisJobColumn = "ai_analysis_job_id"
 )
 
 // Columns holds all SQL columns for issue fields.
@@ -74,6 +103,7 @@ var Columns = []string{
 	FieldLastEventID,
 	FieldAiAnalysis,
 	FieldAiAnalysisAt,
+	FieldAiAnalysisJobID,
 	FieldProjectID,
 }
 
@@ -204,6 +234,11 @@ func ByAiAnalysisAt(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldAiAnalysisAt, opts...).ToFunc()
 }
 
+// ByAiAnalysisJobID orders the results by the ai_analysis_job_id field.
+func ByAiAnalysisJobID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldAiAnalysisJobID, opts...).ToFunc()
+}
+
 // ByProjectID orders the results by the project_id field.
 func ByProjectID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldProjectID, opts...).ToFunc()
@@ -215,10 +250,66 @@ func ByProjectField(field string, opts ...sql.OrderTermOption) OrderOption {
 		sqlgraph.OrderByNeighborTerms(s, newProjectStep(), sql.OrderByField(field, opts...))
 	}
 }
+
+// ByAiJobsCount orders the results by ai_jobs count.
+func ByAiJobsCount(opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborsCount(s, newAiJobsStep(), opts...)
+	}
+}
+
+// ByAiJobs orders the results by ai_jobs terms.
+func ByAiJobs(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newAiJobsStep(), append([]sql.OrderTerm{term}, terms...)...)
+	}
+}
+
+// ByAiJobRequestsCount orders the results by ai_job_requests count.
+func ByAiJobRequestsCount(opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborsCount(s, newAiJobRequestsStep(), opts...)
+	}
+}
+
+// ByAiJobRequests orders the results by ai_job_requests terms.
+func ByAiJobRequests(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newAiJobRequestsStep(), append([]sql.OrderTerm{term}, terms...)...)
+	}
+}
+
+// ByAiAnalysisJobField orders the results by ai_analysis_job field.
+func ByAiAnalysisJobField(field string, opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newAiAnalysisJobStep(), sql.OrderByField(field, opts...))
+	}
+}
 func newProjectStep() *sqlgraph.Step {
 	return sqlgraph.NewStep(
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(ProjectInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.M2O, true, ProjectTable, ProjectColumn),
+	)
+}
+func newAiJobsStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(AiJobsInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.O2M, false, AiJobsTable, AiJobsColumn),
+	)
+}
+func newAiJobRequestsStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(AiJobRequestsInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.O2M, false, AiJobRequestsTable, AiJobRequestsColumn),
+	)
+}
+func newAiAnalysisJobStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(AiAnalysisJobInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.M2O, false, AiAnalysisJobTable, AiAnalysisJobColumn),
 	)
 }

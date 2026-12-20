@@ -12,6 +12,8 @@ import (
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issue"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijob"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijobrequest"
 	"github.com/eimsound/lazy-observe/internal/db/ent/predicate"
 	"github.com/eimsound/lazy-observe/internal/db/ent/project"
 )
@@ -256,6 +258,26 @@ func (_u *IssueUpdate) ClearAiAnalysisAt() *IssueUpdate {
 	return _u
 }
 
+// SetAiAnalysisJobID sets the "ai_analysis_job_id" field.
+func (_u *IssueUpdate) SetAiAnalysisJobID(v int) *IssueUpdate {
+	_u.mutation.SetAiAnalysisJobID(v)
+	return _u
+}
+
+// SetNillableAiAnalysisJobID sets the "ai_analysis_job_id" field if the given value is not nil.
+func (_u *IssueUpdate) SetNillableAiAnalysisJobID(v *int) *IssueUpdate {
+	if v != nil {
+		_u.SetAiAnalysisJobID(*v)
+	}
+	return _u
+}
+
+// ClearAiAnalysisJobID clears the value of the "ai_analysis_job_id" field.
+func (_u *IssueUpdate) ClearAiAnalysisJobID() *IssueUpdate {
+	_u.mutation.ClearAiAnalysisJobID()
+	return _u
+}
+
 // SetProjectID sets the "project_id" field.
 func (_u *IssueUpdate) SetProjectID(v int) *IssueUpdate {
 	_u.mutation.SetProjectID(v)
@@ -275,6 +297,41 @@ func (_u *IssueUpdate) SetProject(v *Project) *IssueUpdate {
 	return _u.SetProjectID(v.ID)
 }
 
+// AddAiJobIDs adds the "ai_jobs" edge to the IssueAIJob entity by IDs.
+func (_u *IssueUpdate) AddAiJobIDs(ids ...int) *IssueUpdate {
+	_u.mutation.AddAiJobIDs(ids...)
+	return _u
+}
+
+// AddAiJobs adds the "ai_jobs" edges to the IssueAIJob entity.
+func (_u *IssueUpdate) AddAiJobs(v ...*IssueAIJob) *IssueUpdate {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddAiJobIDs(ids...)
+}
+
+// AddAiJobRequestIDs adds the "ai_job_requests" edge to the IssueAIJobRequest entity by IDs.
+func (_u *IssueUpdate) AddAiJobRequestIDs(ids ...int) *IssueUpdate {
+	_u.mutation.AddAiJobRequestIDs(ids...)
+	return _u
+}
+
+// AddAiJobRequests adds the "ai_job_requests" edges to the IssueAIJobRequest entity.
+func (_u *IssueUpdate) AddAiJobRequests(v ...*IssueAIJobRequest) *IssueUpdate {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddAiJobRequestIDs(ids...)
+}
+
+// SetAiAnalysisJob sets the "ai_analysis_job" edge to the IssueAIJob entity.
+func (_u *IssueUpdate) SetAiAnalysisJob(v *IssueAIJob) *IssueUpdate {
+	return _u.SetAiAnalysisJobID(v.ID)
+}
+
 // Mutation returns the IssueMutation object of the builder.
 func (_u *IssueUpdate) Mutation() *IssueMutation {
 	return _u.mutation
@@ -283,6 +340,54 @@ func (_u *IssueUpdate) Mutation() *IssueMutation {
 // ClearProject clears the "project" edge to the Project entity.
 func (_u *IssueUpdate) ClearProject() *IssueUpdate {
 	_u.mutation.ClearProject()
+	return _u
+}
+
+// ClearAiJobs clears all "ai_jobs" edges to the IssueAIJob entity.
+func (_u *IssueUpdate) ClearAiJobs() *IssueUpdate {
+	_u.mutation.ClearAiJobs()
+	return _u
+}
+
+// RemoveAiJobIDs removes the "ai_jobs" edge to IssueAIJob entities by IDs.
+func (_u *IssueUpdate) RemoveAiJobIDs(ids ...int) *IssueUpdate {
+	_u.mutation.RemoveAiJobIDs(ids...)
+	return _u
+}
+
+// RemoveAiJobs removes "ai_jobs" edges to IssueAIJob entities.
+func (_u *IssueUpdate) RemoveAiJobs(v ...*IssueAIJob) *IssueUpdate {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveAiJobIDs(ids...)
+}
+
+// ClearAiJobRequests clears all "ai_job_requests" edges to the IssueAIJobRequest entity.
+func (_u *IssueUpdate) ClearAiJobRequests() *IssueUpdate {
+	_u.mutation.ClearAiJobRequests()
+	return _u
+}
+
+// RemoveAiJobRequestIDs removes the "ai_job_requests" edge to IssueAIJobRequest entities by IDs.
+func (_u *IssueUpdate) RemoveAiJobRequestIDs(ids ...int) *IssueUpdate {
+	_u.mutation.RemoveAiJobRequestIDs(ids...)
+	return _u
+}
+
+// RemoveAiJobRequests removes "ai_job_requests" edges to IssueAIJobRequest entities.
+func (_u *IssueUpdate) RemoveAiJobRequests(v ...*IssueAIJobRequest) *IssueUpdate {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveAiJobRequestIDs(ids...)
+}
+
+// ClearAiAnalysisJob clears the "ai_analysis_job" edge to the IssueAIJob entity.
+func (_u *IssueUpdate) ClearAiAnalysisJob() *IssueUpdate {
+	_u.mutation.ClearAiAnalysisJob()
 	return _u
 }
 
@@ -440,6 +545,125 @@ func (_u *IssueUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(project.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.AiJobsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   issue.AiJobsTable,
+			Columns: []string{issue.AiJobsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(issueaijob.FieldID, field.TypeInt),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedAiJobsIDs(); len(nodes) > 0 && !_u.mutation.AiJobsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   issue.AiJobsTable,
+			Columns: []string{issue.AiJobsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(issueaijob.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.AiJobsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   issue.AiJobsTable,
+			Columns: []string{issue.AiJobsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(issueaijob.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.AiJobRequestsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   issue.AiJobRequestsTable,
+			Columns: []string{issue.AiJobRequestsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(issueaijobrequest.FieldID, field.TypeInt),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedAiJobRequestsIDs(); len(nodes) > 0 && !_u.mutation.AiJobRequestsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   issue.AiJobRequestsTable,
+			Columns: []string{issue.AiJobRequestsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(issueaijobrequest.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.AiJobRequestsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   issue.AiJobRequestsTable,
+			Columns: []string{issue.AiJobRequestsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(issueaijobrequest.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.AiAnalysisJobCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2O,
+			Inverse: false,
+			Table:   issue.AiAnalysisJobTable,
+			Columns: []string{issue.AiAnalysisJobColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(issueaijob.FieldID, field.TypeInt),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.AiAnalysisJobIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2O,
+			Inverse: false,
+			Table:   issue.AiAnalysisJobTable,
+			Columns: []string{issue.AiAnalysisJobColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(issueaijob.FieldID, field.TypeInt),
 			},
 		}
 		for _, k := range nodes {
@@ -694,6 +918,26 @@ func (_u *IssueUpdateOne) ClearAiAnalysisAt() *IssueUpdateOne {
 	return _u
 }
 
+// SetAiAnalysisJobID sets the "ai_analysis_job_id" field.
+func (_u *IssueUpdateOne) SetAiAnalysisJobID(v int) *IssueUpdateOne {
+	_u.mutation.SetAiAnalysisJobID(v)
+	return _u
+}
+
+// SetNillableAiAnalysisJobID sets the "ai_analysis_job_id" field if the given value is not nil.
+func (_u *IssueUpdateOne) SetNillableAiAnalysisJobID(v *int) *IssueUpdateOne {
+	if v != nil {
+		_u.SetAiAnalysisJobID(*v)
+	}
+	return _u
+}
+
+// ClearAiAnalysisJobID clears the value of the "ai_analysis_job_id" field.
+func (_u *IssueUpdateOne) ClearAiAnalysisJobID() *IssueUpdateOne {
+	_u.mutation.ClearAiAnalysisJobID()
+	return _u
+}
+
 // SetProjectID sets the "project_id" field.
 func (_u *IssueUpdateOne) SetProjectID(v int) *IssueUpdateOne {
 	_u.mutation.SetProjectID(v)
@@ -713,6 +957,41 @@ func (_u *IssueUpdateOne) SetProject(v *Project) *IssueUpdateOne {
 	return _u.SetProjectID(v.ID)
 }
 
+// AddAiJobIDs adds the "ai_jobs" edge to the IssueAIJob entity by IDs.
+func (_u *IssueUpdateOne) AddAiJobIDs(ids ...int) *IssueUpdateOne {
+	_u.mutation.AddAiJobIDs(ids...)
+	return _u
+}
+
+// AddAiJobs adds the "ai_jobs" edges to the IssueAIJob entity.
+func (_u *IssueUpdateOne) AddAiJobs(v ...*IssueAIJob) *IssueUpdateOne {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddAiJobIDs(ids...)
+}
+
+// AddAiJobRequestIDs adds the "ai_job_requests" edge to the IssueAIJobRequest entity by IDs.
+func (_u *IssueUpdateOne) AddAiJobRequestIDs(ids ...int) *IssueUpdateOne {
+	_u.mutation.AddAiJobRequestIDs(ids...)
+	return _u
+}
+
+// AddAiJobRequests adds the "ai_job_requests" edges to the IssueAIJobRequest entity.
+func (_u *IssueUpdateOne) AddAiJobRequests(v ...*IssueAIJobRequest) *IssueUpdateOne {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddAiJobRequestIDs(ids...)
+}
+
+// SetAiAnalysisJob sets the "ai_analysis_job" edge to the IssueAIJob entity.
+func (_u *IssueUpdateOne) SetAiAnalysisJob(v *IssueAIJob) *IssueUpdateOne {
+	return _u.SetAiAnalysisJobID(v.ID)
+}
+
 // Mutation returns the IssueMutation object of the builder.
 func (_u *IssueUpdateOne) Mutation() *IssueMutation {
 	return _u.mutation
@@ -721,6 +1000,54 @@ func (_u *IssueUpdateOne) Mutation() *IssueMutation {
 // ClearProject clears the "project" edge to the Project entity.
 func (_u *IssueUpdateOne) ClearProject() *IssueUpdateOne {
 	_u.mutation.ClearProject()
+	return _u
+}
+
+// ClearAiJobs clears all "ai_jobs" edges to the IssueAIJob entity.
+func (_u *IssueUpdateOne) ClearAiJobs() *IssueUpdateOne {
+	_u.mutation.ClearAiJobs()
+	return _u
+}
+
+// RemoveAiJobIDs removes the "ai_jobs" edge to IssueAIJob entities by IDs.
+func (_u *IssueUpdateOne) RemoveAiJobIDs(ids ...int) *IssueUpdateOne {
+	_u.mutation.RemoveAiJobIDs(ids...)
+	return _u
+}
+
+// RemoveAiJobs removes "ai_jobs" edges to IssueAIJob entities.
+func (_u *IssueUpdateOne) RemoveAiJobs(v ...*IssueAIJob) *IssueUpdateOne {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveAiJobIDs(ids...)
+}
+
+// ClearAiJobRequests clears all "ai_job_requests" edges to the IssueAIJobRequest entity.
+func (_u *IssueUpdateOne) ClearAiJobRequests() *IssueUpdateOne {
+	_u.mutation.ClearAiJobRequests()
+	return _u
+}
+
+// RemoveAiJobRequestIDs removes the "ai_job_requests" edge to IssueAIJobRequest entities by IDs.
+func (_u *IssueUpdateOne) RemoveAiJobRequestIDs(ids ...int) *IssueUpdateOne {
+	_u.mutation.RemoveAiJobRequestIDs(ids...)
+	return _u
+}
+
+// RemoveAiJobRequests removes "ai_job_requests" edges to IssueAIJobRequest entities.
+func (_u *IssueUpdateOne) RemoveAiJobRequests(v ...*IssueAIJobRequest) *IssueUpdateOne {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveAiJobRequestIDs(ids...)
+}
+
+// ClearAiAnalysisJob clears the "ai_analysis_job" edge to the IssueAIJob entity.
+func (_u *IssueUpdateOne) ClearAiAnalysisJob() *IssueUpdateOne {
+	_u.mutation.ClearAiAnalysisJob()
 	return _u
 }
 
@@ -908,6 +1235,125 @@ func (_u *IssueUpdateOne) sqlSave(ctx context.Context) (_node *Issue, err error)
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(project.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.AiJobsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   issue.AiJobsTable,
+			Columns: []string{issue.AiJobsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(issueaijob.FieldID, field.TypeInt),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedAiJobsIDs(); len(nodes) > 0 && !_u.mutation.AiJobsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   issue.AiJobsTable,
+			Columns: []string{issue.AiJobsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(issueaijob.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.AiJobsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   issue.AiJobsTable,
+			Columns: []string{issue.AiJobsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(issueaijob.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.AiJobRequestsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   issue.AiJobRequestsTable,
+			Columns: []string{issue.AiJobRequestsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(issueaijobrequest.FieldID, field.TypeInt),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedAiJobRequestsIDs(); len(nodes) > 0 && !_u.mutation.AiJobRequestsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   issue.AiJobRequestsTable,
+			Columns: []string{issue.AiJobRequestsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(issueaijobrequest.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.AiJobRequestsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   issue.AiJobRequestsTable,
+			Columns: []string{issue.AiJobRequestsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(issueaijobrequest.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.AiAnalysisJobCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2O,
+			Inverse: false,
+			Table:   issue.AiAnalysisJobTable,
+			Columns: []string{issue.AiAnalysisJobColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(issueaijob.FieldID, field.TypeInt),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.AiAnalysisJobIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2O,
+			Inverse: false,
+			Table:   issue.AiAnalysisJobTable,
+			Columns: []string{issue.AiAnalysisJobColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(issueaijob.FieldID, field.TypeInt),
 			},
 		}
 		for _, k := range nodes {

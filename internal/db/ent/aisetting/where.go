@@ -84,6 +84,36 @@ func MaxTokens(v int) predicate.AISetting {
 	return predicate.AISetting(sql.FieldEQ(FieldMaxTokens, v))
 }
 
+// IssueAnalysisRetryCount applies equality check predicate on the "issue_analysis_retry_count" field. It's identical to IssueAnalysisRetryCountEQ.
+func IssueAnalysisRetryCount(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldEQ(FieldIssueAnalysisRetryCount, v))
+}
+
+// IssueAnalysisContextBudgetBytes applies equality check predicate on the "issue_analysis_context_budget_bytes" field. It's identical to IssueAnalysisContextBudgetBytesEQ.
+func IssueAnalysisContextBudgetBytes(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldEQ(FieldIssueAnalysisContextBudgetBytes, v))
+}
+
+// IssueAnalysisHistoryRetentionDays applies equality check predicate on the "issue_analysis_history_retention_days" field. It's identical to IssueAnalysisHistoryRetentionDaysEQ.
+func IssueAnalysisHistoryRetentionDays(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldEQ(FieldIssueAnalysisHistoryRetentionDays, v))
+}
+
+// IssueAnalysisMaxOutputTokens applies equality check predicate on the "issue_analysis_max_output_tokens" field. It's identical to IssueAnalysisMaxOutputTokensEQ.
+func IssueAnalysisMaxOutputTokens(v int64) predicate.AISetting {
+	return predicate.AISetting(sql.FieldEQ(FieldIssueAnalysisMaxOutputTokens, v))
+}
+
+// IssueAnalysisConnectTimeoutSeconds applies equality check predicate on the "issue_analysis_connect_timeout_seconds" field. It's identical to IssueAnalysisConnectTimeoutSecondsEQ.
+func IssueAnalysisConnectTimeoutSeconds(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldEQ(FieldIssueAnalysisConnectTimeoutSeconds, v))
+}
+
+// IssueAnalysisTotalTimeoutSeconds applies equality check predicate on the "issue_analysis_total_timeout_seconds" field. It's identical to IssueAnalysisTotalTimeoutSecondsEQ.
+func IssueAnalysisTotalTimeoutSeconds(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldEQ(FieldIssueAnalysisTotalTimeoutSeconds, v))
+}
+
 // UpdatedAt applies equality check predicate on the "updated_at" field. It's identical to UpdatedAtEQ.
 func UpdatedAt(v time.Time) predicate.AISetting {
 	return predicate.AISetting(sql.FieldEQ(FieldUpdatedAt, v))
@@ -402,6 +432,266 @@ func MaxTokensLT(v int) predicate.AISetting {
 // MaxTokensLTE applies the LTE predicate on the "max_tokens" field.
 func MaxTokensLTE(v int) predicate.AISetting {
 	return predicate.AISetting(sql.FieldLTE(FieldMaxTokens, v))
+}
+
+// IssueAnalysisRetryCountEQ applies the EQ predicate on the "issue_analysis_retry_count" field.
+func IssueAnalysisRetryCountEQ(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldEQ(FieldIssueAnalysisRetryCount, v))
+}
+
+// IssueAnalysisRetryCountNEQ applies the NEQ predicate on the "issue_analysis_retry_count" field.
+func IssueAnalysisRetryCountNEQ(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldNEQ(FieldIssueAnalysisRetryCount, v))
+}
+
+// IssueAnalysisRetryCountIn applies the In predicate on the "issue_analysis_retry_count" field.
+func IssueAnalysisRetryCountIn(vs ...int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldIn(FieldIssueAnalysisRetryCount, vs...))
+}
+
+// IssueAnalysisRetryCountNotIn applies the NotIn predicate on the "issue_analysis_retry_count" field.
+func IssueAnalysisRetryCountNotIn(vs ...int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldNotIn(FieldIssueAnalysisRetryCount, vs...))
+}
+
+// IssueAnalysisRetryCountGT applies the GT predicate on the "issue_analysis_retry_count" field.
+func IssueAnalysisRetryCountGT(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldGT(FieldIssueAnalysisRetryCount, v))
+}
+
+// IssueAnalysisRetryCountGTE applies the GTE predicate on the "issue_analysis_retry_count" field.
+func IssueAnalysisRetryCountGTE(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldGTE(FieldIssueAnalysisRetryCount, v))
+}
+
+// IssueAnalysisRetryCountLT applies the LT predicate on the "issue_analysis_retry_count" field.
+func IssueAnalysisRetryCountLT(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldLT(FieldIssueAnalysisRetryCount, v))
+}
+
+// IssueAnalysisRetryCountLTE applies the LTE predicate on the "issue_analysis_retry_count" field.
+func IssueAnalysisRetryCountLTE(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldLTE(FieldIssueAnalysisRetryCount, v))
+}
+
+// IssueAnalysisContextBudgetBytesEQ applies the EQ predicate on the "issue_analysis_context_budget_bytes" field.
+func IssueAnalysisContextBudgetBytesEQ(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldEQ(FieldIssueAnalysisContextBudgetBytes, v))
+}
+
+// IssueAnalysisContextBudgetBytesNEQ applies the NEQ predicate on the "issue_analysis_context_budget_bytes" field.
+func IssueAnalysisContextBudgetBytesNEQ(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldNEQ(FieldIssueAnalysisContextBudgetBytes, v))
+}
+
+// IssueAnalysisContextBudgetBytesIn applies the In predicate on the "issue_analysis_context_budget_bytes" field.
+func IssueAnalysisContextBudgetBytesIn(vs ...int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldIn(FieldIssueAnalysisContextBudgetBytes, vs...))
+}
+
+// IssueAnalysisContextBudgetBytesNotIn applies the NotIn predicate on the "issue_analysis_context_budget_bytes" field.
+func IssueAnalysisContextBudgetBytesNotIn(vs ...int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldNotIn(FieldIssueAnalysisContextBudgetBytes, vs...))
+}
+
+// IssueAnalysisContextBudgetBytesGT applies the GT predicate on the "issue_analysis_context_budget_bytes" field.
+func IssueAnalysisContextBudgetBytesGT(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldGT(FieldIssueAnalysisContextBudgetBytes, v))
+}
+
+// IssueAnalysisContextBudgetBytesGTE applies the GTE predicate on the "issue_analysis_context_budget_bytes" field.
+func IssueAnalysisContextBudgetBytesGTE(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldGTE(FieldIssueAnalysisContextBudgetBytes, v))
+}
+
+// IssueAnalysisContextBudgetBytesLT applies the LT predicate on the "issue_analysis_context_budget_bytes" field.
+func IssueAnalysisContextBudgetBytesLT(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldLT(FieldIssueAnalysisContextBudgetBytes, v))
+}
+
+// IssueAnalysisContextBudgetBytesLTE applies the LTE predicate on the "issue_analysis_context_budget_bytes" field.
+func IssueAnalysisContextBudgetBytesLTE(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldLTE(FieldIssueAnalysisContextBudgetBytes, v))
+}
+
+// IssueAnalysisHistoryRetentionDaysEQ applies the EQ predicate on the "issue_analysis_history_retention_days" field.
+func IssueAnalysisHistoryRetentionDaysEQ(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldEQ(FieldIssueAnalysisHistoryRetentionDays, v))
+}
+
+// IssueAnalysisHistoryRetentionDaysNEQ applies the NEQ predicate on the "issue_analysis_history_retention_days" field.
+func IssueAnalysisHistoryRetentionDaysNEQ(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldNEQ(FieldIssueAnalysisHistoryRetentionDays, v))
+}
+
+// IssueAnalysisHistoryRetentionDaysIn applies the In predicate on the "issue_analysis_history_retention_days" field.
+func IssueAnalysisHistoryRetentionDaysIn(vs ...int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldIn(FieldIssueAnalysisHistoryRetentionDays, vs...))
+}
+
+// IssueAnalysisHistoryRetentionDaysNotIn applies the NotIn predicate on the "issue_analysis_history_retention_days" field.
+func IssueAnalysisHistoryRetentionDaysNotIn(vs ...int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldNotIn(FieldIssueAnalysisHistoryRetentionDays, vs...))
+}
+
+// IssueAnalysisHistoryRetentionDaysGT applies the GT predicate on the "issue_analysis_history_retention_days" field.
+func IssueAnalysisHistoryRetentionDaysGT(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldGT(FieldIssueAnalysisHistoryRetentionDays, v))
+}
+
+// IssueAnalysisHistoryRetentionDaysGTE applies the GTE predicate on the "issue_analysis_history_retention_days" field.
+func IssueAnalysisHistoryRetentionDaysGTE(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldGTE(FieldIssueAnalysisHistoryRetentionDays, v))
+}
+
+// IssueAnalysisHistoryRetentionDaysLT applies the LT predicate on the "issue_analysis_history_retention_days" field.
+func IssueAnalysisHistoryRetentionDaysLT(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldLT(FieldIssueAnalysisHistoryRetentionDays, v))
+}
+
+// IssueAnalysisHistoryRetentionDaysLTE applies the LTE predicate on the "issue_analysis_history_retention_days" field.
+func IssueAnalysisHistoryRetentionDaysLTE(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldLTE(FieldIssueAnalysisHistoryRetentionDays, v))
+}
+
+// IssueAnalysisHistoryRetentionDaysIsNil applies the IsNil predicate on the "issue_analysis_history_retention_days" field.
+func IssueAnalysisHistoryRetentionDaysIsNil() predicate.AISetting {
+	return predicate.AISetting(sql.FieldIsNull(FieldIssueAnalysisHistoryRetentionDays))
+}
+
+// IssueAnalysisHistoryRetentionDaysNotNil applies the NotNil predicate on the "issue_analysis_history_retention_days" field.
+func IssueAnalysisHistoryRetentionDaysNotNil() predicate.AISetting {
+	return predicate.AISetting(sql.FieldNotNull(FieldIssueAnalysisHistoryRetentionDays))
+}
+
+// IssueAnalysisMaxOutputTokensEQ applies the EQ predicate on the "issue_analysis_max_output_tokens" field.
+func IssueAnalysisMaxOutputTokensEQ(v int64) predicate.AISetting {
+	return predicate.AISetting(sql.FieldEQ(FieldIssueAnalysisMaxOutputTokens, v))
+}
+
+// IssueAnalysisMaxOutputTokensNEQ applies the NEQ predicate on the "issue_analysis_max_output_tokens" field.
+func IssueAnalysisMaxOutputTokensNEQ(v int64) predicate.AISetting {
+	return predicate.AISetting(sql.FieldNEQ(FieldIssueAnalysisMaxOutputTokens, v))
+}
+
+// IssueAnalysisMaxOutputTokensIn applies the In predicate on the "issue_analysis_max_output_tokens" field.
+func IssueAnalysisMaxOutputTokensIn(vs ...int64) predicate.AISetting {
+	return predicate.AISetting(sql.FieldIn(FieldIssueAnalysisMaxOutputTokens, vs...))
+}
+
+// IssueAnalysisMaxOutputTokensNotIn applies the NotIn predicate on the "issue_analysis_max_output_tokens" field.
+func IssueAnalysisMaxOutputTokensNotIn(vs ...int64) predicate.AISetting {
+	return predicate.AISetting(sql.FieldNotIn(FieldIssueAnalysisMaxOutputTokens, vs...))
+}
+
+// IssueAnalysisMaxOutputTokensGT applies the GT predicate on the "issue_analysis_max_output_tokens" field.
+func IssueAnalysisMaxOutputTokensGT(v int64) predicate.AISetting {
+	return predicate.AISetting(sql.FieldGT(FieldIssueAnalysisMaxOutputTokens, v))
+}
+
+// IssueAnalysisMaxOutputTokensGTE applies the GTE predicate on the "issue_analysis_max_output_tokens" field.
+func IssueAnalysisMaxOutputTokensGTE(v int64) predicate.AISetting {
+	return predicate.AISetting(sql.FieldGTE(FieldIssueAnalysisMaxOutputTokens, v))
+}
+
+// IssueAnalysisMaxOutputTokensLT applies the LT predicate on the "issue_analysis_max_output_tokens" field.
+func IssueAnalysisMaxOutputTokensLT(v int64) predicate.AISetting {
+	return predicate.AISetting(sql.FieldLT(FieldIssueAnalysisMaxOutputTokens, v))
+}
+
+// IssueAnalysisMaxOutputTokensLTE applies the LTE predicate on the "issue_analysis_max_output_tokens" field.
+func IssueAnalysisMaxOutputTokensLTE(v int64) predicate.AISetting {
+	return predicate.AISetting(sql.FieldLTE(FieldIssueAnalysisMaxOutputTokens, v))
+}
+
+// IssueAnalysisMaxOutputTokensIsNil applies the IsNil predicate on the "issue_analysis_max_output_tokens" field.
+func IssueAnalysisMaxOutputTokensIsNil() predicate.AISetting {
+	return predicate.AISetting(sql.FieldIsNull(FieldIssueAnalysisMaxOutputTokens))
+}
+
+// IssueAnalysisMaxOutputTokensNotNil applies the NotNil predicate on the "issue_analysis_max_output_tokens" field.
+func IssueAnalysisMaxOutputTokensNotNil() predicate.AISetting {
+	return predicate.AISetting(sql.FieldNotNull(FieldIssueAnalysisMaxOutputTokens))
+}
+
+// IssueAnalysisConnectTimeoutSecondsEQ applies the EQ predicate on the "issue_analysis_connect_timeout_seconds" field.
+func IssueAnalysisConnectTimeoutSecondsEQ(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldEQ(FieldIssueAnalysisConnectTimeoutSeconds, v))
+}
+
+// IssueAnalysisConnectTimeoutSecondsNEQ applies the NEQ predicate on the "issue_analysis_connect_timeout_seconds" field.
+func IssueAnalysisConnectTimeoutSecondsNEQ(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldNEQ(FieldIssueAnalysisConnectTimeoutSeconds, v))
+}
+
+// IssueAnalysisConnectTimeoutSecondsIn applies the In predicate on the "issue_analysis_connect_timeout_seconds" field.
+func IssueAnalysisConnectTimeoutSecondsIn(vs ...int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldIn(FieldIssueAnalysisConnectTimeoutSeconds, vs...))
+}
+
+// IssueAnalysisConnectTimeoutSecondsNotIn applies the NotIn predicate on the "issue_analysis_connect_timeout_seconds" field.
+func IssueAnalysisConnectTimeoutSecondsNotIn(vs ...int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldNotIn(FieldIssueAnalysisConnectTimeoutSeconds, vs...))
+}
+
+// IssueAnalysisConnectTimeoutSecondsGT applies the GT predicate on the "issue_analysis_connect_timeout_seconds" field.
+func IssueAnalysisConnectTimeoutSecondsGT(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldGT(FieldIssueAnalysisConnectTimeoutSeconds, v))
+}
+
+// IssueAnalysisConnectTimeoutSecondsGTE applies the GTE predicate on the "issue_analysis_connect_timeout_seconds" field.
+func IssueAnalysisConnectTimeoutSecondsGTE(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldGTE(FieldIssueAnalysisConnectTimeoutSeconds, v))
+}
+
+// IssueAnalysisConnectTimeoutSecondsLT applies the LT predicate on the "issue_analysis_connect_timeout_seconds" field.
+func IssueAnalysisConnectTimeoutSecondsLT(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldLT(FieldIssueAnalysisConnectTimeoutSeconds, v))
+}
+
+// IssueAnalysisConnectTimeoutSecondsLTE applies the LTE predicate on the "issue_analysis_connect_timeout_seconds" field.
+func IssueAnalysisConnectTimeoutSecondsLTE(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldLTE(FieldIssueAnalysisConnectTimeoutSeconds, v))
+}
+
+// IssueAnalysisTotalTimeoutSecondsEQ applies the EQ predicate on the "issue_analysis_total_timeout_seconds" field.
+func IssueAnalysisTotalTimeoutSecondsEQ(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldEQ(FieldIssueAnalysisTotalTimeoutSeconds, v))
+}
+
+// IssueAnalysisTotalTimeoutSecondsNEQ applies the NEQ predicate on the "issue_analysis_total_timeout_seconds" field.
+func IssueAnalysisTotalTimeoutSecondsNEQ(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldNEQ(FieldIssueAnalysisTotalTimeoutSeconds, v))
+}
+
+// IssueAnalysisTotalTimeoutSecondsIn applies the In predicate on the "issue_analysis_total_timeout_seconds" field.
+func IssueAnalysisTotalTimeoutSecondsIn(vs ...int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldIn(FieldIssueAnalysisTotalTimeoutSeconds, vs...))
+}
+
+// IssueAnalysisTotalTimeoutSecondsNotIn applies the NotIn predicate on the "issue_analysis_total_timeout_seconds" field.
+func IssueAnalysisTotalTimeoutSecondsNotIn(vs ...int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldNotIn(FieldIssueAnalysisTotalTimeoutSeconds, vs...))
+}
+
+// IssueAnalysisTotalTimeoutSecondsGT applies the GT predicate on the "issue_analysis_total_timeout_seconds" field.
+func IssueAnalysisTotalTimeoutSecondsGT(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldGT(FieldIssueAnalysisTotalTimeoutSeconds, v))
+}
+
+// IssueAnalysisTotalTimeoutSecondsGTE applies the GTE predicate on the "issue_analysis_total_timeout_seconds" field.
+func IssueAnalysisTotalTimeoutSecondsGTE(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldGTE(FieldIssueAnalysisTotalTimeoutSeconds, v))
+}
+
+// IssueAnalysisTotalTimeoutSecondsLT applies the LT predicate on the "issue_analysis_total_timeout_seconds" field.
+func IssueAnalysisTotalTimeoutSecondsLT(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldLT(FieldIssueAnalysisTotalTimeoutSeconds, v))
+}
+
+// IssueAnalysisTotalTimeoutSecondsLTE applies the LTE predicate on the "issue_analysis_total_timeout_seconds" field.
+func IssueAnalysisTotalTimeoutSecondsLTE(v int) predicate.AISetting {
+	return predicate.AISetting(sql.FieldLTE(FieldIssueAnalysisTotalTimeoutSeconds, v))
 }
 
 // UpdatedAtEQ applies the EQ predicate on the "updated_at" field.

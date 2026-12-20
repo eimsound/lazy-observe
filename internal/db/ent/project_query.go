@@ -15,11 +15,14 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/alertrule"
 	"github.com/eimsound/lazy-observe/internal/db/ent/inhibitionrule"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issue"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijob"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijobrequest"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issuelifecycleevent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/notificationchannel"
 	"github.com/eimsound/lazy-observe/internal/db/ent/predicate"
 	"github.com/eimsound/lazy-observe/internal/db/ent/profilemeta"
 	"github.com/eimsound/lazy-observe/internal/db/ent/project"
+	"github.com/eimsound/lazy-observe/internal/db/ent/projectaiconfig"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectalertconfig"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectapitoken"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectmember"
@@ -51,6 +54,9 @@ type ProjectQuery struct {
 	withReplaySegments        *ReplaySegmentQuery
 	withSourceMapArtifacts    *SourceMapArtifactQuery
 	withAlertConfig           *ProjectAlertConfigQuery
+	withAiConfig              *ProjectAIConfigQuery
+	withIssueAiJobs           *IssueAIJobQuery
+	withIssueAiJobRequests    *IssueAIJobRequestQuery
 	withScrapeTargets         *ScrapeTargetQuery
 	withProfileMetas          *ProfileMetaQuery
 	withTelemetryInbox        *TelemetryInboxQuery
@@ -328,6 +334,72 @@ func (_q *ProjectQuery) QueryAlertConfig() *ProjectAlertConfigQuery {
 			sqlgraph.From(project.Table, project.FieldID, selector),
 			sqlgraph.To(projectalertconfig.Table, projectalertconfig.FieldID),
 			sqlgraph.Edge(sqlgraph.O2O, false, project.AlertConfigTable, project.AlertConfigColumn),
+		)
+		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
+		return fromU, nil
+	}
+	return query
+}
+
+// QueryAiConfig chains the current query on the "ai_config" edge.
+func (_q *ProjectQuery) QueryAiConfig() *ProjectAIConfigQuery {
+	query := (&ProjectAIConfigClient{config: _q.config}).Query()
+	query.path = func(ctx context.Context) (fromU *sql.Selector, err error) {
+		if err := _q.prepareQuery(ctx); err != nil {
+			return nil, err
+		}
+		selector := _q.sqlQuery(ctx)
+		if err := selector.Err(); err != nil {
+			return nil, err
+		}
+		step := sqlgraph.NewStep(
+			sqlgraph.From(project.Table, project.FieldID, selector),
+			sqlgraph.To(projectaiconfig.Table, projectaiconfig.FieldID),
+			sqlgraph.Edge(sqlgraph.O2O, false, project.AiConfigTable, project.AiConfigColumn),
+		)
+		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
+		return fromU, nil
+	}
+	return query
+}
+
+// QueryIssueAiJobs chains the current query on the "issue_ai_jobs" edge.
+func (_q *ProjectQuery) QueryIssueAiJobs() *IssueAIJobQuery {
+	query := (&IssueAIJobClient{config: _q.config}).Query()
+	query.path = func(ctx context.Context) (fromU *sql.Selector, err error) {
+		if err := _q.prepareQuery(ctx); err != nil {
+			return nil, err
+		}
+		selector := _q.sqlQuery(ctx)
+		if err := selector.Err(); err != nil {
+			return nil, err
+		}
+		step := sqlgraph.NewStep(
+			sqlgraph.From(project.Table, project.FieldID, selector),
+			sqlgraph.To(issueaijob.Table, issueaijob.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, project.IssueAiJobsTable, project.IssueAiJobsColumn),
+		)
+		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
+		return fromU, nil
+	}
+	return query
+}
+
+// QueryIssueAiJobRequests chains the current query on the "issue_ai_job_requests" edge.
+func (_q *ProjectQuery) QueryIssueAiJobRequests() *IssueAIJobRequestQuery {
+	query := (&IssueAIJobRequestClient{config: _q.config}).Query()
+	query.path = func(ctx context.Context) (fromU *sql.Selector, err error) {
+		if err := _q.prepareQuery(ctx); err != nil {
+			return nil, err
+		}
+		selector := _q.sqlQuery(ctx)
+		if err := selector.Err(); err != nil {
+			return nil, err
+		}
+		step := sqlgraph.NewStep(
+			sqlgraph.From(project.Table, project.FieldID, selector),
+			sqlgraph.To(issueaijobrequest.Table, issueaijobrequest.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, project.IssueAiJobRequestsTable, project.IssueAiJobRequestsColumn),
 		)
 		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
 		return fromU, nil
@@ -670,6 +742,9 @@ func (_q *ProjectQuery) Clone() *ProjectQuery {
 		withReplaySegments:        _q.withReplaySegments.Clone(),
 		withSourceMapArtifacts:    _q.withSourceMapArtifacts.Clone(),
 		withAlertConfig:           _q.withAlertConfig.Clone(),
+		withAiConfig:              _q.withAiConfig.Clone(),
+		withIssueAiJobs:           _q.withIssueAiJobs.Clone(),
+		withIssueAiJobRequests:    _q.withIssueAiJobRequests.Clone(),
 		withScrapeTargets:         _q.withScrapeTargets.Clone(),
 		withProfileMetas:          _q.withProfileMetas.Clone(),
 		withTelemetryInbox:        _q.withTelemetryInbox.Clone(),
@@ -800,6 +875,39 @@ func (_q *ProjectQuery) WithAlertConfig(opts ...func(*ProjectAlertConfigQuery)) 
 		opt(query)
 	}
 	_q.withAlertConfig = query
+	return _q
+}
+
+// WithAiConfig tells the query-builder to eager-load the nodes that are connected to
+// the "ai_config" edge. The optional arguments are used to configure the query builder of the edge.
+func (_q *ProjectQuery) WithAiConfig(opts ...func(*ProjectAIConfigQuery)) *ProjectQuery {
+	query := (&ProjectAIConfigClient{config: _q.config}).Query()
+	for _, opt := range opts {
+		opt(query)
+	}
+	_q.withAiConfig = query
+	return _q
+}
+
+// WithIssueAiJobs tells the query-builder to eager-load the nodes that are connected to
+// the "issue_ai_jobs" edge. The optional arguments are used to configure the query builder of the edge.
+func (_q *ProjectQuery) WithIssueAiJobs(opts ...func(*IssueAIJobQuery)) *ProjectQuery {
+	query := (&IssueAIJobClient{config: _q.config}).Query()
+	for _, opt := range opts {
+		opt(query)
+	}
+	_q.withIssueAiJobs = query
+	return _q
+}
+
+// WithIssueAiJobRequests tells the query-builder to eager-load the nodes that are connected to
+// the "issue_ai_job_requests" edge. The optional arguments are used to configure the query builder of the edge.
+func (_q *ProjectQuery) WithIssueAiJobRequests(opts ...func(*IssueAIJobRequestQuery)) *ProjectQuery {
+	query := (&IssueAIJobRequestClient{config: _q.config}).Query()
+	for _, opt := range opts {
+		opt(query)
+	}
+	_q.withIssueAiJobRequests = query
 	return _q
 }
 
@@ -947,7 +1055,7 @@ func (_q *ProjectQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*Proj
 	var (
 		nodes       = []*Project{}
 		_spec       = _q.querySpec()
-		loadedTypes = [17]bool{
+		loadedTypes = [20]bool{
 			_q.withAPITokens != nil,
 			_q.withSourceMapUploadTokens != nil,
 			_q.withNotificationChannels != nil,
@@ -959,6 +1067,9 @@ func (_q *ProjectQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*Proj
 			_q.withReplaySegments != nil,
 			_q.withSourceMapArtifacts != nil,
 			_q.withAlertConfig != nil,
+			_q.withAiConfig != nil,
+			_q.withIssueAiJobs != nil,
+			_q.withIssueAiJobRequests != nil,
 			_q.withScrapeTargets != nil,
 			_q.withProfileMetas != nil,
 			_q.withTelemetryInbox != nil,
@@ -1064,6 +1175,28 @@ func (_q *ProjectQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*Proj
 	if query := _q.withAlertConfig; query != nil {
 		if err := _q.loadAlertConfig(ctx, query, nodes, nil,
 			func(n *Project, e *ProjectAlertConfig) { n.Edges.AlertConfig = e }); err != nil {
+			return nil, err
+		}
+	}
+	if query := _q.withAiConfig; query != nil {
+		if err := _q.loadAiConfig(ctx, query, nodes, nil,
+			func(n *Project, e *ProjectAIConfig) { n.Edges.AiConfig = e }); err != nil {
+			return nil, err
+		}
+	}
+	if query := _q.withIssueAiJobs; query != nil {
+		if err := _q.loadIssueAiJobs(ctx, query, nodes,
+			func(n *Project) { n.Edges.IssueAiJobs = []*IssueAIJob{} },
+			func(n *Project, e *IssueAIJob) { n.Edges.IssueAiJobs = append(n.Edges.IssueAiJobs, e) }); err != nil {
+			return nil, err
+		}
+	}
+	if query := _q.withIssueAiJobRequests; query != nil {
+		if err := _q.loadIssueAiJobRequests(ctx, query, nodes,
+			func(n *Project) { n.Edges.IssueAiJobRequests = []*IssueAIJobRequest{} },
+			func(n *Project, e *IssueAIJobRequest) {
+				n.Edges.IssueAiJobRequests = append(n.Edges.IssueAiJobRequests, e)
+			}); err != nil {
 			return nil, err
 		}
 	}
@@ -1428,6 +1561,93 @@ func (_q *ProjectQuery) loadAlertConfig(ctx context.Context, query *ProjectAlert
 	}
 	query.Where(predicate.ProjectAlertConfig(func(s *sql.Selector) {
 		s.Where(sql.InValues(s.C(project.AlertConfigColumn), fks...))
+	}))
+	neighbors, err := query.All(ctx)
+	if err != nil {
+		return err
+	}
+	for _, n := range neighbors {
+		fk := n.ProjectID
+		node, ok := nodeids[fk]
+		if !ok {
+			return fmt.Errorf(`unexpected referenced foreign-key "project_id" returned %v for node %v`, fk, n.ID)
+		}
+		assign(node, n)
+	}
+	return nil
+}
+func (_q *ProjectQuery) loadAiConfig(ctx context.Context, query *ProjectAIConfigQuery, nodes []*Project, init func(*Project), assign func(*Project, *ProjectAIConfig)) error {
+	fks := make([]driver.Value, 0, len(nodes))
+	nodeids := make(map[int]*Project)
+	for i := range nodes {
+		fks = append(fks, nodes[i].ID)
+		nodeids[nodes[i].ID] = nodes[i]
+	}
+	if len(query.ctx.Fields) > 0 {
+		query.ctx.AppendFieldOnce(projectaiconfig.FieldProjectID)
+	}
+	query.Where(predicate.ProjectAIConfig(func(s *sql.Selector) {
+		s.Where(sql.InValues(s.C(project.AiConfigColumn), fks...))
+	}))
+	neighbors, err := query.All(ctx)
+	if err != nil {
+		return err
+	}
+	for _, n := range neighbors {
+		fk := n.ProjectID
+		node, ok := nodeids[fk]
+		if !ok {
+			return fmt.Errorf(`unexpected referenced foreign-key "project_id" returned %v for node %v`, fk, n.ID)
+		}
+		assign(node, n)
+	}
+	return nil
+}
+func (_q *ProjectQuery) loadIssueAiJobs(ctx context.Context, query *IssueAIJobQuery, nodes []*Project, init func(*Project), assign func(*Project, *IssueAIJob)) error {
+	fks := make([]driver.Value, 0, len(nodes))
+	nodeids := make(map[int]*Project)
+	for i := range nodes {
+		fks = append(fks, nodes[i].ID)
+		nodeids[nodes[i].ID] = nodes[i]
+		if init != nil {
+			init(nodes[i])
+		}
+	}
+	if len(query.ctx.Fields) > 0 {
+		query.ctx.AppendFieldOnce(issueaijob.FieldProjectID)
+	}
+	query.Where(predicate.IssueAIJob(func(s *sql.Selector) {
+		s.Where(sql.InValues(s.C(project.IssueAiJobsColumn), fks...))
+	}))
+	neighbors, err := query.All(ctx)
+	if err != nil {
+		return err
+	}
+	for _, n := range neighbors {
+		fk := n.ProjectID
+		node, ok := nodeids[fk]
+		if !ok {
+			return fmt.Errorf(`unexpected referenced foreign-key "project_id" returned %v for node %v`, fk, n.ID)
+		}
+		assign(node, n)
+	}
+	return nil
+}
+func (_q *ProjectQuery) loadIssueAiJobRequests(ctx context.Context, query *IssueAIJobRequestQuery, nodes []*Project, init func(*Project), assign func(*Project, *IssueAIJobRequest)) error {
+	fks := make([]driver.Value, 0, len(nodes))
+	nodeids := make(map[int]*Project)
+	for i := range nodes {
+		fks = append(fks, nodes[i].ID)
+		nodeids[nodes[i].ID] = nodes[i]
+		if init != nil {
+			init(nodes[i])
+		}
+	}
+	if len(query.ctx.Fields) > 0 {
+		query.ctx.AppendFieldOnce(issueaijobrequest.FieldProjectID)
+	}
+	query.Where(predicate.IssueAIJobRequest(func(s *sql.Selector) {
+		s.Where(sql.InValues(s.C(project.IssueAiJobRequestsColumn), fks...))
 	}))
 	neighbors, err := query.All(ctx)
 	if err != nil {

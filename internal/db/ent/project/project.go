@@ -42,6 +42,12 @@ const (
 	EdgeSourceMapArtifacts = "source_map_artifacts"
 	// EdgeAlertConfig holds the string denoting the alert_config edge name in mutations.
 	EdgeAlertConfig = "alert_config"
+	// EdgeAiConfig holds the string denoting the ai_config edge name in mutations.
+	EdgeAiConfig = "ai_config"
+	// EdgeIssueAiJobs holds the string denoting the issue_ai_jobs edge name in mutations.
+	EdgeIssueAiJobs = "issue_ai_jobs"
+	// EdgeIssueAiJobRequests holds the string denoting the issue_ai_job_requests edge name in mutations.
+	EdgeIssueAiJobRequests = "issue_ai_job_requests"
 	// EdgeScrapeTargets holds the string denoting the scrape_targets edge name in mutations.
 	EdgeScrapeTargets = "scrape_targets"
 	// EdgeProfileMetas holds the string denoting the profile_metas edge name in mutations.
@@ -133,6 +139,27 @@ const (
 	AlertConfigInverseTable = "project_alert_configs"
 	// AlertConfigColumn is the table column denoting the alert_config relation/edge.
 	AlertConfigColumn = "project_id"
+	// AiConfigTable is the table that holds the ai_config relation/edge.
+	AiConfigTable = "project_ai_configs"
+	// AiConfigInverseTable is the table name for the ProjectAIConfig entity.
+	// It exists in this package in order to avoid circular dependency with the "projectaiconfig" package.
+	AiConfigInverseTable = "project_ai_configs"
+	// AiConfigColumn is the table column denoting the ai_config relation/edge.
+	AiConfigColumn = "project_id"
+	// IssueAiJobsTable is the table that holds the issue_ai_jobs relation/edge.
+	IssueAiJobsTable = "issue_ai_jobs"
+	// IssueAiJobsInverseTable is the table name for the IssueAIJob entity.
+	// It exists in this package in order to avoid circular dependency with the "issueaijob" package.
+	IssueAiJobsInverseTable = "issue_ai_jobs"
+	// IssueAiJobsColumn is the table column denoting the issue_ai_jobs relation/edge.
+	IssueAiJobsColumn = "project_id"
+	// IssueAiJobRequestsTable is the table that holds the issue_ai_job_requests relation/edge.
+	IssueAiJobRequestsTable = "issue_ai_job_requests"
+	// IssueAiJobRequestsInverseTable is the table name for the IssueAIJobRequest entity.
+	// It exists in this package in order to avoid circular dependency with the "issueaijobrequest" package.
+	IssueAiJobRequestsInverseTable = "issue_ai_job_requests"
+	// IssueAiJobRequestsColumn is the table column denoting the issue_ai_job_requests relation/edge.
+	IssueAiJobRequestsColumn = "project_id"
 	// ScrapeTargetsTable is the table that holds the scrape_targets relation/edge.
 	ScrapeTargetsTable = "scrape_targets"
 	// ScrapeTargetsInverseTable is the table name for the ScrapeTarget entity.
@@ -374,6 +401,41 @@ func ByAlertConfigField(field string, opts ...sql.OrderTermOption) OrderOption {
 	}
 }
 
+// ByAiConfigField orders the results by ai_config field.
+func ByAiConfigField(field string, opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newAiConfigStep(), sql.OrderByField(field, opts...))
+	}
+}
+
+// ByIssueAiJobsCount orders the results by issue_ai_jobs count.
+func ByIssueAiJobsCount(opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborsCount(s, newIssueAiJobsStep(), opts...)
+	}
+}
+
+// ByIssueAiJobs orders the results by issue_ai_jobs terms.
+func ByIssueAiJobs(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newIssueAiJobsStep(), append([]sql.OrderTerm{term}, terms...)...)
+	}
+}
+
+// ByIssueAiJobRequestsCount orders the results by issue_ai_job_requests count.
+func ByIssueAiJobRequestsCount(opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborsCount(s, newIssueAiJobRequestsStep(), opts...)
+	}
+}
+
+// ByIssueAiJobRequests orders the results by issue_ai_job_requests terms.
+func ByIssueAiJobRequests(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newIssueAiJobRequestsStep(), append([]sql.OrderTerm{term}, terms...)...)
+	}
+}
+
 // ByScrapeTargetsCount orders the results by scrape_targets count.
 func ByScrapeTargetsCount(opts ...sql.OrderTermOption) OrderOption {
 	return func(s *sql.Selector) {
@@ -532,6 +594,27 @@ func newAlertConfigStep() *sqlgraph.Step {
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(AlertConfigInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.O2O, false, AlertConfigTable, AlertConfigColumn),
+	)
+}
+func newAiConfigStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(AiConfigInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.O2O, false, AiConfigTable, AiConfigColumn),
+	)
+}
+func newIssueAiJobsStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(IssueAiJobsInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.O2M, false, IssueAiJobsTable, IssueAiJobsColumn),
+	)
+}
+func newIssueAiJobRequestsStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(IssueAiJobRequestsInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.O2M, false, IssueAiJobRequestsTable, IssueAiJobRequestsColumn),
 	)
 }
 func newScrapeTargetsStep() *sqlgraph.Step {

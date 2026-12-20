@@ -222,13 +222,18 @@ CREATE TABLE issues (
     last_event_id TEXT NOT NULL,
     ai_analysis JSON NULL,
     ai_analysis_at TIMESTAMP NULL,
+    ai_analysis_job_id INTEGER NULL,
     project_id INTEGER NOT NULL,
     CONSTRAINT issues_projects_issues
-        FOREIGN KEY (project_id) REFERENCES projects (id) ON DELETE NO ACTION
+        FOREIGN KEY (project_id) REFERENCES projects (id) ON DELETE NO ACTION,
+    CONSTRAINT issues_ai_analysis_job
+        FOREIGN KEY (ai_analysis_job_id) REFERENCES issue_ai_jobs (id) ON DELETE SET NULL
 );
 CREATE UNIQUE INDEX issues_project_fingerprint ON issues (project_id, fingerprint);
 CREATE INDEX issues_project_status_last_seen ON issues (project_id, status, last_seen);
 CREATE INDEX issues_status_last_seen ON issues (status, last_seen);
+CREATE INDEX issues_ai_analysis_job_id
+    ON issues (ai_analysis_job_id) WHERE ai_analysis_job_id IS NOT NULL;
 
 CREATE TABLE telemetry_inbox (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -533,6 +538,22 @@ CREATE TABLE ai_settings (
     model TEXT NOT NULL DEFAULT '',
     api_key_ciphertext TEXT NOT NULL DEFAULT '',
     max_tokens INTEGER NOT NULL DEFAULT 0,
+    issue_analysis_retry_count INTEGER NOT NULL DEFAULT 1
+        CHECK (issue_analysis_retry_count >= 0 AND issue_analysis_retry_count <= 5),
+    issue_analysis_context_budget_bytes INTEGER NOT NULL DEFAULT 24576
+        CHECK (issue_analysis_context_budget_bytes >= 4096 AND issue_analysis_context_budget_bytes <= 1048576),
+    issue_analysis_history_retention_days INTEGER NULL
+        CHECK (
+            issue_analysis_history_retention_days IS NULL
+            OR (issue_analysis_history_retention_days >= 1 AND issue_analysis_history_retention_days <= 365)
+        ),
+    issue_analysis_max_output_tokens INTEGER NULL
+        CHECK (issue_analysis_max_output_tokens IS NULL OR issue_analysis_max_output_tokens >= 1024),
+    issue_analysis_connect_timeout_seconds INTEGER NOT NULL DEFAULT 3
+        CHECK (issue_analysis_connect_timeout_seconds >= 1 AND issue_analysis_connect_timeout_seconds <= 60),
+    issue_analysis_total_timeout_seconds INTEGER NOT NULL DEFAULT 300
+        CHECK (issue_analysis_total_timeout_seconds >= 30 AND issue_analysis_total_timeout_seconds <= 3600),
+    provider_settings JSON NOT NULL DEFAULT '{}',
     updated_at TIMESTAMP NOT NULL,
     updated_by TEXT NOT NULL DEFAULT ''
 );
@@ -617,3 +638,200 @@ CREATE TABLE source_map_sweep_claims (
 );
 CREATE INDEX source_map_sweep_claims_expires_at
     ON source_map_sweep_claims (expires_at);
+
+CREATE TABLE project_ai_configs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL UNIQUE,
+    automatic_issue_analysis_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    automatic_daily_limit INTEGER NOT NULL DEFAULT 20 CHECK (automatic_daily_limit >= 0),
+    notify_on_automatic_analysis BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_at TIMESTAMP NOT NULL,
+    updated_by TEXT NOT NULL DEFAULT '',
+    CONSTRAINT project_ai_configs_project
+        FOREIGN KEY (project_id) REFERENCES projects (id) ON DELETE CASCADE
+);
+
+CREATE TABLE issue_ai_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL,
+    issue_id INTEGER NOT NULL,
+    trigger TEXT NOT NULL CHECK (trigger IN ('automatic', 'manual')),
+    requested_by TEXT NULL CHECK (requested_by IS NULL OR requested_by <> ''),
+    lifecycle_event_id INTEGER NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'running', 'succeeded', 'failed', 'cancelled')),
+    terminal_reason TEXT NULL CHECK (terminal_reason IS NULL OR terminal_reason <> ''),
+    context_cutoff_at TIMESTAMP NOT NULL,
+    max_attempts INTEGER NOT NULL CHECK (max_attempts >= 1),
+    context_budget_bytes INTEGER NOT NULL CHECK (context_budget_bytes > 0),
+    attempts_used INTEGER NOT NULL DEFAULT 0 CHECK (attempts_used >= 0),
+    prepare_failures INTEGER NOT NULL DEFAULT 0 CHECK (prepare_failures >= 0),
+    eligible_at TIMESTAMP NOT NULL,
+    claim_owner TEXT NULL CHECK (claim_owner IS NULL OR claim_owner <> ''),
+    claim_epoch INTEGER NOT NULL DEFAULT 0 CHECK (claim_epoch >= 0),
+    lease_until TIMESTAMP NULL,
+    completion_notice_state TEXT NULL CHECK (completion_notice_state IS NULL OR completion_notice_state IN ('pending', 'enqueued', 'skipped')),
+    created_at TIMESTAMP NOT NULL,
+    started_at TIMESTAMP NULL,
+    finished_at TIMESTAMP NULL,
+    updated_at TIMESTAMP NOT NULL,
+    CHECK (
+        (status = 'running' AND claim_owner IS NOT NULL AND lease_until IS NOT NULL AND claim_epoch > 0)
+        OR (status <> 'running' AND claim_owner IS NULL AND lease_until IS NULL)
+    ),
+    CHECK (
+        (status IN ('pending', 'running') AND finished_at IS NULL AND terminal_reason IS NULL)
+        OR (status = 'succeeded' AND finished_at IS NOT NULL AND terminal_reason IS NULL)
+        OR (status IN ('failed', 'cancelled') AND finished_at IS NOT NULL AND terminal_reason IS NOT NULL)
+    ),
+    CHECK (completion_notice_state IS NULL OR (status = 'succeeded' AND trigger = 'automatic')),
+    CONSTRAINT issue_ai_jobs_project
+        FOREIGN KEY (project_id) REFERENCES projects (id) ON DELETE CASCADE,
+    CONSTRAINT issue_ai_jobs_issue
+        FOREIGN KEY (issue_id) REFERENCES issues (id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX issue_ai_jobs_active_issue
+    ON issue_ai_jobs (issue_id) WHERE status IN ('pending', 'running');
+CREATE UNIQUE INDEX issue_ai_jobs_lifecycle_event_id
+    ON issue_ai_jobs (lifecycle_event_id) WHERE lifecycle_event_id IS NOT NULL;
+CREATE INDEX issue_ai_jobs_claim_due
+    ON issue_ai_jobs (status, eligible_at, created_at, id);
+CREATE INDEX issue_ai_jobs_status_lease_until
+    ON issue_ai_jobs (status, lease_until);
+CREATE INDEX issue_ai_jobs_project_trigger_created
+    ON issue_ai_jobs (project_id, trigger, created_at);
+CREATE INDEX issue_ai_jobs_issue_created
+    ON issue_ai_jobs (issue_id, created_at DESC, id DESC);
+CREATE INDEX issue_ai_jobs_status_finished
+    ON issue_ai_jobs (status, finished_at, id);
+CREATE INDEX issue_ai_jobs_completion_notice_pending
+    ON issue_ai_jobs (completion_notice_state, finished_at, id) WHERE completion_notice_state = 'pending';
+
+CREATE TABLE issue_ai_job_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL,
+    actor TEXT NOT NULL CHECK (actor <> ''),
+    idempotency_key TEXT NOT NULL CHECK (idempotency_key <> ''),
+    issue_id INTEGER NOT NULL,
+    job_id INTEGER NOT NULL,
+    coalesced BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMP NOT NULL,
+    CONSTRAINT issue_ai_job_requests_project
+        FOREIGN KEY (project_id) REFERENCES projects (id) ON DELETE CASCADE,
+    CONSTRAINT issue_ai_job_requests_issue
+        FOREIGN KEY (issue_id) REFERENCES issues (id) ON DELETE CASCADE,
+    CONSTRAINT issue_ai_job_requests_job
+        FOREIGN KEY (job_id) REFERENCES issue_ai_jobs (id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX issue_ai_job_requests_project_actor_key
+    ON issue_ai_job_requests (project_id, actor, idempotency_key);
+CREATE INDEX issue_ai_job_requests_job_id
+    ON issue_ai_job_requests (job_id);
+CREATE INDEX issue_ai_job_requests_issue_id
+    ON issue_ai_job_requests (issue_id);
+
+CREATE TABLE issue_ai_context_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER NOT NULL UNIQUE,
+    context_text TEXT NOT NULL CHECK (context_text <> ''),
+    digest TEXT NOT NULL CHECK (digest <> ''),
+    omission_manifest JSON NOT NULL,
+    context_bytes INTEGER NOT NULL CHECK (context_bytes > 0),
+    created_at TIMESTAMP NOT NULL,
+    CONSTRAINT issue_ai_context_snapshots_job
+        FOREIGN KEY (job_id) REFERENCES issue_ai_jobs (id) ON DELETE CASCADE
+);
+
+CREATE TABLE issue_ai_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER NOT NULL,
+    seq INTEGER NOT NULL CHECK (seq >= 1),
+    claim_epoch INTEGER NOT NULL CHECK (claim_epoch > 0),
+    status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'succeeded', 'failed', 'lease_lost', 'cancelled')),
+    error_class TEXT NULL CHECK (error_class IS NULL OR error_class <> ''),
+    error_message TEXT NULL CHECK (error_message IS NULL OR (error_message <> '' AND length(error_message) <= 4096)),
+    http_status INTEGER NULL CHECK (http_status IS NULL OR (http_status >= 100 AND http_status <= 999)),
+    system_prompt TEXT NOT NULL,
+    messages JSON NOT NULL,
+    model_params JSON NOT NULL,
+    provider TEXT NOT NULL CHECK (provider <> ''),
+    model TEXT NOT NULL CHECK (model <> ''),
+    thinking_config JSON NULL,
+    base_url TEXT NOT NULL CHECK (base_url <> ''),
+    protocol TEXT NOT NULL CHECK (protocol <> ''),
+    connect_timeout_seconds INTEGER NOT NULL CHECK (connect_timeout_seconds > 0),
+    total_timeout_seconds INTEGER NOT NULL CHECK (total_timeout_seconds > 0),
+    max_response_bytes INTEGER NOT NULL CHECK (max_response_bytes > 0),
+    response_content TEXT NULL,
+    response_reasoning TEXT NULL,
+    tool_calls JSON NULL,
+    raw_usage TEXT NULL,
+    input_tokens INTEGER NULL CHECK (input_tokens IS NULL OR input_tokens >= 0),
+    output_tokens INTEGER NULL CHECK (output_tokens IS NULL OR output_tokens >= 0),
+    total_tokens INTEGER NULL CHECK (total_tokens IS NULL OR total_tokens >= 0),
+    reasoning_tokens INTEGER NULL CHECK (reasoning_tokens IS NULL OR reasoning_tokens >= 0),
+    cache_read_tokens INTEGER NULL CHECK (cache_read_tokens IS NULL OR cache_read_tokens >= 0),
+    cache_creation_tokens INTEGER NULL CHECK (cache_creation_tokens IS NULL OR cache_creation_tokens >= 0),
+    provider_request_id TEXT NULL CHECK (provider_request_id IS NULL OR provider_request_id <> ''),
+    finish_reason TEXT NULL CHECK (finish_reason IS NULL OR finish_reason <> ''),
+    parse_error TEXT NULL CHECK (parse_error IS NULL OR parse_error <> ''),
+    events_incomplete BOOLEAN NOT NULL DEFAULT FALSE,
+    started_at TIMESTAMP NOT NULL,
+    finished_at TIMESTAMP NULL,
+    next_retry_at TIMESTAMP NULL,
+    CHECK (
+        (status = 'running' AND finished_at IS NULL AND error_class IS NULL)
+        OR (status = 'succeeded' AND finished_at IS NOT NULL AND error_class IS NULL)
+        OR (status = 'failed' AND finished_at IS NOT NULL AND error_class IS NOT NULL)
+        OR (status IN ('lease_lost', 'cancelled') AND finished_at IS NOT NULL)
+    ),
+    CONSTRAINT issue_ai_attempts_job
+        FOREIGN KEY (job_id) REFERENCES issue_ai_jobs (id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX issue_ai_attempts_job_seq
+    ON issue_ai_attempts (job_id, seq);
+CREATE UNIQUE INDEX issue_ai_attempts_job_claim_epoch
+    ON issue_ai_attempts (job_id, claim_epoch);
+
+CREATE TABLE issue_ai_attempt_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    attempt_id INTEGER NOT NULL,
+    seq INTEGER NOT NULL CHECK (seq >= 1),
+    kind TEXT NOT NULL CHECK (kind IN ('reasoning', 'content')),
+    data TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL,
+    CONSTRAINT issue_ai_attempt_events_attempt
+        FOREIGN KEY (attempt_id) REFERENCES issue_ai_attempts (id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX issue_ai_attempt_events_attempt_seq
+    ON issue_ai_attempt_events (attempt_id, seq);
+
+CREATE TABLE ai_agent_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL CHECK (name <> ''),
+    token_hash TEXT NOT NULL UNIQUE CHECK (token_hash <> ''),
+    prefix TEXT NOT NULL CHECK (prefix <> ''),
+    created_by TEXT NOT NULL CHECK (created_by <> ''),
+    created_at TIMESTAMP NOT NULL,
+    revoked_at TIMESTAMP NULL,
+    last_used_at TIMESTAMP NULL
+);
+
+CREATE TABLE ai_agents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    instance_id TEXT NOT NULL UNIQUE CHECK (instance_id <> ''),
+    token_id INTEGER NULL,
+    name TEXT NOT NULL CHECK (name <> ''),
+    mode TEXT NOT NULL CHECK (mode IN ('embedded', 'external')),
+    version TEXT NOT NULL CHECK (version <> ''),
+    protocol_version TEXT NOT NULL CHECK (protocol_version <> ''),
+    concurrency INTEGER NOT NULL CHECK (concurrency >= 1),
+    registered_at TIMESTAMP NOT NULL,
+    last_heartbeat_at TIMESTAMP NOT NULL,
+    CHECK (mode <> 'embedded' OR token_id IS NULL),
+    CONSTRAINT ai_agents_token
+        FOREIGN KEY (token_id) REFERENCES ai_agent_tokens (id) ON DELETE SET NULL
+);
+CREATE INDEX ai_agents_last_heartbeat_at
+    ON ai_agents (last_heartbeat_at);
+CREATE INDEX ai_agents_token_id
+    ON ai_agents (token_id) WHERE token_id IS NOT NULL;

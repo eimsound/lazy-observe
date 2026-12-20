@@ -13,10 +13,13 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/alertrule"
 	"github.com/eimsound/lazy-observe/internal/db/ent/inhibitionrule"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issue"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijob"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijobrequest"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issuelifecycleevent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/notificationchannel"
 	"github.com/eimsound/lazy-observe/internal/db/ent/profilemeta"
 	"github.com/eimsound/lazy-observe/internal/db/ent/project"
+	"github.com/eimsound/lazy-observe/internal/db/ent/projectaiconfig"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectalertconfig"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectapitoken"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectmember"
@@ -230,6 +233,55 @@ func (_c *ProjectCreate) SetNillableAlertConfigID(id *int) *ProjectCreate {
 // SetAlertConfig sets the "alert_config" edge to the ProjectAlertConfig entity.
 func (_c *ProjectCreate) SetAlertConfig(v *ProjectAlertConfig) *ProjectCreate {
 	return _c.SetAlertConfigID(v.ID)
+}
+
+// SetAiConfigID sets the "ai_config" edge to the ProjectAIConfig entity by ID.
+func (_c *ProjectCreate) SetAiConfigID(id int) *ProjectCreate {
+	_c.mutation.SetAiConfigID(id)
+	return _c
+}
+
+// SetNillableAiConfigID sets the "ai_config" edge to the ProjectAIConfig entity by ID if the given value is not nil.
+func (_c *ProjectCreate) SetNillableAiConfigID(id *int) *ProjectCreate {
+	if id != nil {
+		_c = _c.SetAiConfigID(*id)
+	}
+	return _c
+}
+
+// SetAiConfig sets the "ai_config" edge to the ProjectAIConfig entity.
+func (_c *ProjectCreate) SetAiConfig(v *ProjectAIConfig) *ProjectCreate {
+	return _c.SetAiConfigID(v.ID)
+}
+
+// AddIssueAiJobIDs adds the "issue_ai_jobs" edge to the IssueAIJob entity by IDs.
+func (_c *ProjectCreate) AddIssueAiJobIDs(ids ...int) *ProjectCreate {
+	_c.mutation.AddIssueAiJobIDs(ids...)
+	return _c
+}
+
+// AddIssueAiJobs adds the "issue_ai_jobs" edges to the IssueAIJob entity.
+func (_c *ProjectCreate) AddIssueAiJobs(v ...*IssueAIJob) *ProjectCreate {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _c.AddIssueAiJobIDs(ids...)
+}
+
+// AddIssueAiJobRequestIDs adds the "issue_ai_job_requests" edge to the IssueAIJobRequest entity by IDs.
+func (_c *ProjectCreate) AddIssueAiJobRequestIDs(ids ...int) *ProjectCreate {
+	_c.mutation.AddIssueAiJobRequestIDs(ids...)
+	return _c
+}
+
+// AddIssueAiJobRequests adds the "issue_ai_job_requests" edges to the IssueAIJobRequest entity.
+func (_c *ProjectCreate) AddIssueAiJobRequests(v ...*IssueAIJobRequest) *ProjectCreate {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _c.AddIssueAiJobRequestIDs(ids...)
 }
 
 // AddScrapeTargetIDs adds the "scrape_targets" edge to the ScrapeTarget entity by IDs.
@@ -591,6 +643,54 @@ func (_c *ProjectCreate) createSpec() (*Project, *sqlgraph.CreateSpec) {
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(projectalertconfig.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges = append(_spec.Edges, edge)
+	}
+	if nodes := _c.mutation.AiConfigIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2O,
+			Inverse: false,
+			Table:   project.AiConfigTable,
+			Columns: []string{project.AiConfigColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(projectaiconfig.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges = append(_spec.Edges, edge)
+	}
+	if nodes := _c.mutation.IssueAiJobsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.IssueAiJobsTable,
+			Columns: []string{project.IssueAiJobsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(issueaijob.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges = append(_spec.Edges, edge)
+	}
+	if nodes := _c.mutation.IssueAiJobRequestsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.IssueAiJobRequestsTable,
+			Columns: []string{project.IssueAiJobRequestsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(issueaijobrequest.FieldID, field.TypeInt),
 			},
 		}
 		for _, k := range nodes {

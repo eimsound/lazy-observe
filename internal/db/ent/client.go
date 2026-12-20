@@ -13,17 +13,25 @@ import (
 	"entgo.io/ent/dialect"
 	"entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqlgraph"
+	"github.com/eimsound/lazy-observe/internal/db/ent/aiagent"
+	"github.com/eimsound/lazy-observe/internal/db/ent/aiagenttoken"
 	"github.com/eimsound/lazy-observe/internal/db/ent/aisetting"
 	"github.com/eimsound/lazy-observe/internal/db/ent/alertevent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/alertrule"
 	"github.com/eimsound/lazy-observe/internal/db/ent/auditevent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/inhibitionrule"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issue"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattempt"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattemptevent"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaicontextsnapshot"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijob"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijobrequest"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issuelifecycleevent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/notificationchannel"
 	"github.com/eimsound/lazy-observe/internal/db/ent/platformkeyfingerprint"
 	"github.com/eimsound/lazy-observe/internal/db/ent/profilemeta"
 	"github.com/eimsound/lazy-observe/internal/db/ent/project"
+	"github.com/eimsound/lazy-observe/internal/db/ent/projectaiconfig"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectalertconfig"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectapitoken"
 	"github.com/eimsound/lazy-observe/internal/db/ent/projectmember"
@@ -44,6 +52,10 @@ import (
 // Client is the client that holds all ent builders.
 type Client struct {
 	config
+	// AIAgent is the client for interacting with the AIAgent builders.
+	AIAgent *AIAgentClient
+	// AIAgentToken is the client for interacting with the AIAgentToken builders.
+	AIAgentToken *AIAgentTokenClient
 	// AISetting is the client for interacting with the AISetting builders.
 	AISetting *AISettingClient
 	// AlertEvent is the client for interacting with the AlertEvent builders.
@@ -56,6 +68,16 @@ type Client struct {
 	InhibitionRule *InhibitionRuleClient
 	// Issue is the client for interacting with the Issue builders.
 	Issue *IssueClient
+	// IssueAIAttempt is the client for interacting with the IssueAIAttempt builders.
+	IssueAIAttempt *IssueAIAttemptClient
+	// IssueAIAttemptEvent is the client for interacting with the IssueAIAttemptEvent builders.
+	IssueAIAttemptEvent *IssueAIAttemptEventClient
+	// IssueAIContextSnapshot is the client for interacting with the IssueAIContextSnapshot builders.
+	IssueAIContextSnapshot *IssueAIContextSnapshotClient
+	// IssueAIJob is the client for interacting with the IssueAIJob builders.
+	IssueAIJob *IssueAIJobClient
+	// IssueAIJobRequest is the client for interacting with the IssueAIJobRequest builders.
+	IssueAIJobRequest *IssueAIJobRequestClient
 	// IssueLifecycleEvent is the client for interacting with the IssueLifecycleEvent builders.
 	IssueLifecycleEvent *IssueLifecycleEventClient
 	// NotificationChannel is the client for interacting with the NotificationChannel builders.
@@ -66,6 +88,8 @@ type Client struct {
 	ProfileMeta *ProfileMetaClient
 	// Project is the client for interacting with the Project builders.
 	Project *ProjectClient
+	// ProjectAIConfig is the client for interacting with the ProjectAIConfig builders.
+	ProjectAIConfig *ProjectAIConfigClient
 	// ProjectAPIToken is the client for interacting with the ProjectAPIToken builders.
 	ProjectAPIToken *ProjectAPITokenClient
 	// ProjectAlertConfig is the client for interacting with the ProjectAlertConfig builders.
@@ -106,17 +130,25 @@ func NewClient(opts ...Option) *Client {
 }
 
 func (c *Client) init() {
+	c.AIAgent = NewAIAgentClient(c.config)
+	c.AIAgentToken = NewAIAgentTokenClient(c.config)
 	c.AISetting = NewAISettingClient(c.config)
 	c.AlertEvent = NewAlertEventClient(c.config)
 	c.AlertRule = NewAlertRuleClient(c.config)
 	c.AuditEvent = NewAuditEventClient(c.config)
 	c.InhibitionRule = NewInhibitionRuleClient(c.config)
 	c.Issue = NewIssueClient(c.config)
+	c.IssueAIAttempt = NewIssueAIAttemptClient(c.config)
+	c.IssueAIAttemptEvent = NewIssueAIAttemptEventClient(c.config)
+	c.IssueAIContextSnapshot = NewIssueAIContextSnapshotClient(c.config)
+	c.IssueAIJob = NewIssueAIJobClient(c.config)
+	c.IssueAIJobRequest = NewIssueAIJobRequestClient(c.config)
 	c.IssueLifecycleEvent = NewIssueLifecycleEventClient(c.config)
 	c.NotificationChannel = NewNotificationChannelClient(c.config)
 	c.PlatformKeyFingerprint = NewPlatformKeyFingerprintClient(c.config)
 	c.ProfileMeta = NewProfileMetaClient(c.config)
 	c.Project = NewProjectClient(c.config)
+	c.ProjectAIConfig = NewProjectAIConfigClient(c.config)
 	c.ProjectAPIToken = NewProjectAPITokenClient(c.config)
 	c.ProjectAlertConfig = NewProjectAlertConfigClient(c.config)
 	c.ProjectMember = NewProjectMemberClient(c.config)
@@ -224,17 +256,25 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 	return &Tx{
 		ctx:                    ctx,
 		config:                 cfg,
+		AIAgent:                NewAIAgentClient(cfg),
+		AIAgentToken:           NewAIAgentTokenClient(cfg),
 		AISetting:              NewAISettingClient(cfg),
 		AlertEvent:             NewAlertEventClient(cfg),
 		AlertRule:              NewAlertRuleClient(cfg),
 		AuditEvent:             NewAuditEventClient(cfg),
 		InhibitionRule:         NewInhibitionRuleClient(cfg),
 		Issue:                  NewIssueClient(cfg),
+		IssueAIAttempt:         NewIssueAIAttemptClient(cfg),
+		IssueAIAttemptEvent:    NewIssueAIAttemptEventClient(cfg),
+		IssueAIContextSnapshot: NewIssueAIContextSnapshotClient(cfg),
+		IssueAIJob:             NewIssueAIJobClient(cfg),
+		IssueAIJobRequest:      NewIssueAIJobRequestClient(cfg),
 		IssueLifecycleEvent:    NewIssueLifecycleEventClient(cfg),
 		NotificationChannel:    NewNotificationChannelClient(cfg),
 		PlatformKeyFingerprint: NewPlatformKeyFingerprintClient(cfg),
 		ProfileMeta:            NewProfileMetaClient(cfg),
 		Project:                NewProjectClient(cfg),
+		ProjectAIConfig:        NewProjectAIConfigClient(cfg),
 		ProjectAPIToken:        NewProjectAPITokenClient(cfg),
 		ProjectAlertConfig:     NewProjectAlertConfigClient(cfg),
 		ProjectMember:          NewProjectMemberClient(cfg),
@@ -269,17 +309,25 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 	return &Tx{
 		ctx:                    ctx,
 		config:                 cfg,
+		AIAgent:                NewAIAgentClient(cfg),
+		AIAgentToken:           NewAIAgentTokenClient(cfg),
 		AISetting:              NewAISettingClient(cfg),
 		AlertEvent:             NewAlertEventClient(cfg),
 		AlertRule:              NewAlertRuleClient(cfg),
 		AuditEvent:             NewAuditEventClient(cfg),
 		InhibitionRule:         NewInhibitionRuleClient(cfg),
 		Issue:                  NewIssueClient(cfg),
+		IssueAIAttempt:         NewIssueAIAttemptClient(cfg),
+		IssueAIAttemptEvent:    NewIssueAIAttemptEventClient(cfg),
+		IssueAIContextSnapshot: NewIssueAIContextSnapshotClient(cfg),
+		IssueAIJob:             NewIssueAIJobClient(cfg),
+		IssueAIJobRequest:      NewIssueAIJobRequestClient(cfg),
 		IssueLifecycleEvent:    NewIssueLifecycleEventClient(cfg),
 		NotificationChannel:    NewNotificationChannelClient(cfg),
 		PlatformKeyFingerprint: NewPlatformKeyFingerprintClient(cfg),
 		ProfileMeta:            NewProfileMetaClient(cfg),
 		Project:                NewProjectClient(cfg),
+		ProjectAIConfig:        NewProjectAIConfigClient(cfg),
 		ProjectAPIToken:        NewProjectAPITokenClient(cfg),
 		ProjectAlertConfig:     NewProjectAlertConfigClient(cfg),
 		ProjectMember:          NewProjectMemberClient(cfg),
@@ -301,7 +349,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 // Debug returns a new debug-client. It's used to get verbose logging on specific operations.
 //
 //	client.Debug().
-//		AISetting.
+//		AIAgent.
 //		Query().
 //		Count(ctx)
 func (c *Client) Debug() *Client {
@@ -324,12 +372,15 @@ func (c *Client) Close() error {
 // In order to add hooks to a specific client, call: `client.Node.Use(...)`.
 func (c *Client) Use(hooks ...Hook) {
 	for _, n := range []interface{ Use(...Hook) }{
-		c.AISetting, c.AlertEvent, c.AlertRule, c.AuditEvent, c.InhibitionRule, c.Issue,
+		c.AIAgent, c.AIAgentToken, c.AISetting, c.AlertEvent, c.AlertRule, c.AuditEvent,
+		c.InhibitionRule, c.Issue, c.IssueAIAttempt, c.IssueAIAttemptEvent,
+		c.IssueAIContextSnapshot, c.IssueAIJob, c.IssueAIJobRequest,
 		c.IssueLifecycleEvent, c.NotificationChannel, c.PlatformKeyFingerprint,
-		c.ProfileMeta, c.Project, c.ProjectAPIToken, c.ProjectAlertConfig,
-		c.ProjectMember, c.ReplaySegment, c.ReplaySession, c.ScrapeTarget, c.Session,
-		c.Silence, c.SourceMapArtifact, c.SourceMapUploadToken, c.TelemetryInbox,
-		c.TelemetryInboxState, c.User, c.UserAPIToken, c.UserAPITokenProject,
+		c.ProfileMeta, c.Project, c.ProjectAIConfig, c.ProjectAPIToken,
+		c.ProjectAlertConfig, c.ProjectMember, c.ReplaySegment, c.ReplaySession,
+		c.ScrapeTarget, c.Session, c.Silence, c.SourceMapArtifact,
+		c.SourceMapUploadToken, c.TelemetryInbox, c.TelemetryInboxState, c.User,
+		c.UserAPIToken, c.UserAPITokenProject,
 	} {
 		n.Use(hooks...)
 	}
@@ -339,12 +390,15 @@ func (c *Client) Use(hooks ...Hook) {
 // In order to add interceptors to a specific client, call: `client.Node.Intercept(...)`.
 func (c *Client) Intercept(interceptors ...Interceptor) {
 	for _, n := range []interface{ Intercept(...Interceptor) }{
-		c.AISetting, c.AlertEvent, c.AlertRule, c.AuditEvent, c.InhibitionRule, c.Issue,
+		c.AIAgent, c.AIAgentToken, c.AISetting, c.AlertEvent, c.AlertRule, c.AuditEvent,
+		c.InhibitionRule, c.Issue, c.IssueAIAttempt, c.IssueAIAttemptEvent,
+		c.IssueAIContextSnapshot, c.IssueAIJob, c.IssueAIJobRequest,
 		c.IssueLifecycleEvent, c.NotificationChannel, c.PlatformKeyFingerprint,
-		c.ProfileMeta, c.Project, c.ProjectAPIToken, c.ProjectAlertConfig,
-		c.ProjectMember, c.ReplaySegment, c.ReplaySession, c.ScrapeTarget, c.Session,
-		c.Silence, c.SourceMapArtifact, c.SourceMapUploadToken, c.TelemetryInbox,
-		c.TelemetryInboxState, c.User, c.UserAPIToken, c.UserAPITokenProject,
+		c.ProfileMeta, c.Project, c.ProjectAIConfig, c.ProjectAPIToken,
+		c.ProjectAlertConfig, c.ProjectMember, c.ReplaySegment, c.ReplaySession,
+		c.ScrapeTarget, c.Session, c.Silence, c.SourceMapArtifact,
+		c.SourceMapUploadToken, c.TelemetryInbox, c.TelemetryInboxState, c.User,
+		c.UserAPIToken, c.UserAPITokenProject,
 	} {
 		n.Intercept(interceptors...)
 	}
@@ -353,6 +407,10 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 // Mutate implements the ent.Mutator interface.
 func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 	switch m := m.(type) {
+	case *AIAgentMutation:
+		return c.AIAgent.mutate(ctx, m)
+	case *AIAgentTokenMutation:
+		return c.AIAgentToken.mutate(ctx, m)
 	case *AISettingMutation:
 		return c.AISetting.mutate(ctx, m)
 	case *AlertEventMutation:
@@ -365,6 +423,16 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.InhibitionRule.mutate(ctx, m)
 	case *IssueMutation:
 		return c.Issue.mutate(ctx, m)
+	case *IssueAIAttemptMutation:
+		return c.IssueAIAttempt.mutate(ctx, m)
+	case *IssueAIAttemptEventMutation:
+		return c.IssueAIAttemptEvent.mutate(ctx, m)
+	case *IssueAIContextSnapshotMutation:
+		return c.IssueAIContextSnapshot.mutate(ctx, m)
+	case *IssueAIJobMutation:
+		return c.IssueAIJob.mutate(ctx, m)
+	case *IssueAIJobRequestMutation:
+		return c.IssueAIJobRequest.mutate(ctx, m)
 	case *IssueLifecycleEventMutation:
 		return c.IssueLifecycleEvent.mutate(ctx, m)
 	case *NotificationChannelMutation:
@@ -375,6 +443,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.ProfileMeta.mutate(ctx, m)
 	case *ProjectMutation:
 		return c.Project.mutate(ctx, m)
+	case *ProjectAIConfigMutation:
+		return c.ProjectAIConfig.mutate(ctx, m)
 	case *ProjectAPITokenMutation:
 		return c.ProjectAPIToken.mutate(ctx, m)
 	case *ProjectAlertConfigMutation:
@@ -407,6 +477,304 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.UserAPITokenProject.mutate(ctx, m)
 	default:
 		return nil, fmt.Errorf("ent: unknown mutation type %T", m)
+	}
+}
+
+// AIAgentClient is a client for the AIAgent schema.
+type AIAgentClient struct {
+	config
+}
+
+// NewAIAgentClient returns a client for the AIAgent from the given config.
+func NewAIAgentClient(c config) *AIAgentClient {
+	return &AIAgentClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `aiagent.Hooks(f(g(h())))`.
+func (c *AIAgentClient) Use(hooks ...Hook) {
+	c.hooks.AIAgent = append(c.hooks.AIAgent, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `aiagent.Intercept(f(g(h())))`.
+func (c *AIAgentClient) Intercept(interceptors ...Interceptor) {
+	c.inters.AIAgent = append(c.inters.AIAgent, interceptors...)
+}
+
+// Create returns a builder for creating a AIAgent entity.
+func (c *AIAgentClient) Create() *AIAgentCreate {
+	mutation := newAIAgentMutation(c.config, OpCreate)
+	return &AIAgentCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of AIAgent entities.
+func (c *AIAgentClient) CreateBulk(builders ...*AIAgentCreate) *AIAgentCreateBulk {
+	return &AIAgentCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *AIAgentClient) MapCreateBulk(slice any, setFunc func(*AIAgentCreate, int)) *AIAgentCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &AIAgentCreateBulk{err: fmt.Errorf("calling to AIAgentClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*AIAgentCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &AIAgentCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for AIAgent.
+func (c *AIAgentClient) Update() *AIAgentUpdate {
+	mutation := newAIAgentMutation(c.config, OpUpdate)
+	return &AIAgentUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *AIAgentClient) UpdateOne(_m *AIAgent) *AIAgentUpdateOne {
+	mutation := newAIAgentMutation(c.config, OpUpdateOne, withAIAgent(_m))
+	return &AIAgentUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *AIAgentClient) UpdateOneID(id int) *AIAgentUpdateOne {
+	mutation := newAIAgentMutation(c.config, OpUpdateOne, withAIAgentID(id))
+	return &AIAgentUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for AIAgent.
+func (c *AIAgentClient) Delete() *AIAgentDelete {
+	mutation := newAIAgentMutation(c.config, OpDelete)
+	return &AIAgentDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *AIAgentClient) DeleteOne(_m *AIAgent) *AIAgentDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *AIAgentClient) DeleteOneID(id int) *AIAgentDeleteOne {
+	builder := c.Delete().Where(aiagent.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &AIAgentDeleteOne{builder}
+}
+
+// Query returns a query builder for AIAgent.
+func (c *AIAgentClient) Query() *AIAgentQuery {
+	return &AIAgentQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeAIAgent},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a AIAgent entity by its id.
+func (c *AIAgentClient) Get(ctx context.Context, id int) (*AIAgent, error) {
+	return c.Query().Where(aiagent.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *AIAgentClient) GetX(ctx context.Context, id int) *AIAgent {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// QueryToken queries the token edge of a AIAgent.
+func (c *AIAgentClient) QueryToken(_m *AIAgent) *AIAgentTokenQuery {
+	query := (&AIAgentTokenClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(aiagent.Table, aiagent.FieldID, id),
+			sqlgraph.To(aiagenttoken.Table, aiagenttoken.FieldID),
+			sqlgraph.Edge(sqlgraph.M2O, true, aiagent.TokenTable, aiagent.TokenColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// Hooks returns the client hooks.
+func (c *AIAgentClient) Hooks() []Hook {
+	return c.hooks.AIAgent
+}
+
+// Interceptors returns the client interceptors.
+func (c *AIAgentClient) Interceptors() []Interceptor {
+	return c.inters.AIAgent
+}
+
+func (c *AIAgentClient) mutate(ctx context.Context, m *AIAgentMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&AIAgentCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&AIAgentUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&AIAgentUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&AIAgentDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown AIAgent mutation op: %q", m.Op())
+	}
+}
+
+// AIAgentTokenClient is a client for the AIAgentToken schema.
+type AIAgentTokenClient struct {
+	config
+}
+
+// NewAIAgentTokenClient returns a client for the AIAgentToken from the given config.
+func NewAIAgentTokenClient(c config) *AIAgentTokenClient {
+	return &AIAgentTokenClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `aiagenttoken.Hooks(f(g(h())))`.
+func (c *AIAgentTokenClient) Use(hooks ...Hook) {
+	c.hooks.AIAgentToken = append(c.hooks.AIAgentToken, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `aiagenttoken.Intercept(f(g(h())))`.
+func (c *AIAgentTokenClient) Intercept(interceptors ...Interceptor) {
+	c.inters.AIAgentToken = append(c.inters.AIAgentToken, interceptors...)
+}
+
+// Create returns a builder for creating a AIAgentToken entity.
+func (c *AIAgentTokenClient) Create() *AIAgentTokenCreate {
+	mutation := newAIAgentTokenMutation(c.config, OpCreate)
+	return &AIAgentTokenCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of AIAgentToken entities.
+func (c *AIAgentTokenClient) CreateBulk(builders ...*AIAgentTokenCreate) *AIAgentTokenCreateBulk {
+	return &AIAgentTokenCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *AIAgentTokenClient) MapCreateBulk(slice any, setFunc func(*AIAgentTokenCreate, int)) *AIAgentTokenCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &AIAgentTokenCreateBulk{err: fmt.Errorf("calling to AIAgentTokenClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*AIAgentTokenCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &AIAgentTokenCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for AIAgentToken.
+func (c *AIAgentTokenClient) Update() *AIAgentTokenUpdate {
+	mutation := newAIAgentTokenMutation(c.config, OpUpdate)
+	return &AIAgentTokenUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *AIAgentTokenClient) UpdateOne(_m *AIAgentToken) *AIAgentTokenUpdateOne {
+	mutation := newAIAgentTokenMutation(c.config, OpUpdateOne, withAIAgentToken(_m))
+	return &AIAgentTokenUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *AIAgentTokenClient) UpdateOneID(id int) *AIAgentTokenUpdateOne {
+	mutation := newAIAgentTokenMutation(c.config, OpUpdateOne, withAIAgentTokenID(id))
+	return &AIAgentTokenUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for AIAgentToken.
+func (c *AIAgentTokenClient) Delete() *AIAgentTokenDelete {
+	mutation := newAIAgentTokenMutation(c.config, OpDelete)
+	return &AIAgentTokenDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *AIAgentTokenClient) DeleteOne(_m *AIAgentToken) *AIAgentTokenDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *AIAgentTokenClient) DeleteOneID(id int) *AIAgentTokenDeleteOne {
+	builder := c.Delete().Where(aiagenttoken.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &AIAgentTokenDeleteOne{builder}
+}
+
+// Query returns a query builder for AIAgentToken.
+func (c *AIAgentTokenClient) Query() *AIAgentTokenQuery {
+	return &AIAgentTokenQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeAIAgentToken},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a AIAgentToken entity by its id.
+func (c *AIAgentTokenClient) Get(ctx context.Context, id int) (*AIAgentToken, error) {
+	return c.Query().Where(aiagenttoken.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *AIAgentTokenClient) GetX(ctx context.Context, id int) *AIAgentToken {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// QueryAgents queries the agents edge of a AIAgentToken.
+func (c *AIAgentTokenClient) QueryAgents(_m *AIAgentToken) *AIAgentQuery {
+	query := (&AIAgentClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(aiagenttoken.Table, aiagenttoken.FieldID, id),
+			sqlgraph.To(aiagent.Table, aiagent.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, aiagenttoken.AgentsTable, aiagenttoken.AgentsColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// Hooks returns the client hooks.
+func (c *AIAgentTokenClient) Hooks() []Hook {
+	return c.hooks.AIAgentToken
+}
+
+// Interceptors returns the client interceptors.
+func (c *AIAgentTokenClient) Interceptors() []Interceptor {
+	return c.inters.AIAgentToken
+}
+
+func (c *AIAgentTokenClient) mutate(ctx context.Context, m *AIAgentTokenMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&AIAgentTokenCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&AIAgentTokenUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&AIAgentTokenUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&AIAgentTokenDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown AIAgentToken mutation op: %q", m.Op())
 	}
 }
 
@@ -1279,6 +1647,54 @@ func (c *IssueClient) QueryProject(_m *Issue) *ProjectQuery {
 	return query
 }
 
+// QueryAiJobs queries the ai_jobs edge of a Issue.
+func (c *IssueClient) QueryAiJobs(_m *Issue) *IssueAIJobQuery {
+	query := (&IssueAIJobClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(issue.Table, issue.FieldID, id),
+			sqlgraph.To(issueaijob.Table, issueaijob.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, issue.AiJobsTable, issue.AiJobsColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// QueryAiJobRequests queries the ai_job_requests edge of a Issue.
+func (c *IssueClient) QueryAiJobRequests(_m *Issue) *IssueAIJobRequestQuery {
+	query := (&IssueAIJobRequestClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(issue.Table, issue.FieldID, id),
+			sqlgraph.To(issueaijobrequest.Table, issueaijobrequest.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, issue.AiJobRequestsTable, issue.AiJobRequestsColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// QueryAiAnalysisJob queries the ai_analysis_job edge of a Issue.
+func (c *IssueClient) QueryAiAnalysisJob(_m *Issue) *IssueAIJobQuery {
+	query := (&IssueAIJobClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(issue.Table, issue.FieldID, id),
+			sqlgraph.To(issueaijob.Table, issueaijob.FieldID),
+			sqlgraph.Edge(sqlgraph.M2O, false, issue.AiAnalysisJobTable, issue.AiAnalysisJobColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
 // Hooks returns the client hooks.
 func (c *IssueClient) Hooks() []Hook {
 	return c.hooks.Issue
@@ -1301,6 +1717,863 @@ func (c *IssueClient) mutate(ctx context.Context, m *IssueMutation) (Value, erro
 		return (&IssueDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown Issue mutation op: %q", m.Op())
+	}
+}
+
+// IssueAIAttemptClient is a client for the IssueAIAttempt schema.
+type IssueAIAttemptClient struct {
+	config
+}
+
+// NewIssueAIAttemptClient returns a client for the IssueAIAttempt from the given config.
+func NewIssueAIAttemptClient(c config) *IssueAIAttemptClient {
+	return &IssueAIAttemptClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `issueaiattempt.Hooks(f(g(h())))`.
+func (c *IssueAIAttemptClient) Use(hooks ...Hook) {
+	c.hooks.IssueAIAttempt = append(c.hooks.IssueAIAttempt, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `issueaiattempt.Intercept(f(g(h())))`.
+func (c *IssueAIAttemptClient) Intercept(interceptors ...Interceptor) {
+	c.inters.IssueAIAttempt = append(c.inters.IssueAIAttempt, interceptors...)
+}
+
+// Create returns a builder for creating a IssueAIAttempt entity.
+func (c *IssueAIAttemptClient) Create() *IssueAIAttemptCreate {
+	mutation := newIssueAIAttemptMutation(c.config, OpCreate)
+	return &IssueAIAttemptCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of IssueAIAttempt entities.
+func (c *IssueAIAttemptClient) CreateBulk(builders ...*IssueAIAttemptCreate) *IssueAIAttemptCreateBulk {
+	return &IssueAIAttemptCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *IssueAIAttemptClient) MapCreateBulk(slice any, setFunc func(*IssueAIAttemptCreate, int)) *IssueAIAttemptCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &IssueAIAttemptCreateBulk{err: fmt.Errorf("calling to IssueAIAttemptClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*IssueAIAttemptCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &IssueAIAttemptCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for IssueAIAttempt.
+func (c *IssueAIAttemptClient) Update() *IssueAIAttemptUpdate {
+	mutation := newIssueAIAttemptMutation(c.config, OpUpdate)
+	return &IssueAIAttemptUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *IssueAIAttemptClient) UpdateOne(_m *IssueAIAttempt) *IssueAIAttemptUpdateOne {
+	mutation := newIssueAIAttemptMutation(c.config, OpUpdateOne, withIssueAIAttempt(_m))
+	return &IssueAIAttemptUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *IssueAIAttemptClient) UpdateOneID(id int) *IssueAIAttemptUpdateOne {
+	mutation := newIssueAIAttemptMutation(c.config, OpUpdateOne, withIssueAIAttemptID(id))
+	return &IssueAIAttemptUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for IssueAIAttempt.
+func (c *IssueAIAttemptClient) Delete() *IssueAIAttemptDelete {
+	mutation := newIssueAIAttemptMutation(c.config, OpDelete)
+	return &IssueAIAttemptDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *IssueAIAttemptClient) DeleteOne(_m *IssueAIAttempt) *IssueAIAttemptDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *IssueAIAttemptClient) DeleteOneID(id int) *IssueAIAttemptDeleteOne {
+	builder := c.Delete().Where(issueaiattempt.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &IssueAIAttemptDeleteOne{builder}
+}
+
+// Query returns a query builder for IssueAIAttempt.
+func (c *IssueAIAttemptClient) Query() *IssueAIAttemptQuery {
+	return &IssueAIAttemptQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeIssueAIAttempt},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a IssueAIAttempt entity by its id.
+func (c *IssueAIAttemptClient) Get(ctx context.Context, id int) (*IssueAIAttempt, error) {
+	return c.Query().Where(issueaiattempt.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *IssueAIAttemptClient) GetX(ctx context.Context, id int) *IssueAIAttempt {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// QueryJob queries the job edge of a IssueAIAttempt.
+func (c *IssueAIAttemptClient) QueryJob(_m *IssueAIAttempt) *IssueAIJobQuery {
+	query := (&IssueAIJobClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(issueaiattempt.Table, issueaiattempt.FieldID, id),
+			sqlgraph.To(issueaijob.Table, issueaijob.FieldID),
+			sqlgraph.Edge(sqlgraph.M2O, true, issueaiattempt.JobTable, issueaiattempt.JobColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// QueryEvents queries the events edge of a IssueAIAttempt.
+func (c *IssueAIAttemptClient) QueryEvents(_m *IssueAIAttempt) *IssueAIAttemptEventQuery {
+	query := (&IssueAIAttemptEventClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(issueaiattempt.Table, issueaiattempt.FieldID, id),
+			sqlgraph.To(issueaiattemptevent.Table, issueaiattemptevent.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, issueaiattempt.EventsTable, issueaiattempt.EventsColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// Hooks returns the client hooks.
+func (c *IssueAIAttemptClient) Hooks() []Hook {
+	return c.hooks.IssueAIAttempt
+}
+
+// Interceptors returns the client interceptors.
+func (c *IssueAIAttemptClient) Interceptors() []Interceptor {
+	return c.inters.IssueAIAttempt
+}
+
+func (c *IssueAIAttemptClient) mutate(ctx context.Context, m *IssueAIAttemptMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&IssueAIAttemptCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&IssueAIAttemptUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&IssueAIAttemptUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&IssueAIAttemptDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown IssueAIAttempt mutation op: %q", m.Op())
+	}
+}
+
+// IssueAIAttemptEventClient is a client for the IssueAIAttemptEvent schema.
+type IssueAIAttemptEventClient struct {
+	config
+}
+
+// NewIssueAIAttemptEventClient returns a client for the IssueAIAttemptEvent from the given config.
+func NewIssueAIAttemptEventClient(c config) *IssueAIAttemptEventClient {
+	return &IssueAIAttemptEventClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `issueaiattemptevent.Hooks(f(g(h())))`.
+func (c *IssueAIAttemptEventClient) Use(hooks ...Hook) {
+	c.hooks.IssueAIAttemptEvent = append(c.hooks.IssueAIAttemptEvent, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `issueaiattemptevent.Intercept(f(g(h())))`.
+func (c *IssueAIAttemptEventClient) Intercept(interceptors ...Interceptor) {
+	c.inters.IssueAIAttemptEvent = append(c.inters.IssueAIAttemptEvent, interceptors...)
+}
+
+// Create returns a builder for creating a IssueAIAttemptEvent entity.
+func (c *IssueAIAttemptEventClient) Create() *IssueAIAttemptEventCreate {
+	mutation := newIssueAIAttemptEventMutation(c.config, OpCreate)
+	return &IssueAIAttemptEventCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of IssueAIAttemptEvent entities.
+func (c *IssueAIAttemptEventClient) CreateBulk(builders ...*IssueAIAttemptEventCreate) *IssueAIAttemptEventCreateBulk {
+	return &IssueAIAttemptEventCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *IssueAIAttemptEventClient) MapCreateBulk(slice any, setFunc func(*IssueAIAttemptEventCreate, int)) *IssueAIAttemptEventCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &IssueAIAttemptEventCreateBulk{err: fmt.Errorf("calling to IssueAIAttemptEventClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*IssueAIAttemptEventCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &IssueAIAttemptEventCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for IssueAIAttemptEvent.
+func (c *IssueAIAttemptEventClient) Update() *IssueAIAttemptEventUpdate {
+	mutation := newIssueAIAttemptEventMutation(c.config, OpUpdate)
+	return &IssueAIAttemptEventUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *IssueAIAttemptEventClient) UpdateOne(_m *IssueAIAttemptEvent) *IssueAIAttemptEventUpdateOne {
+	mutation := newIssueAIAttemptEventMutation(c.config, OpUpdateOne, withIssueAIAttemptEvent(_m))
+	return &IssueAIAttemptEventUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *IssueAIAttemptEventClient) UpdateOneID(id int64) *IssueAIAttemptEventUpdateOne {
+	mutation := newIssueAIAttemptEventMutation(c.config, OpUpdateOne, withIssueAIAttemptEventID(id))
+	return &IssueAIAttemptEventUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for IssueAIAttemptEvent.
+func (c *IssueAIAttemptEventClient) Delete() *IssueAIAttemptEventDelete {
+	mutation := newIssueAIAttemptEventMutation(c.config, OpDelete)
+	return &IssueAIAttemptEventDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *IssueAIAttemptEventClient) DeleteOne(_m *IssueAIAttemptEvent) *IssueAIAttemptEventDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *IssueAIAttemptEventClient) DeleteOneID(id int64) *IssueAIAttemptEventDeleteOne {
+	builder := c.Delete().Where(issueaiattemptevent.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &IssueAIAttemptEventDeleteOne{builder}
+}
+
+// Query returns a query builder for IssueAIAttemptEvent.
+func (c *IssueAIAttemptEventClient) Query() *IssueAIAttemptEventQuery {
+	return &IssueAIAttemptEventQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeIssueAIAttemptEvent},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a IssueAIAttemptEvent entity by its id.
+func (c *IssueAIAttemptEventClient) Get(ctx context.Context, id int64) (*IssueAIAttemptEvent, error) {
+	return c.Query().Where(issueaiattemptevent.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *IssueAIAttemptEventClient) GetX(ctx context.Context, id int64) *IssueAIAttemptEvent {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// QueryAttempt queries the attempt edge of a IssueAIAttemptEvent.
+func (c *IssueAIAttemptEventClient) QueryAttempt(_m *IssueAIAttemptEvent) *IssueAIAttemptQuery {
+	query := (&IssueAIAttemptClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(issueaiattemptevent.Table, issueaiattemptevent.FieldID, id),
+			sqlgraph.To(issueaiattempt.Table, issueaiattempt.FieldID),
+			sqlgraph.Edge(sqlgraph.M2O, true, issueaiattemptevent.AttemptTable, issueaiattemptevent.AttemptColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// Hooks returns the client hooks.
+func (c *IssueAIAttemptEventClient) Hooks() []Hook {
+	return c.hooks.IssueAIAttemptEvent
+}
+
+// Interceptors returns the client interceptors.
+func (c *IssueAIAttemptEventClient) Interceptors() []Interceptor {
+	return c.inters.IssueAIAttemptEvent
+}
+
+func (c *IssueAIAttemptEventClient) mutate(ctx context.Context, m *IssueAIAttemptEventMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&IssueAIAttemptEventCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&IssueAIAttemptEventUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&IssueAIAttemptEventUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&IssueAIAttemptEventDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown IssueAIAttemptEvent mutation op: %q", m.Op())
+	}
+}
+
+// IssueAIContextSnapshotClient is a client for the IssueAIContextSnapshot schema.
+type IssueAIContextSnapshotClient struct {
+	config
+}
+
+// NewIssueAIContextSnapshotClient returns a client for the IssueAIContextSnapshot from the given config.
+func NewIssueAIContextSnapshotClient(c config) *IssueAIContextSnapshotClient {
+	return &IssueAIContextSnapshotClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `issueaicontextsnapshot.Hooks(f(g(h())))`.
+func (c *IssueAIContextSnapshotClient) Use(hooks ...Hook) {
+	c.hooks.IssueAIContextSnapshot = append(c.hooks.IssueAIContextSnapshot, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `issueaicontextsnapshot.Intercept(f(g(h())))`.
+func (c *IssueAIContextSnapshotClient) Intercept(interceptors ...Interceptor) {
+	c.inters.IssueAIContextSnapshot = append(c.inters.IssueAIContextSnapshot, interceptors...)
+}
+
+// Create returns a builder for creating a IssueAIContextSnapshot entity.
+func (c *IssueAIContextSnapshotClient) Create() *IssueAIContextSnapshotCreate {
+	mutation := newIssueAIContextSnapshotMutation(c.config, OpCreate)
+	return &IssueAIContextSnapshotCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of IssueAIContextSnapshot entities.
+func (c *IssueAIContextSnapshotClient) CreateBulk(builders ...*IssueAIContextSnapshotCreate) *IssueAIContextSnapshotCreateBulk {
+	return &IssueAIContextSnapshotCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *IssueAIContextSnapshotClient) MapCreateBulk(slice any, setFunc func(*IssueAIContextSnapshotCreate, int)) *IssueAIContextSnapshotCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &IssueAIContextSnapshotCreateBulk{err: fmt.Errorf("calling to IssueAIContextSnapshotClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*IssueAIContextSnapshotCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &IssueAIContextSnapshotCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for IssueAIContextSnapshot.
+func (c *IssueAIContextSnapshotClient) Update() *IssueAIContextSnapshotUpdate {
+	mutation := newIssueAIContextSnapshotMutation(c.config, OpUpdate)
+	return &IssueAIContextSnapshotUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *IssueAIContextSnapshotClient) UpdateOne(_m *IssueAIContextSnapshot) *IssueAIContextSnapshotUpdateOne {
+	mutation := newIssueAIContextSnapshotMutation(c.config, OpUpdateOne, withIssueAIContextSnapshot(_m))
+	return &IssueAIContextSnapshotUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *IssueAIContextSnapshotClient) UpdateOneID(id int) *IssueAIContextSnapshotUpdateOne {
+	mutation := newIssueAIContextSnapshotMutation(c.config, OpUpdateOne, withIssueAIContextSnapshotID(id))
+	return &IssueAIContextSnapshotUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for IssueAIContextSnapshot.
+func (c *IssueAIContextSnapshotClient) Delete() *IssueAIContextSnapshotDelete {
+	mutation := newIssueAIContextSnapshotMutation(c.config, OpDelete)
+	return &IssueAIContextSnapshotDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *IssueAIContextSnapshotClient) DeleteOne(_m *IssueAIContextSnapshot) *IssueAIContextSnapshotDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *IssueAIContextSnapshotClient) DeleteOneID(id int) *IssueAIContextSnapshotDeleteOne {
+	builder := c.Delete().Where(issueaicontextsnapshot.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &IssueAIContextSnapshotDeleteOne{builder}
+}
+
+// Query returns a query builder for IssueAIContextSnapshot.
+func (c *IssueAIContextSnapshotClient) Query() *IssueAIContextSnapshotQuery {
+	return &IssueAIContextSnapshotQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeIssueAIContextSnapshot},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a IssueAIContextSnapshot entity by its id.
+func (c *IssueAIContextSnapshotClient) Get(ctx context.Context, id int) (*IssueAIContextSnapshot, error) {
+	return c.Query().Where(issueaicontextsnapshot.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *IssueAIContextSnapshotClient) GetX(ctx context.Context, id int) *IssueAIContextSnapshot {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// QueryJob queries the job edge of a IssueAIContextSnapshot.
+func (c *IssueAIContextSnapshotClient) QueryJob(_m *IssueAIContextSnapshot) *IssueAIJobQuery {
+	query := (&IssueAIJobClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(issueaicontextsnapshot.Table, issueaicontextsnapshot.FieldID, id),
+			sqlgraph.To(issueaijob.Table, issueaijob.FieldID),
+			sqlgraph.Edge(sqlgraph.O2O, true, issueaicontextsnapshot.JobTable, issueaicontextsnapshot.JobColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// Hooks returns the client hooks.
+func (c *IssueAIContextSnapshotClient) Hooks() []Hook {
+	return c.hooks.IssueAIContextSnapshot
+}
+
+// Interceptors returns the client interceptors.
+func (c *IssueAIContextSnapshotClient) Interceptors() []Interceptor {
+	return c.inters.IssueAIContextSnapshot
+}
+
+func (c *IssueAIContextSnapshotClient) mutate(ctx context.Context, m *IssueAIContextSnapshotMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&IssueAIContextSnapshotCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&IssueAIContextSnapshotUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&IssueAIContextSnapshotUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&IssueAIContextSnapshotDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown IssueAIContextSnapshot mutation op: %q", m.Op())
+	}
+}
+
+// IssueAIJobClient is a client for the IssueAIJob schema.
+type IssueAIJobClient struct {
+	config
+}
+
+// NewIssueAIJobClient returns a client for the IssueAIJob from the given config.
+func NewIssueAIJobClient(c config) *IssueAIJobClient {
+	return &IssueAIJobClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `issueaijob.Hooks(f(g(h())))`.
+func (c *IssueAIJobClient) Use(hooks ...Hook) {
+	c.hooks.IssueAIJob = append(c.hooks.IssueAIJob, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `issueaijob.Intercept(f(g(h())))`.
+func (c *IssueAIJobClient) Intercept(interceptors ...Interceptor) {
+	c.inters.IssueAIJob = append(c.inters.IssueAIJob, interceptors...)
+}
+
+// Create returns a builder for creating a IssueAIJob entity.
+func (c *IssueAIJobClient) Create() *IssueAIJobCreate {
+	mutation := newIssueAIJobMutation(c.config, OpCreate)
+	return &IssueAIJobCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of IssueAIJob entities.
+func (c *IssueAIJobClient) CreateBulk(builders ...*IssueAIJobCreate) *IssueAIJobCreateBulk {
+	return &IssueAIJobCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *IssueAIJobClient) MapCreateBulk(slice any, setFunc func(*IssueAIJobCreate, int)) *IssueAIJobCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &IssueAIJobCreateBulk{err: fmt.Errorf("calling to IssueAIJobClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*IssueAIJobCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &IssueAIJobCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for IssueAIJob.
+func (c *IssueAIJobClient) Update() *IssueAIJobUpdate {
+	mutation := newIssueAIJobMutation(c.config, OpUpdate)
+	return &IssueAIJobUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *IssueAIJobClient) UpdateOne(_m *IssueAIJob) *IssueAIJobUpdateOne {
+	mutation := newIssueAIJobMutation(c.config, OpUpdateOne, withIssueAIJob(_m))
+	return &IssueAIJobUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *IssueAIJobClient) UpdateOneID(id int) *IssueAIJobUpdateOne {
+	mutation := newIssueAIJobMutation(c.config, OpUpdateOne, withIssueAIJobID(id))
+	return &IssueAIJobUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for IssueAIJob.
+func (c *IssueAIJobClient) Delete() *IssueAIJobDelete {
+	mutation := newIssueAIJobMutation(c.config, OpDelete)
+	return &IssueAIJobDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *IssueAIJobClient) DeleteOne(_m *IssueAIJob) *IssueAIJobDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *IssueAIJobClient) DeleteOneID(id int) *IssueAIJobDeleteOne {
+	builder := c.Delete().Where(issueaijob.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &IssueAIJobDeleteOne{builder}
+}
+
+// Query returns a query builder for IssueAIJob.
+func (c *IssueAIJobClient) Query() *IssueAIJobQuery {
+	return &IssueAIJobQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeIssueAIJob},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a IssueAIJob entity by its id.
+func (c *IssueAIJobClient) Get(ctx context.Context, id int) (*IssueAIJob, error) {
+	return c.Query().Where(issueaijob.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *IssueAIJobClient) GetX(ctx context.Context, id int) *IssueAIJob {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// QueryProject queries the project edge of a IssueAIJob.
+func (c *IssueAIJobClient) QueryProject(_m *IssueAIJob) *ProjectQuery {
+	query := (&ProjectClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(issueaijob.Table, issueaijob.FieldID, id),
+			sqlgraph.To(project.Table, project.FieldID),
+			sqlgraph.Edge(sqlgraph.M2O, true, issueaijob.ProjectTable, issueaijob.ProjectColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// QueryIssue queries the issue edge of a IssueAIJob.
+func (c *IssueAIJobClient) QueryIssue(_m *IssueAIJob) *IssueQuery {
+	query := (&IssueClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(issueaijob.Table, issueaijob.FieldID, id),
+			sqlgraph.To(issue.Table, issue.FieldID),
+			sqlgraph.Edge(sqlgraph.M2O, true, issueaijob.IssueTable, issueaijob.IssueColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// QueryRequests queries the requests edge of a IssueAIJob.
+func (c *IssueAIJobClient) QueryRequests(_m *IssueAIJob) *IssueAIJobRequestQuery {
+	query := (&IssueAIJobRequestClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(issueaijob.Table, issueaijob.FieldID, id),
+			sqlgraph.To(issueaijobrequest.Table, issueaijobrequest.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, issueaijob.RequestsTable, issueaijob.RequestsColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// QueryContextSnapshot queries the context_snapshot edge of a IssueAIJob.
+func (c *IssueAIJobClient) QueryContextSnapshot(_m *IssueAIJob) *IssueAIContextSnapshotQuery {
+	query := (&IssueAIContextSnapshotClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(issueaijob.Table, issueaijob.FieldID, id),
+			sqlgraph.To(issueaicontextsnapshot.Table, issueaicontextsnapshot.FieldID),
+			sqlgraph.Edge(sqlgraph.O2O, false, issueaijob.ContextSnapshotTable, issueaijob.ContextSnapshotColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// QueryAttempts queries the attempts edge of a IssueAIJob.
+func (c *IssueAIJobClient) QueryAttempts(_m *IssueAIJob) *IssueAIAttemptQuery {
+	query := (&IssueAIAttemptClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(issueaijob.Table, issueaijob.FieldID, id),
+			sqlgraph.To(issueaiattempt.Table, issueaiattempt.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, issueaijob.AttemptsTable, issueaijob.AttemptsColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// Hooks returns the client hooks.
+func (c *IssueAIJobClient) Hooks() []Hook {
+	return c.hooks.IssueAIJob
+}
+
+// Interceptors returns the client interceptors.
+func (c *IssueAIJobClient) Interceptors() []Interceptor {
+	return c.inters.IssueAIJob
+}
+
+func (c *IssueAIJobClient) mutate(ctx context.Context, m *IssueAIJobMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&IssueAIJobCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&IssueAIJobUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&IssueAIJobUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&IssueAIJobDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown IssueAIJob mutation op: %q", m.Op())
+	}
+}
+
+// IssueAIJobRequestClient is a client for the IssueAIJobRequest schema.
+type IssueAIJobRequestClient struct {
+	config
+}
+
+// NewIssueAIJobRequestClient returns a client for the IssueAIJobRequest from the given config.
+func NewIssueAIJobRequestClient(c config) *IssueAIJobRequestClient {
+	return &IssueAIJobRequestClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `issueaijobrequest.Hooks(f(g(h())))`.
+func (c *IssueAIJobRequestClient) Use(hooks ...Hook) {
+	c.hooks.IssueAIJobRequest = append(c.hooks.IssueAIJobRequest, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `issueaijobrequest.Intercept(f(g(h())))`.
+func (c *IssueAIJobRequestClient) Intercept(interceptors ...Interceptor) {
+	c.inters.IssueAIJobRequest = append(c.inters.IssueAIJobRequest, interceptors...)
+}
+
+// Create returns a builder for creating a IssueAIJobRequest entity.
+func (c *IssueAIJobRequestClient) Create() *IssueAIJobRequestCreate {
+	mutation := newIssueAIJobRequestMutation(c.config, OpCreate)
+	return &IssueAIJobRequestCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of IssueAIJobRequest entities.
+func (c *IssueAIJobRequestClient) CreateBulk(builders ...*IssueAIJobRequestCreate) *IssueAIJobRequestCreateBulk {
+	return &IssueAIJobRequestCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *IssueAIJobRequestClient) MapCreateBulk(slice any, setFunc func(*IssueAIJobRequestCreate, int)) *IssueAIJobRequestCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &IssueAIJobRequestCreateBulk{err: fmt.Errorf("calling to IssueAIJobRequestClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*IssueAIJobRequestCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &IssueAIJobRequestCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for IssueAIJobRequest.
+func (c *IssueAIJobRequestClient) Update() *IssueAIJobRequestUpdate {
+	mutation := newIssueAIJobRequestMutation(c.config, OpUpdate)
+	return &IssueAIJobRequestUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *IssueAIJobRequestClient) UpdateOne(_m *IssueAIJobRequest) *IssueAIJobRequestUpdateOne {
+	mutation := newIssueAIJobRequestMutation(c.config, OpUpdateOne, withIssueAIJobRequest(_m))
+	return &IssueAIJobRequestUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *IssueAIJobRequestClient) UpdateOneID(id int) *IssueAIJobRequestUpdateOne {
+	mutation := newIssueAIJobRequestMutation(c.config, OpUpdateOne, withIssueAIJobRequestID(id))
+	return &IssueAIJobRequestUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for IssueAIJobRequest.
+func (c *IssueAIJobRequestClient) Delete() *IssueAIJobRequestDelete {
+	mutation := newIssueAIJobRequestMutation(c.config, OpDelete)
+	return &IssueAIJobRequestDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *IssueAIJobRequestClient) DeleteOne(_m *IssueAIJobRequest) *IssueAIJobRequestDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *IssueAIJobRequestClient) DeleteOneID(id int) *IssueAIJobRequestDeleteOne {
+	builder := c.Delete().Where(issueaijobrequest.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &IssueAIJobRequestDeleteOne{builder}
+}
+
+// Query returns a query builder for IssueAIJobRequest.
+func (c *IssueAIJobRequestClient) Query() *IssueAIJobRequestQuery {
+	return &IssueAIJobRequestQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeIssueAIJobRequest},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a IssueAIJobRequest entity by its id.
+func (c *IssueAIJobRequestClient) Get(ctx context.Context, id int) (*IssueAIJobRequest, error) {
+	return c.Query().Where(issueaijobrequest.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *IssueAIJobRequestClient) GetX(ctx context.Context, id int) *IssueAIJobRequest {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// QueryProject queries the project edge of a IssueAIJobRequest.
+func (c *IssueAIJobRequestClient) QueryProject(_m *IssueAIJobRequest) *ProjectQuery {
+	query := (&ProjectClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(issueaijobrequest.Table, issueaijobrequest.FieldID, id),
+			sqlgraph.To(project.Table, project.FieldID),
+			sqlgraph.Edge(sqlgraph.M2O, true, issueaijobrequest.ProjectTable, issueaijobrequest.ProjectColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// QueryIssue queries the issue edge of a IssueAIJobRequest.
+func (c *IssueAIJobRequestClient) QueryIssue(_m *IssueAIJobRequest) *IssueQuery {
+	query := (&IssueClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(issueaijobrequest.Table, issueaijobrequest.FieldID, id),
+			sqlgraph.To(issue.Table, issue.FieldID),
+			sqlgraph.Edge(sqlgraph.M2O, true, issueaijobrequest.IssueTable, issueaijobrequest.IssueColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// QueryJob queries the job edge of a IssueAIJobRequest.
+func (c *IssueAIJobRequestClient) QueryJob(_m *IssueAIJobRequest) *IssueAIJobQuery {
+	query := (&IssueAIJobClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(issueaijobrequest.Table, issueaijobrequest.FieldID, id),
+			sqlgraph.To(issueaijob.Table, issueaijob.FieldID),
+			sqlgraph.Edge(sqlgraph.M2O, true, issueaijobrequest.JobTable, issueaijobrequest.JobColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// Hooks returns the client hooks.
+func (c *IssueAIJobRequestClient) Hooks() []Hook {
+	return c.hooks.IssueAIJobRequest
+}
+
+// Interceptors returns the client interceptors.
+func (c *IssueAIJobRequestClient) Interceptors() []Interceptor {
+	return c.inters.IssueAIJobRequest
+}
+
+func (c *IssueAIJobRequestClient) mutate(ctx context.Context, m *IssueAIJobRequestMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&IssueAIJobRequestCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&IssueAIJobRequestUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&IssueAIJobRequestUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&IssueAIJobRequestDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown IssueAIJobRequest mutation op: %q", m.Op())
 	}
 }
 
@@ -2200,6 +3473,54 @@ func (c *ProjectClient) QueryAlertConfig(_m *Project) *ProjectAlertConfigQuery {
 	return query
 }
 
+// QueryAiConfig queries the ai_config edge of a Project.
+func (c *ProjectClient) QueryAiConfig(_m *Project) *ProjectAIConfigQuery {
+	query := (&ProjectAIConfigClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(project.Table, project.FieldID, id),
+			sqlgraph.To(projectaiconfig.Table, projectaiconfig.FieldID),
+			sqlgraph.Edge(sqlgraph.O2O, false, project.AiConfigTable, project.AiConfigColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// QueryIssueAiJobs queries the issue_ai_jobs edge of a Project.
+func (c *ProjectClient) QueryIssueAiJobs(_m *Project) *IssueAIJobQuery {
+	query := (&IssueAIJobClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(project.Table, project.FieldID, id),
+			sqlgraph.To(issueaijob.Table, issueaijob.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, project.IssueAiJobsTable, project.IssueAiJobsColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// QueryIssueAiJobRequests queries the issue_ai_job_requests edge of a Project.
+func (c *ProjectClient) QueryIssueAiJobRequests(_m *Project) *IssueAIJobRequestQuery {
+	query := (&IssueAIJobRequestClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(project.Table, project.FieldID, id),
+			sqlgraph.To(issueaijobrequest.Table, issueaijobrequest.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, project.IssueAiJobRequestsTable, project.IssueAiJobRequestsColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
 // QueryScrapeTargets queries the scrape_targets edge of a Project.
 func (c *ProjectClient) QueryScrapeTargets(_m *Project) *ScrapeTargetQuery {
 	query := (&ScrapeTargetClient{config: c.config}).Query()
@@ -2318,6 +3639,155 @@ func (c *ProjectClient) mutate(ctx context.Context, m *ProjectMutation) (Value, 
 		return (&ProjectDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown Project mutation op: %q", m.Op())
+	}
+}
+
+// ProjectAIConfigClient is a client for the ProjectAIConfig schema.
+type ProjectAIConfigClient struct {
+	config
+}
+
+// NewProjectAIConfigClient returns a client for the ProjectAIConfig from the given config.
+func NewProjectAIConfigClient(c config) *ProjectAIConfigClient {
+	return &ProjectAIConfigClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `projectaiconfig.Hooks(f(g(h())))`.
+func (c *ProjectAIConfigClient) Use(hooks ...Hook) {
+	c.hooks.ProjectAIConfig = append(c.hooks.ProjectAIConfig, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `projectaiconfig.Intercept(f(g(h())))`.
+func (c *ProjectAIConfigClient) Intercept(interceptors ...Interceptor) {
+	c.inters.ProjectAIConfig = append(c.inters.ProjectAIConfig, interceptors...)
+}
+
+// Create returns a builder for creating a ProjectAIConfig entity.
+func (c *ProjectAIConfigClient) Create() *ProjectAIConfigCreate {
+	mutation := newProjectAIConfigMutation(c.config, OpCreate)
+	return &ProjectAIConfigCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of ProjectAIConfig entities.
+func (c *ProjectAIConfigClient) CreateBulk(builders ...*ProjectAIConfigCreate) *ProjectAIConfigCreateBulk {
+	return &ProjectAIConfigCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *ProjectAIConfigClient) MapCreateBulk(slice any, setFunc func(*ProjectAIConfigCreate, int)) *ProjectAIConfigCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &ProjectAIConfigCreateBulk{err: fmt.Errorf("calling to ProjectAIConfigClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*ProjectAIConfigCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &ProjectAIConfigCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for ProjectAIConfig.
+func (c *ProjectAIConfigClient) Update() *ProjectAIConfigUpdate {
+	mutation := newProjectAIConfigMutation(c.config, OpUpdate)
+	return &ProjectAIConfigUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *ProjectAIConfigClient) UpdateOne(_m *ProjectAIConfig) *ProjectAIConfigUpdateOne {
+	mutation := newProjectAIConfigMutation(c.config, OpUpdateOne, withProjectAIConfig(_m))
+	return &ProjectAIConfigUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *ProjectAIConfigClient) UpdateOneID(id int) *ProjectAIConfigUpdateOne {
+	mutation := newProjectAIConfigMutation(c.config, OpUpdateOne, withProjectAIConfigID(id))
+	return &ProjectAIConfigUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for ProjectAIConfig.
+func (c *ProjectAIConfigClient) Delete() *ProjectAIConfigDelete {
+	mutation := newProjectAIConfigMutation(c.config, OpDelete)
+	return &ProjectAIConfigDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *ProjectAIConfigClient) DeleteOne(_m *ProjectAIConfig) *ProjectAIConfigDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *ProjectAIConfigClient) DeleteOneID(id int) *ProjectAIConfigDeleteOne {
+	builder := c.Delete().Where(projectaiconfig.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &ProjectAIConfigDeleteOne{builder}
+}
+
+// Query returns a query builder for ProjectAIConfig.
+func (c *ProjectAIConfigClient) Query() *ProjectAIConfigQuery {
+	return &ProjectAIConfigQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeProjectAIConfig},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a ProjectAIConfig entity by its id.
+func (c *ProjectAIConfigClient) Get(ctx context.Context, id int) (*ProjectAIConfig, error) {
+	return c.Query().Where(projectaiconfig.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *ProjectAIConfigClient) GetX(ctx context.Context, id int) *ProjectAIConfig {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// QueryProject queries the project edge of a ProjectAIConfig.
+func (c *ProjectAIConfigClient) QueryProject(_m *ProjectAIConfig) *ProjectQuery {
+	query := (&ProjectClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(projectaiconfig.Table, projectaiconfig.FieldID, id),
+			sqlgraph.To(project.Table, project.FieldID),
+			sqlgraph.Edge(sqlgraph.O2O, true, projectaiconfig.ProjectTable, projectaiconfig.ProjectColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// Hooks returns the client hooks.
+func (c *ProjectAIConfigClient) Hooks() []Hook {
+	return c.hooks.ProjectAIConfig
+}
+
+// Interceptors returns the client interceptors.
+func (c *ProjectAIConfigClient) Interceptors() []Interceptor {
+	return c.inters.ProjectAIConfig
+}
+
+func (c *ProjectAIConfigClient) mutate(ctx context.Context, m *ProjectAIConfigMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&ProjectAIConfigCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&ProjectAIConfigUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&ProjectAIConfigUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&ProjectAIConfigDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown ProjectAIConfig mutation op: %q", m.Op())
 	}
 }
 
@@ -4639,19 +6109,23 @@ func (c *UserAPITokenProjectClient) mutate(ctx context.Context, m *UserAPITokenP
 // hooks and interceptors per client, for fast access.
 type (
 	hooks struct {
-		AISetting, AlertEvent, AlertRule, AuditEvent, InhibitionRule, Issue,
-		IssueLifecycleEvent, NotificationChannel, PlatformKeyFingerprint, ProfileMeta,
-		Project, ProjectAPIToken, ProjectAlertConfig, ProjectMember, ReplaySegment,
-		ReplaySession, ScrapeTarget, Session, Silence, SourceMapArtifact,
-		SourceMapUploadToken, TelemetryInbox, TelemetryInboxState, User, UserAPIToken,
-		UserAPITokenProject []ent.Hook
+		AIAgent, AIAgentToken, AISetting, AlertEvent, AlertRule, AuditEvent,
+		InhibitionRule, Issue, IssueAIAttempt, IssueAIAttemptEvent,
+		IssueAIContextSnapshot, IssueAIJob, IssueAIJobRequest, IssueLifecycleEvent,
+		NotificationChannel, PlatformKeyFingerprint, ProfileMeta, Project,
+		ProjectAIConfig, ProjectAPIToken, ProjectAlertConfig, ProjectMember,
+		ReplaySegment, ReplaySession, ScrapeTarget, Session, Silence,
+		SourceMapArtifact, SourceMapUploadToken, TelemetryInbox, TelemetryInboxState,
+		User, UserAPIToken, UserAPITokenProject []ent.Hook
 	}
 	inters struct {
-		AISetting, AlertEvent, AlertRule, AuditEvent, InhibitionRule, Issue,
-		IssueLifecycleEvent, NotificationChannel, PlatformKeyFingerprint, ProfileMeta,
-		Project, ProjectAPIToken, ProjectAlertConfig, ProjectMember, ReplaySegment,
-		ReplaySession, ScrapeTarget, Session, Silence, SourceMapArtifact,
-		SourceMapUploadToken, TelemetryInbox, TelemetryInboxState, User, UserAPIToken,
-		UserAPITokenProject []ent.Interceptor
+		AIAgent, AIAgentToken, AISetting, AlertEvent, AlertRule, AuditEvent,
+		InhibitionRule, Issue, IssueAIAttempt, IssueAIAttemptEvent,
+		IssueAIContextSnapshot, IssueAIJob, IssueAIJobRequest, IssueLifecycleEvent,
+		NotificationChannel, PlatformKeyFingerprint, ProfileMeta, Project,
+		ProjectAIConfig, ProjectAPIToken, ProjectAlertConfig, ProjectMember,
+		ReplaySegment, ReplaySession, ScrapeTarget, Session, Silence,
+		SourceMapArtifact, SourceMapUploadToken, TelemetryInbox, TelemetryInboxState,
+		User, UserAPIToken, UserAPITokenProject []ent.Interceptor
 	}
 )

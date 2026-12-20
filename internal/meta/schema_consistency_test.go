@@ -5,6 +5,10 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"sort"
@@ -12,15 +16,146 @@ import (
 	"testing"
 	"time"
 
+	"entgo.io/ent"
+	"entgo.io/ent/dialect/entsql"
+	"entgo.io/ent/schema/field"
+	"github.com/eimsound/lazy-observe/internal/db/ent/aiagent"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattempt"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattemptevent"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijob"
 	"github.com/eimsound/lazy-observe/internal/db/ent/profilemeta"
+	dbschema "github.com/eimsound/lazy-observe/internal/db/schema"
 )
 
 var (
 	sqlCreateTableRe = regexp.MustCompile(`(?i)^\s*CREATE\s+TABLE\s+([a-z0-9_]+)\s*\(`)
 	sqlCreateIndexRe = regexp.MustCompile(
-		`(?i)^\s*CREATE\s+(UNIQUE\s+)?INDEX\s+([a-z0-9_]+)\s+ON\s+([a-z0-9_]+)\s*\(([^)]+)\)`,
+		`(?i)^\s*CREATE\s+(UNIQUE\s+)?INDEX\s+([a-z0-9_]+)\s+ON\s+([a-z0-9_]+)\s*\(([^)]+)\)(?:\s+WHERE\s+(.+))?$`,
 	)
+	pgTypeCastRe = regexp.MustCompile(`::(?:character\s+varying|text|integer|bigint|smallint|boolean)\b`)
+	pgAnyArrayRe = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\s*=\s*ANY\s*\(\s*ARRAY\s*\[([^\]]+)\]\s*\)`)
 )
+
+func formatIndexWhereSuffix(where string) string {
+	norm := normalizeIndexWhere(where)
+	if norm == "" {
+		return ""
+	}
+	return " where=" + norm
+}
+
+// normalizeIndexWhere canonicalizes SQLite, PostgreSQL pg_get_expr, and Ent
+// IndexWhere predicates so equivalent partial-index filters compare equal
+// while semantic differences (including partial vs. total indexes) fail.
+func normalizeIndexWhere(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	for {
+		trimmed := stripOuterParens(s)
+		if trimmed == s {
+			break
+		}
+		s = trimmed
+	}
+	s = pgTypeCastRe.ReplaceAllString(s, "")
+	for {
+		replaced := pgAnyArrayRe.ReplaceAllString(s, "$1 IN ($2)")
+		if replaced == s {
+			break
+		}
+		s = replaced
+	}
+	for {
+		trimmed := stripOuterParens(s)
+		if trimmed == s {
+			break
+		}
+		s = trimmed
+	}
+	// Lowercase and collapse whitespace outside single-quoted string literals.
+	var b strings.Builder
+	inQuote := false
+	prevSpace := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if inQuote {
+			b.WriteByte(ch)
+			if ch == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					i++
+					b.WriteByte(s[i])
+					continue
+				}
+				inQuote = false
+			}
+			prevSpace = false
+			continue
+		}
+		switch ch {
+		case '\'':
+			inQuote = true
+			b.WriteByte(ch)
+			prevSpace = false
+		case '"':
+			// Strip identifier quoting differences between dialects.
+		case ' ', '\t', '\n', '\r':
+			if !prevSpace && b.Len() > 0 {
+				b.WriteByte(' ')
+				prevSpace = true
+			}
+		default:
+			if ch >= 'A' && ch <= 'Z' {
+				ch += 'a' - 'A'
+			}
+			b.WriteByte(ch)
+			prevSpace = false
+		}
+	}
+	out := strings.TrimSpace(b.String())
+	out = strings.ReplaceAll(out, "( ", "(")
+	out = strings.ReplaceAll(out, " )", ")")
+	out = strings.ReplaceAll(out, " ,", ",")
+	return out
+}
+
+func stripOuterParens(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) < 2 || s[0] != '(' || s[len(s)-1] != ')' {
+		return s
+	}
+	depth := 0
+	inQuote := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if inQuote {
+			if ch == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					i++
+					continue
+				}
+				inQuote = false
+			}
+			continue
+		}
+		switch ch {
+		case '\'':
+			inQuote = true
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 && i < len(s)-1 {
+				return s
+			}
+		}
+	}
+	if depth != 0 {
+		return s
+	}
+	return strings.TrimSpace(s[1 : len(s)-1])
+}
 
 func TestBaselineSQLDeclarationsMatchAcrossDialects(t *testing.T) {
 	extract := func(path string) (tables []string, indexes []string) {
@@ -44,7 +179,14 @@ func TestBaselineSQLDeclarationsMatchAcrossDialects(t *testing.T) {
 				cols = strings.Join(strings.Fields(cols), " ")
 				indexes = append(
 					indexes,
-					fmt.Sprintf("%s.%s:unique=%t(%s)", strings.ToLower(m[3]), strings.ToLower(m[2]), unique, cols),
+					fmt.Sprintf(
+						"%s.%s:unique=%t(%s)%s",
+						strings.ToLower(m[3]),
+						strings.ToLower(m[2]),
+						unique,
+						cols,
+						formatIndexWhereSuffix(m[5]),
+					),
 				)
 			}
 		}
@@ -73,6 +215,14 @@ func TestBaselineSQLDeclarationsMatchAcrossDialects(t *testing.T) {
 		"source_map_sweep_claims",
 		"project_members",
 		"user_api_token_projects",
+		"project_ai_configs",
+		"issue_ai_jobs",
+		"issue_ai_job_requests",
+		"issue_ai_context_snapshots",
+		"issue_ai_attempts",
+		"issue_ai_attempt_events",
+		"ai_agent_tokens",
+		"ai_agents",
 	} {
 		if !tableSet[required] {
 			t.Fatalf("baseline missing required table %q", required)
@@ -341,7 +491,8 @@ func schemaUniqueConstraints(t *testing.T, store *Store) []string {
 					FROM unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord)
 					JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
 					ORDER BY k.ord
-				), ',')
+				), ','),
+				COALESCE(pg_get_expr(ix.indpred, ix.indrelid), '')
 			FROM pg_index ix
 			JOIN pg_class t ON t.oid = ix.indrelid
 			JOIN pg_namespace n ON n.oid = t.relnamespace
@@ -355,11 +506,11 @@ func schemaUniqueConstraints(t *testing.T, store *Store) []string {
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var table, cols string
-			if err := rows.Scan(&table, &cols); err != nil {
+			var table, cols, pred string
+			if err := rows.Scan(&table, &cols, &pred); err != nil {
 				t.Fatal(err)
 			}
-			result = append(result, fmt.Sprintf("%s:(%s)", table, cols))
+			result = append(result, fmt.Sprintf("%s:(%s)%s", table, cols, formatIndexWhereSuffix(pred)))
 		}
 		if err := rows.Err(); err != nil {
 			t.Fatal(err)
@@ -369,7 +520,11 @@ func schemaUniqueConstraints(t *testing.T, store *Store) []string {
 	}
 	names := sqliteTableNames(t, ctx, store.db)
 	for _, table := range names {
-		var uniqueIdxNames []string
+		type sqliteUniqueIdx struct {
+			name    string
+			partial bool
+		}
+		var uniqueIdxs []sqliteUniqueIdx
 		func() {
 			idxRows, err := store.db.QueryContext(ctx, `PRAGMA index_list("`+table+`")`)
 			if err != nil {
@@ -383,20 +538,45 @@ func schemaUniqueConstraints(t *testing.T, store *Store) []string {
 					t.Fatal(err)
 				}
 				if unique == 1 && (origin == "c" || origin == "u") {
-					uniqueIdxNames = append(uniqueIdxNames, name)
+					uniqueIdxs = append(uniqueIdxs, sqliteUniqueIdx{name: name, partial: partial == 1})
 				}
 			}
 			if err := idxRows.Err(); err != nil {
 				t.Fatal(err)
 			}
 		}()
-		for _, idxName := range uniqueIdxNames {
-			cols := sqliteIndexColumns(t, ctx, store.db, idxName)
-			result = append(result, fmt.Sprintf("%s:(%s)", table, strings.Join(cols, ",")))
+		for _, idx := range uniqueIdxs {
+			cols := sqliteIndexColumns(t, ctx, store.db, idx.name)
+			pred := sqliteIndexWhere(t, ctx, store.db, idx.name, idx.partial)
+			result = append(
+				result,
+				fmt.Sprintf("%s:(%s)%s", table, strings.Join(cols, ","), formatIndexWhereSuffix(pred)),
+			)
 		}
 	}
 	sort.Strings(result)
 	return result
+}
+
+func sqliteIndexWhere(t *testing.T, ctx context.Context, db *sql.DB, idxName string, partial bool) string {
+	t.Helper()
+	if !partial {
+		return ""
+	}
+	var rawSQL sql.NullString
+	if err := db.QueryRowContext(
+		ctx,
+		`SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?`,
+		idxName,
+	).Scan(&rawSQL); err != nil {
+		t.Fatalf("read sqlite_master sql for index %q: %v", idxName, err)
+	}
+	normalized := strings.Join(strings.Fields(strings.TrimSpace(rawSQL.String)), " ")
+	m := sqlCreateIndexRe.FindStringSubmatch(normalized)
+	if m == nil || strings.TrimSpace(m[5]) == "" {
+		t.Fatalf("partial sqlite index %q missing WHERE clause in sql=%q", idxName, rawSQL.String)
+	}
+	return m[5]
 }
 
 func sqliteIndexColumns(t *testing.T, ctx context.Context, db *sql.DB, idxName string) []string {
@@ -441,7 +621,8 @@ func schemaIndexes(t *testing.T, store *Store) []string {
 					FROM unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord)
 					JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
 					ORDER BY k.ord
-				), ',')
+				), ','),
+				COALESCE(pg_get_expr(ix.indpred, ix.indrelid), '')
 			FROM pg_index ix
 			JOIN pg_class t ON t.oid = ix.indrelid
 			JOIN pg_class i ON i.oid = ix.indexrelid
@@ -457,12 +638,15 @@ func schemaIndexes(t *testing.T, store *Store) []string {
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var table, name, cols string
+			var table, name, cols, pred string
 			var unique bool
-			if err := rows.Scan(&table, &name, &unique, &cols); err != nil {
+			if err := rows.Scan(&table, &name, &unique, &cols, &pred); err != nil {
 				t.Fatal(err)
 			}
-			result = append(result, fmt.Sprintf("%s.%s:unique=%t(%s)", table, name, unique, cols))
+			result = append(
+				result,
+				fmt.Sprintf("%s.%s:unique=%t(%s)%s", table, name, unique, cols, formatIndexWhereSuffix(pred)),
+			)
 		}
 		if err := rows.Err(); err != nil {
 			t.Fatal(err)
@@ -473,8 +657,9 @@ func schemaIndexes(t *testing.T, store *Store) []string {
 	names := sqliteTableNames(t, ctx, store.db)
 	for _, table := range names {
 		type sqliteIndex struct {
-			name   string
-			unique bool
+			name    string
+			unique  bool
+			partial bool
 		}
 		var indexes []sqliteIndex
 		func() {
@@ -492,7 +677,7 @@ func schemaIndexes(t *testing.T, store *Store) []string {
 				if origin != "c" {
 					continue
 				}
-				indexes = append(indexes, sqliteIndex{name: name, unique: unique == 1})
+				indexes = append(indexes, sqliteIndex{name: name, unique: unique == 1, partial: partial == 1})
 			}
 			if err := idxRows.Err(); err != nil {
 				t.Fatal(err)
@@ -500,9 +685,17 @@ func schemaIndexes(t *testing.T, store *Store) []string {
 		}()
 		for _, idx := range indexes {
 			cols := sqliteIndexColumns(t, ctx, store.db, idx.name)
+			pred := sqliteIndexWhere(t, ctx, store.db, idx.name, idx.partial)
 			result = append(
 				result,
-				fmt.Sprintf("%s.%s:unique=%t(%s)", table, idx.name, idx.unique, strings.Join(cols, ",")),
+				fmt.Sprintf(
+					"%s.%s:unique=%t(%s)%s",
+					table,
+					idx.name,
+					idx.unique,
+					strings.Join(cols, ","),
+					formatIndexWhereSuffix(pred),
+				),
 			)
 		}
 	}
@@ -907,5 +1100,473 @@ func assertSchemaCRUD(t *testing.T, store *Store) {
 		[]int{p.ID},
 	); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func allEntSchemas(t *testing.T) map[string]ent.Interface {
+	t.Helper()
+	schemas := map[string]ent.Interface{
+		"AIAgent":                dbschema.AIAgent{},
+		"AIAgentToken":           dbschema.AIAgentToken{},
+		"AISetting":              dbschema.AISetting{},
+		"AlertEvent":             dbschema.AlertEvent{},
+		"AlertRule":              dbschema.AlertRule{},
+		"AuditEvent":             dbschema.AuditEvent{},
+		"InhibitionRule":         dbschema.InhibitionRule{},
+		"Issue":                  dbschema.Issue{},
+		"IssueAIAttempt":         dbschema.IssueAIAttempt{},
+		"IssueAIAttemptEvent":    dbschema.IssueAIAttemptEvent{},
+		"IssueAIContextSnapshot": dbschema.IssueAIContextSnapshot{},
+		"IssueAIJob":             dbschema.IssueAIJob{},
+		"IssueAIJobRequest":      dbschema.IssueAIJobRequest{},
+		"IssueLifecycleEvent":    dbschema.IssueLifecycleEvent{},
+		"NotificationChannel":    dbschema.NotificationChannel{},
+		"PlatformKeyFingerprint": dbschema.PlatformKeyFingerprint{},
+		"ProfileMeta":            dbschema.ProfileMeta{},
+		"Project":                dbschema.Project{},
+		"ProjectAIConfig":        dbschema.ProjectAIConfig{},
+		"ProjectAlertConfig":     dbschema.ProjectAlertConfig{},
+		"ProjectAPIToken":        dbschema.ProjectAPIToken{},
+		"ProjectMember":          dbschema.ProjectMember{},
+		"ReplaySegment":          dbschema.ReplaySegment{},
+		"ReplaySession":          dbschema.ReplaySession{},
+		"ScrapeTarget":           dbschema.ScrapeTarget{},
+		"Session":                dbschema.Session{},
+		"Silence":                dbschema.Silence{},
+		"SourceMapArtifact":      dbschema.SourceMapArtifact{},
+		"SourceMapUploadToken":   dbschema.SourceMapUploadToken{},
+		"TelemetryInbox":         dbschema.TelemetryInbox{},
+		"TelemetryInboxState":    dbschema.TelemetryInboxState{},
+		"User":                   dbschema.User{},
+		"UserAPIToken":           dbschema.UserAPIToken{},
+		"UserAPITokenProject":    dbschema.UserAPITokenProject{},
+	}
+
+	// Guard against new Ent schemas being added without updating this registry.
+	schemaFiles, err := filepath.Glob(filepath.Join("..", "db", "schema", "*.go"))
+	if err != nil {
+		t.Fatalf("glob internal/db/schema: %v", err)
+	}
+	fset := token.NewFileSet()
+	discovered := make(map[string]bool)
+	for _, path := range schemaFiles {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		file, parseErr := parser.ParseFile(fset, path, nil, 0)
+		if parseErr != nil {
+			t.Fatalf("parse %s: %v", path, parseErr)
+		}
+		for _, decl := range file.Decls {
+			genDecl, ok := decl.(*ast.GenDecl)
+			if !ok || genDecl.Tok != token.TYPE {
+				continue
+			}
+			for _, spec := range genDecl.Specs {
+				ts, ok := spec.(*ast.TypeSpec)
+				if !ok {
+					continue
+				}
+				st, ok := ts.Type.(*ast.StructType)
+				if !ok || st.Fields == nil {
+					continue
+				}
+				for _, f := range st.Fields.List {
+					if len(f.Names) != 0 {
+						continue
+					}
+					sel, ok := f.Type.(*ast.SelectorExpr)
+					if ok && sel.Sel.Name == "Schema" {
+						discovered[ts.Name.Name] = true
+					}
+				}
+			}
+		}
+	}
+	for name := range discovered {
+		if _, ok := schemas[name]; !ok {
+			t.Fatalf("Ent schema %q in internal/db/schema is missing from allEntSchemas registry", name)
+		}
+	}
+	return schemas
+}
+
+func entSchemaTableName(typeName string, s ent.Interface) string {
+	for _, ann := range s.Annotations() {
+		switch a := ann.(type) {
+		case entsql.Annotation:
+			if a.Table != "" {
+				return a.Table
+			}
+		case *entsql.Annotation:
+			if a != nil && a.Table != "" {
+				return a.Table
+			}
+		}
+	}
+	// Fallback table names matching Ent default pluralization for schemas
+	// without an explicit entsql.Annotation{Table: ...}.
+	switch typeName {
+	case "AISetting":
+		return "ai_settings"
+	case "Issue":
+		return "issues"
+	default:
+		return strings.ToLower(typeName) + "s"
+	}
+}
+
+func TestEntSchemaPartialIndexesMatchBaselines(t *testing.T) {
+	entPartials := make([]string, 0)
+	for typeName, s := range allEntSchemas(t) {
+		table := entSchemaTableName(typeName, s)
+		for _, idx := range s.Indexes() {
+			desc := idx.Descriptor()
+			var where string
+			var descCols map[string]bool
+			for _, ann := range desc.Annotations {
+				switch a := ann.(type) {
+				case entsql.IndexAnnotation:
+					if a.Where != "" {
+						where = a.Where
+					}
+					if len(a.DescColumns) > 0 {
+						descCols = a.DescColumns
+					}
+				case *entsql.IndexAnnotation:
+					if a == nil {
+						continue
+					}
+					if a.Where != "" {
+						where = a.Where
+					}
+					if len(a.DescColumns) > 0 {
+						descCols = a.DescColumns
+					}
+				}
+			}
+			if strings.TrimSpace(where) == "" {
+				continue
+			}
+			cols := make([]string, len(desc.Fields))
+			for i, col := range desc.Fields {
+				if descCols[col] {
+					cols[i] = strings.ToLower(col) + " desc"
+				} else {
+					cols[i] = strings.ToLower(col)
+				}
+			}
+			entPartials = append(
+				entPartials,
+				fmt.Sprintf(
+					"%s.%s:unique=%t(%s)%s",
+					table,
+					strings.ToLower(desc.StorageKey),
+					desc.Unique,
+					strings.Join(cols, ", "),
+					formatIndexWhereSuffix(where),
+				),
+			)
+		}
+	}
+	sort.Strings(entPartials)
+	if len(entPartials) == 0 {
+		t.Fatal("expected at least one partial index in Ent schemas")
+	}
+
+	extractBaselinePartials := func(path string) []string {
+		raw, err := migrationFiles.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		var out []string
+		for _, stmt := range strings.Split(string(raw), ";") {
+			normalized := strings.Join(strings.Fields(strings.TrimSpace(stmt)), " ")
+			if normalized == "" {
+				continue
+			}
+			m := sqlCreateIndexRe.FindStringSubmatch(normalized)
+			if m == nil || strings.TrimSpace(m[5]) == "" {
+				continue
+			}
+			unique := strings.TrimSpace(m[1]) != ""
+			cols := strings.ReplaceAll(strings.ToLower(m[4]), `"`, "")
+			cols = strings.Join(strings.Fields(cols), " ")
+			out = append(
+				out,
+				fmt.Sprintf(
+					"%s.%s:unique=%t(%s)%s",
+					strings.ToLower(m[3]),
+					strings.ToLower(m[2]),
+					unique,
+					cols,
+					formatIndexWhereSuffix(m[5]),
+				),
+			)
+		}
+		sort.Strings(out)
+		return out
+	}
+
+	sqlitePartials := extractBaselinePartials("migrations/001_baseline.sql")
+	pgPartials := extractBaselinePartials("migrations/postgres/001_baseline.sql")
+
+	if !reflect.DeepEqual(entPartials, sqlitePartials) {
+		t.Fatalf("partial indexes differ between Ent schema and SQLite baseline:\nent:    %v\nsqlite: %v",
+			entPartials, sqlitePartials)
+	}
+	if !reflect.DeepEqual(entPartials, pgPartials) {
+		t.Fatalf("partial indexes differ between Ent schema and PostgreSQL baseline:\nent:      %v\npostgres: %v",
+			entPartials, pgPartials)
+	}
+}
+
+func extractTableBody(t *testing.T, sqlText, table string) string {
+	t.Helper()
+	for _, stmt := range strings.Split(sqlText, ";") {
+		normalized := strings.Join(strings.Fields(strings.TrimSpace(stmt)), " ")
+		m := sqlCreateTableRe.FindStringSubmatch(normalized)
+		if m != nil && strings.EqualFold(m[1], table) {
+			return normalized
+		}
+	}
+	t.Fatalf("CREATE TABLE %s not found in baseline", table)
+	return ""
+}
+
+func extractBaselineEnumCheckValues(t *testing.T, sqlText, table, column string) []string {
+	t.Helper()
+	body := extractTableBody(t, sqlText, table)
+	re := regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(column) + `\s+IN\s*\(([^)]+)\)`)
+	m := re.FindStringSubmatch(body)
+	if m == nil {
+		t.Fatalf("CHECK (%s IN (...)) not found in table %s", column, table)
+	}
+	parts := strings.Split(m[1], ",")
+	vals := make([]string, 0, len(parts))
+	for _, p := range parts {
+		v := strings.TrimSpace(p)
+		v = strings.TrimPrefix(v, "'")
+		v = strings.TrimSuffix(v, "'")
+		vals = append(vals, v)
+	}
+	return vals
+}
+
+func extractEntEnumValues(t *testing.T, s ent.Interface, fieldName string) []string {
+	t.Helper()
+	for _, f := range s.Fields() {
+		desc := f.Descriptor()
+		if desc.Name == fieldName {
+			vals := make([]string, 0, len(desc.Enums))
+			for _, e := range desc.Enums {
+				vals = append(vals, e.V)
+			}
+			return vals
+		}
+	}
+	t.Fatalf("field %q not found on Ent schema %T", fieldName, s)
+	return nil
+}
+
+func stringSlice[T ~string](in []T) []string {
+	out := make([]string, len(in))
+	for i, v := range in {
+		out[i] = string(v)
+	}
+	return out
+}
+
+func TestIssueAIEnumConstraintsMatchSourceOfTruth(t *testing.T) {
+	sqliteRaw, err := migrationFiles.ReadFile("migrations/001_baseline.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pgRaw, err := migrationFiles.ReadFile("migrations/postgres/001_baseline.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checks := []struct {
+		name      string
+		table     string
+		column    string
+		schema    ent.Interface
+		canonical []string
+		validate  func(string) error
+	}{
+		{
+			name:      "issue_ai_jobs.trigger",
+			table:     "issue_ai_jobs",
+			column:    "trigger",
+			schema:    dbschema.IssueAIJob{},
+			canonical: stringSlice(AllIssueAIJobTriggers()),
+			validate:  func(v string) error { return issueaijob.TriggerValidator(issueaijob.Trigger(v)) },
+		},
+		{
+			name:      "issue_ai_jobs.status",
+			table:     "issue_ai_jobs",
+			column:    "status",
+			schema:    dbschema.IssueAIJob{},
+			canonical: stringSlice(AllIssueAIJobStatuses()),
+			validate:  func(v string) error { return issueaijob.StatusValidator(issueaijob.Status(v)) },
+		},
+		{
+			name:      "issue_ai_jobs.completion_notice_state",
+			table:     "issue_ai_jobs",
+			column:    "completion_notice_state",
+			schema:    dbschema.IssueAIJob{},
+			canonical: stringSlice(AllIssueAICompletionNoticeStates()),
+			validate: func(v string) error {
+				return issueaijob.CompletionNoticeStateValidator(issueaijob.CompletionNoticeState(v))
+			},
+		},
+		{
+			name:      "issue_ai_attempts.status",
+			table:     "issue_ai_attempts",
+			column:    "status",
+			schema:    dbschema.IssueAIAttempt{},
+			canonical: stringSlice(AllIssueAIAttemptStatuses()),
+			validate:  func(v string) error { return issueaiattempt.StatusValidator(issueaiattempt.Status(v)) },
+		},
+		{
+			name:      "issue_ai_attempt_events.kind",
+			table:     "issue_ai_attempt_events",
+			column:    "kind",
+			schema:    dbschema.IssueAIAttemptEvent{},
+			canonical: stringSlice(AllIssueAIAttemptEventKinds()),
+			validate:  func(v string) error { return issueaiattemptevent.KindValidator(issueaiattemptevent.Kind(v)) },
+		},
+		{
+			name:      "ai_agents.mode",
+			table:     "ai_agents",
+			column:    "mode",
+			schema:    dbschema.AIAgent{},
+			canonical: stringSlice(AllAIAgentModes()),
+			validate:  func(v string) error { return aiagent.ModeValidator(aiagent.Mode(v)) },
+		},
+	}
+
+	for _, tc := range checks {
+		t.Run(tc.name, func(t *testing.T) {
+			entVals := extractEntEnumValues(t, tc.schema, tc.column)
+			if !reflect.DeepEqual(entVals, tc.canonical) {
+				t.Fatalf("Ent schema enum %s = %v, want %v", tc.name, entVals, tc.canonical)
+			}
+			sqliteVals := extractBaselineEnumCheckValues(t, string(sqliteRaw), tc.table, tc.column)
+			if !reflect.DeepEqual(sqliteVals, tc.canonical) {
+				t.Fatalf("SQLite baseline CHECK %s = %v, want %v", tc.name, sqliteVals, tc.canonical)
+			}
+			pgVals := extractBaselineEnumCheckValues(t, string(pgRaw), tc.table, tc.column)
+			if !reflect.DeepEqual(pgVals, tc.canonical) {
+				t.Fatalf("PostgreSQL baseline CHECK %s = %v, want %v", tc.name, pgVals, tc.canonical)
+			}
+			for _, v := range tc.canonical {
+				if err := tc.validate(v); err != nil {
+					t.Fatalf("Ent validator rejected canonical value %q for %s: %v", v, tc.name, err)
+				}
+			}
+			if err := tc.validate("__unknown_enum_value__"); err == nil {
+				t.Fatalf("Ent validator unexpectedly accepted unknown value for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestPostgresIssueAIColumnTypesMatchEntSchema(t *testing.T) {
+	if postgresAdminURL == "" {
+		t.Skip("set LO_TEST_PG=1 to verify PostgreSQL Issue AI column types against Ent schema")
+	}
+	store := newPostgresTestStore(t)
+
+	// Derive expected PostgreSQL types for time and 64-bit integer columns
+	// directly from the Ent schemas touched by Issue AI so there is a single
+	// source of truth and PostgreSQL baseline drift (e.g. TIMESTAMP instead of
+	// TIMESTAMPTZ, or INTEGER instead of BIGINT) fails loudly.
+	schemas := allEntSchemas(t)
+	targetNames := []string{
+		"AIAgent",
+		"AIAgentToken",
+		"AISetting",
+		"Issue",
+		"IssueAIAttempt",
+		"IssueAIAttemptEvent",
+		"IssueAIContextSnapshot",
+		"IssueAIJob",
+		"IssueAIJobRequest",
+		"ProjectAIConfig",
+	}
+
+	type colKey struct {
+		table  string
+		column string
+	}
+	wantTypes := make(map[colKey]string)
+	targetTables := make(map[string]bool, len(targetNames))
+	for _, typeName := range targetNames {
+		s, ok := schemas[typeName]
+		if !ok {
+			t.Fatalf("missing Ent schema %q in allEntSchemas", typeName)
+		}
+		table := entSchemaTableName(typeName, s)
+		targetTables[table] = true
+		for _, f := range s.Fields() {
+			desc := f.Descriptor()
+			if desc.Info == nil {
+				continue
+			}
+			switch desc.Info.Type {
+			case field.TypeTime:
+				wantTypes[colKey{table: table, column: desc.Name}] = "timestamp with time zone"
+			case field.TypeInt64:
+				wantTypes[colKey{table: table, column: desc.Name}] = "bigint"
+			}
+		}
+	}
+	if len(wantTypes) == 0 {
+		t.Fatal("expected non-empty derived PostgreSQL type expectations from Ent schemas")
+	}
+
+	rows, err := store.db.QueryContext(context.Background(), `
+		SELECT table_name, column_name, data_type
+		FROM information_schema.columns
+		WHERE table_schema = 'public'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+
+	gotTypes := make(map[colKey]string)
+	for rows.Next() {
+		var table, column, dataType string
+		if err := rows.Scan(&table, &column, &dataType); err != nil {
+			t.Fatal(err)
+		}
+		if targetTables[table] {
+			gotTypes[colKey{table: table, column: column}] = strings.ToLower(strings.TrimSpace(dataType))
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	keys := make([]colKey, 0, len(wantTypes))
+	for k := range wantTypes {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].table != keys[j].table {
+			return keys[i].table < keys[j].table
+		}
+		return keys[i].column < keys[j].column
+	})
+	for _, k := range keys {
+		got, ok := gotTypes[k]
+		if !ok {
+			t.Fatalf("PostgreSQL table %s missing column %s declared in Ent schema", k.table, k.column)
+		}
+		if got != wantTypes[k] {
+			t.Fatalf("PostgreSQL %s.%s data_type = %q, want %q (per Ent schema)", k.table, k.column, got, wantTypes[k])
+		}
 	}
 }

@@ -746,6 +746,20 @@ func (s *Store) DeleteProject(ctx context.Context, id int) error {
 	if err != nil {
 		return err
 	}
+	if s.dialect == dialect.Postgres {
+		// Lock the project row with FOR NO KEY UPDATE after telemetry_inbox_state
+		// and before touching Issue AI jobs so DeleteProject matches the global
+		// lock ordering (telemetry_inbox_state -> projects -> issue_ai_jobs; ADR 0019)
+		// and serializes with Issue AI daily-limit FOR NO KEY UPDATE locks without
+		// conflicting with FOR KEY SHARE locks acquired by foreign-key inserts.
+		if err := tx.QueryRowContext(ctx, `SELECT slug FROM projects WHERE id = $1 FOR NO KEY UPDATE`, id).
+			Scan(&projectSlug); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return &NotFoundError{project.Label}
+			}
+			return err
+		}
+	}
 	var activeItems, activeBytes int64
 	if err := tx.QueryRowContext(ctx, bind(s.dialect, `SELECT COUNT(*), COALESCE(SUM(payload_bytes), 0)
 		FROM telemetry_inbox WHERE project_id = ? AND status IN ('pending', 'processing')`), id).
@@ -786,6 +800,13 @@ func (s *Store) DeleteProject(ctx context.Context, id int) error {
 		`DELETE FROM inhibition_rules WHERE project_id = ?`,
 		`DELETE FROM issue_lifecycle_events WHERE project_id = ?`,
 		`DELETE FROM telemetry_inbox WHERE project_id = ?`,
+		`DELETE FROM issue_ai_attempt_events WHERE attempt_id IN (SELECT a.id FROM issue_ai_attempts a JOIN issue_ai_jobs j ON j.id = a.job_id WHERE j.project_id = ?)`,
+		`DELETE FROM issue_ai_attempts WHERE job_id IN (SELECT id FROM issue_ai_jobs WHERE project_id = ?)`,
+		`DELETE FROM issue_ai_context_snapshots WHERE job_id IN (SELECT id FROM issue_ai_jobs WHERE project_id = ?)`,
+		`DELETE FROM issue_ai_job_requests WHERE project_id = ?`,
+		`UPDATE issues SET ai_analysis_job_id = NULL WHERE project_id = ? AND ai_analysis_job_id IS NOT NULL`,
+		`DELETE FROM issue_ai_jobs WHERE project_id = ?`,
+		`DELETE FROM project_ai_configs WHERE project_id = ?`,
 		`DELETE FROM issues WHERE project_id = ?`,
 		`DELETE FROM replay_segments WHERE project_id = ?`,
 		`DELETE FROM replay_sessions WHERE project_id = ?`,

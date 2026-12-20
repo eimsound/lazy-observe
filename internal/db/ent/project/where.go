@@ -493,6 +493,75 @@ func HasAlertConfigWith(preds ...predicate.ProjectAlertConfig) predicate.Project
 	})
 }
 
+// HasAiConfig applies the HasEdge predicate on the "ai_config" edge.
+func HasAiConfig() predicate.Project {
+	return predicate.Project(func(s *sql.Selector) {
+		step := sqlgraph.NewStep(
+			sqlgraph.From(Table, FieldID),
+			sqlgraph.Edge(sqlgraph.O2O, false, AiConfigTable, AiConfigColumn),
+		)
+		sqlgraph.HasNeighbors(s, step)
+	})
+}
+
+// HasAiConfigWith applies the HasEdge predicate on the "ai_config" edge with a given conditions (other predicates).
+func HasAiConfigWith(preds ...predicate.ProjectAIConfig) predicate.Project {
+	return predicate.Project(func(s *sql.Selector) {
+		step := newAiConfigStep()
+		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
+			for _, p := range preds {
+				p(s)
+			}
+		})
+	})
+}
+
+// HasIssueAiJobs applies the HasEdge predicate on the "issue_ai_jobs" edge.
+func HasIssueAiJobs() predicate.Project {
+	return predicate.Project(func(s *sql.Selector) {
+		step := sqlgraph.NewStep(
+			sqlgraph.From(Table, FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, IssueAiJobsTable, IssueAiJobsColumn),
+		)
+		sqlgraph.HasNeighbors(s, step)
+	})
+}
+
+// HasIssueAiJobsWith applies the HasEdge predicate on the "issue_ai_jobs" edge with a given conditions (other predicates).
+func HasIssueAiJobsWith(preds ...predicate.IssueAIJob) predicate.Project {
+	return predicate.Project(func(s *sql.Selector) {
+		step := newIssueAiJobsStep()
+		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
+			for _, p := range preds {
+				p(s)
+			}
+		})
+	})
+}
+
+// HasIssueAiJobRequests applies the HasEdge predicate on the "issue_ai_job_requests" edge.
+func HasIssueAiJobRequests() predicate.Project {
+	return predicate.Project(func(s *sql.Selector) {
+		step := sqlgraph.NewStep(
+			sqlgraph.From(Table, FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, IssueAiJobRequestsTable, IssueAiJobRequestsColumn),
+		)
+		sqlgraph.HasNeighbors(s, step)
+	})
+}
+
+// HasIssueAiJobRequestsWith applies the HasEdge predicate on the "issue_ai_job_requests" edge with a given conditions (other predicates).
+func HasIssueAiJobRequestsWith(preds ...predicate.IssueAIJobRequest) predicate.Project {
+	return predicate.Project(func(s *sql.Selector) {
+		step := newIssueAiJobRequestsStep()
+		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
+			for _, p := range preds {
+				p(s)
+			}
+		})
+	})
+}
+
 // HasScrapeTargets applies the HasEdge predicate on the "scrape_targets" edge.
 func HasScrapeTargets() predicate.Project {
 	return predicate.Project(func(s *sql.Selector) {

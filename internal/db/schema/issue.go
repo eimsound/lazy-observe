@@ -2,6 +2,7 @@ package schema
 
 import (
 	"entgo.io/ent"
+	"entgo.io/ent/dialect/entsql"
 	"entgo.io/ent/schema/edge"
 	"entgo.io/ent/schema/field"
 	"entgo.io/ent/schema/index"
@@ -28,6 +29,7 @@ func (Issue) Fields() []ent.Field {
 		field.String("last_event_id").NotEmpty(),
 		field.JSON("ai_analysis", map[string]any{}).Optional(),
 		field.Time("ai_analysis_at").Optional().Nillable(),
+		field.Int("ai_analysis_job_id").Optional().Nillable(),
 		field.Int("project_id"),
 	}
 }
@@ -37,11 +39,20 @@ func (Issue) Indexes() []ent.Index {
 		index.Fields("project_id", "fingerprint").Unique(),
 		index.Fields("project_id", "status", "last_seen"),
 		index.Fields("status", "last_seen"),
+		index.Fields("ai_analysis_job_id").
+			StorageKey("issues_ai_analysis_job_id").
+			Annotations(entsql.IndexWhere("ai_analysis_job_id IS NOT NULL")),
 	}
 }
 
 func (Issue) Edges() []ent.Edge {
 	return []ent.Edge{
 		edge.From("project", Project.Type).Ref("issues").Field("project_id").Unique().Required(),
+		edge.To("ai_jobs", IssueAIJob.Type).Annotations(entsql.OnDelete(entsql.Cascade)),
+		edge.To("ai_job_requests", IssueAIJobRequest.Type).Annotations(entsql.OnDelete(entsql.Cascade)),
+		edge.To("ai_analysis_job", IssueAIJob.Type).
+			Field("ai_analysis_job_id").
+			Unique().
+			Annotations(entsql.OnDelete(entsql.SetNull)),
 	}
 }
