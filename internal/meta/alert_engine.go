@@ -120,6 +120,71 @@ func (s *Store) DeleteAlertEngineMember(ctx context.Context, memberID string) (b
 	return rows != 0, err
 }
 
+// ActiveAlertRuleLeases returns every unexpired alert rule lease currently held
+// by memberID together with the database clock timestamp read in the same
+// statement. It returns ErrInactiveAlertEngineMember when memberID is missing
+// or expired in alert_engine_members.
+func (s *Store) ActiveAlertRuleLeases(ctx context.Context, memberID string) ([]AlertRuleLease, time.Time, error) {
+	if err := validateAlertEngineMemberID(memberID); err != nil {
+		return nil, time.Time{}, err
+	}
+	query := `SELECT m.member_id, CURRENT_TIMESTAMP, l.rule_id, l.owner_id, l.epoch, l.expires_at, l.updated_at
+		FROM alert_engine_members AS m
+		LEFT JOIN alert_rule_leases AS l
+			ON l.owner_id = m.member_id AND l.expires_at > CURRENT_TIMESTAMP
+		WHERE m.member_id = ? AND m.expires_at > CURRENT_TIMESTAMP
+		ORDER BY l.rule_id`
+	rows, err := s.db.QueryContext(ctx, s.alertClockSQL(query), memberID)
+	if err != nil {
+		return nil, time.Time{}, fmt.Errorf("list active alert rule leases: %w", err)
+	}
+	defer rows.Close()
+	var (
+		memberActive bool
+		dbNow        time.Time
+		leases       []AlertRuleLease
+	)
+	for rows.Next() {
+		memberActive = true
+		var (
+			foundMemberID string
+			rawNow        any
+			ruleID        sql.NullInt64
+			ownerID       sql.NullString
+			epoch         sql.NullInt64
+			expiresAt     sql.NullTime
+			updatedAt     sql.NullTime
+		)
+		if err := rows.Scan(&foundMemberID, &rawNow, &ruleID, &ownerID, &epoch, &expiresAt, &updatedAt); err != nil {
+			return nil, time.Time{}, fmt.Errorf("scan active alert rule lease: %w", err)
+		}
+		if dbNow.IsZero() {
+			parsedNow, parseErr := parseAggregateTime(rawNow)
+			if parseErr != nil {
+				return nil, time.Time{}, fmt.Errorf("parse active alert rule leases db clock: %w", parseErr)
+			}
+			dbNow = parsedNow
+		}
+		if !ruleID.Valid {
+			continue
+		}
+		leases = append(leases, AlertRuleLease{
+			RuleID:    int(ruleID.Int64),
+			OwnerID:   ownerID.String,
+			Epoch:     epoch.Int64,
+			ExpiresAt: expiresAt.Time,
+			UpdatedAt: updatedAt.Time,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, time.Time{}, fmt.Errorf("iterate active alert rule leases: %w", err)
+	}
+	if !memberActive {
+		return nil, time.Time{}, ErrInactiveAlertEngineMember
+	}
+	return leases, dbNow, nil
+}
+
 func (s *Store) AcquireAlertRuleLease(
 	ctx context.Context,
 	ruleID int,
@@ -545,12 +610,19 @@ func (s *Store) alertEngineMemberActive(ctx context.Context, memberID string) (b
 	return count != 0, nil
 }
 
-func validateAlertEngineMember(memberID string, ttl time.Duration) error {
+func validateAlertEngineMemberID(memberID string) error {
 	if memberID == "" || strings.TrimSpace(memberID) != memberID {
 		return errors.New("alert-engine member ID must be non-empty and have no surrounding whitespace")
 	}
 	if len(memberID) > 255 {
 		return errors.New("alert-engine member ID must not exceed 255 bytes")
+	}
+	return nil
+}
+
+func validateAlertEngineMember(memberID string, ttl time.Duration) error {
+	if err := validateAlertEngineMemberID(memberID); err != nil {
+		return err
 	}
 	if ttl <= 0 {
 		return errors.New("alert-engine TTL must be positive")
