@@ -1,154 +1,220 @@
 # Issue AI 持久分析实施计划
 
-> 状态：后续实施，不属于核心可观测性闭环预生产质量门禁。
+> 状态：执行中（2026-12-20 重启，对应 `#369`）。Issue AI 仍是可选后续能力，不进入核心可观测性闭环的验收门禁。
 
 ## 目标与来源
 
 - 源规格：[Issue AI 持久分析 PRD](../specs/issue-ai-analysis.md)
-- 架构决策：[ADR 0008](../adr/0008-run-issue-ai-as-durable-jobs.md)
+- 架构决策：[ADR 0008](../adr/0008-run-issue-ai-as-durable-jobs.md)（持久任务与接管纪元）、[ADR 0019](../adr/0019-issue-ai-agent-pulls-work.md)（Agent 拉取执行与拓扑）
 - 领域词汇：[GLOSSARY.md](../GLOSSARY.md)
-- 前置能力：核心可观测性闭环预生产质量轮（计划已完成，存于私有归档）产出的持久 Issue 生命周期事实、稳定错误身份和跨信号关联。
-- 最终状态：自动和手工 Issue AI 意图都进入可恢复的持久任务；HTTP 触发不等待模型；固定上下文、准确调用记录、预算、租约、接管纪元、取消、流式历史和权限可通过公开接口验证；AI 成败不影响 Issue、告警或错误摄取。
-- 范围外：把 Issue AI 纳入核心预生产质量验收、Standalone 独立 Worker、多应用副本容量语义、MCP、写工具、货币成本、任务级 token 汇总、WebSocket、旧同步接口或旧发布前数据库兼容路径。
+- 最终状态：自动与手工 Issue AI 意图都进入可恢复的持久任务；HTTP 触发不等待模型；单进程拓扑由内嵌 Agent 执行，`ha` 拓扑由外置 `lazy-observe agent` 执行；固定上下文、准确调用记录、预算、数据库租约、接管纪元、取消、流式历史、权限和分析完成通知都能通过公开接口验证；AI 成败不影响 Issue、告警或错误摄取。
+- 完成条件：Issue AI 独立 E2E 门禁（任务 B14 新增的 mise 任务）与 `mise run e2e-ha`（含外置 Agent）通过，且本文件「最终验证」逐项勾选。
+- 范围外：把 Issue AI 纳入核心预生产质量验收、集群级容量配额与公平调度、MCP 与写工具、货币成本、任务级 token 汇总、WebSocket、旧同步接口或发布前旧数据库的兼容路径。
 
-## 仓库证据
+## 现状（仓库证据，基于 `7c6e566`）
 
-- `internal/gateway/issue_ai_analysis.go` 当前使用容量 128 的进程内 channel；`HandleIssueChange` 入队，`run`/`process` 直接调用模型，队满、进程退出和调用失败只降级为日志。
-- 同一文件的 `postIssueAIAnalysis` 当前同步执行 `generateAndStoreIssueAI`；`issueAIContextBudget`、超时、项目限流和上下文裁剪是编译期常量，尚无持久任务、尝试、租约或调用历史。
-- `internal/gateway/issue_ai_analysis_test.go` 已覆盖输出解析、24 KiB 裁剪、项目限流、自动分析不阻塞摄取和同步生成行为，可作为迁移外部契约的起点。
-- `internal/meta/ai_settings.go`、`internal/db/schema/aisetting.go`、`internal/gateway/ai_settings.go` 和 `web/src/routes/ai-settings-page.tsx` 已提供单行 AI 设置、管理 API 和设置 UI。
-- `internal/meta/issues.go` 与 `internal/meta/issues_test.go` 已提供双方言 Issue 行为；`internal/meta/notification_outbox.go` 及其测试展示了 SQLite/PostgreSQL 的持久领取、过期恢复和条件结算模式，但通知领域的表和预算不能复用。
-- 旧告警路径遗留的 `LeaseLocker`/Redis lease 已因无生产调用且缺少续租语义而删除；Issue AI 必须按任务接管语义新建 owner-safe 续租 seam 与真实内存 TTL 测试实现。
-- `internal/ai/provider.go`、`client.go` 和 `stream.go` 已封装 Provider 调用与流；`web/src/components/ai/issue-ai-analysis-card.tsx`、`web/src/lib/api/issues.ts` 和 Issue 页面已提供展示入口。
-- Ent schema 位于 `internal/db/schema`；双方言可变基线位于 `internal/meta/migrations/001_baseline.sql` 与 `internal/meta/migrations/postgres/001_baseline.sql`；生成的 `internal/db/ent` 纳入 git，改 schema 后用 `mise run ent-generate` 重新生成并一并提交。
-- 已核实的门禁包括 `mise run test`、`test-meta-pg`、`migration-check`、`ent-generate-check`、`fmt-check`、`vet`、`lint`、`web` 和 `e2e`。
-- 制定本计划时只运行了只读检索、文件阅读和文档检查，没有运行 Go、Web 或 E2E 测试。
+- `internal/issueai/service.go` 是进程内队列加内存纪元表：`HandleIssueChange` 入队，`run`/`process` 直接调模型；项目策略存在 `policies map[int]ProjectPolicy`，默认开启、每日 20 次，重启即丢，多副本各自为政（体检报告 2.1）。
+- `internal/gateway/issue_ai_analysis.go`：`postIssueAIAnalysis` 同步等待模型；`/api/projects/:id/ai-config` 读写上述内存 map，`member` 可写；`Gateway.HandleIssueChange` 丢弃 AI 入队的错误（`_ = g.issueAI.HandleIssueChange(...)`）。
+- `issues` 表只有 `ai_analysis`、`ai_analysis_at` 两列投影；没有任务、尝试、快照、调用记录或流事件表。`DeleteProject` 用显式表清单删除，`DeleteExpiredClosedIssues` 直接删 `issues`，SQLite 外键开启。
+- `internal/ai` 提供 OpenAI 兼容、Anthropic、Ollama 三种协议的 `Chat`/`ChatStream`。流只产出 `Content`，不区分思考与正文，不返回 `finish_reason`、原始 `usage` 或 Provider 请求 ID；OpenAI 兼容流在 `finish_reason` 处停止且请求未要求流式 `usage`；密钥脱敏按分块进行。
+- `ai_settings` 单行表只有 `enabled`、`provider`、`base_url`、`model`、`api_key_ciphertext`、`max_tokens`；网关副本的内存快照每 5 秒刷新（`aiDefaultRefreshInterval`）。
+- `internal/meta/alert_engine.go` 的 `alertClockSQL`/`alertLeaseExpiry` 与 `internal/meta/notification_outbox.go` 提供数据库时钟租约、条件结算和双方言测试的现成模式；`mise run lint` 里的 `alert-lease-clock-check` 只检查 `CURRENT_TIMESTAMP` 与 `datetime('now')`，发现不了由 Go 传入的时间。
+- `internal/alert/service.go` 的 `HandleIssueChange` 把 `new_issue`/`regression` 平台事件耐久写入 `notification_outbox`，普通通知的幂等键钉在生命周期事件 ID 上；`annotations.ai_summary` 只在分析已完成时附带，实际几乎从不命中。
+- `Config.EffectiveTopology()` 在未显式设置拓扑时，对 PostgreSQL + Redis + S3 的 Standalone 推导为 `ha`；Helm Chart 即属此类。
 
-## 实施策略
+## 公理设计基线
 
-- **推荐路线：深 `issueai` 模块 + 元数据持久任务 + 单次请求 Worker。** 新模块拥有任务策略、上下文、尝试、重试、租约和结算；Gateway 只处理 HTTP/权限/响应映射，metadata implementation 拥有 Ent、事务和方言，`internal/ai` 只拥有 Provider 协议。该路线使 AI 可以独立删除或停用而不破坏 Issue/告警主链，并让模型请求与持久状态分别在稳定接缝测试。
-- **备选路线：扩展现有 `issueAIService` channel 并把队列落盘。** 改动较少，但 Gateway 仍同时拥有调度、上下文、Provider、重试和 HTTP，手工/自动路径继续分叉；租约和条件结算会进一步加深宽 Gateway，因此拒绝。
-- **备选路线：复用错误 Inbox 或通知 Outbox。** 可减少表数量，但错误 Inbox 的 20 次预算、payload 清理和 `2xx` 语义，以及通知 Outbox 的渠道/死信语义，都与模型成本、调用审计、固定上下文、取消和最近成功投影不同；只复用双方言事务与领取测试模式，不共用表或领域接口。
+### 功能需求、约束与设计参数
 
-## 已确认的测试接缝
+| FR | 系统必须做到 | DP（唯一归属） |
+| --- | --- | --- |
+| FR1 | 管理员能配置并持久化全局 Issue AI 设置与项目自动分析策略 | DP1 设置与策略：`ai_settings` 新列、`project_ai_configs`、Provider 强类型字段声明及其管理 API |
+| FR2 | 分析意图成为可恢复的持久任务：创建与合并、单活动运行、预算、重试调度、取消、成功后原子发布，迟到的执行者不能写入 | DP2 任务状态机与存储：`internal/meta` 的 Issue AI 任务行为（数据库时钟租约、隔离条件写）与 `internal/issueai` 的领域规则 |
+| FR3 | 每次运行使用固定截止点的不可变上下文，并公开省略清单 | DP3 上下文快照：`internal/issueai` 的聚合与确定性裁剪，快照随任务原子落库 |
+| FR4 | Agent 能领取、续租、执行一次已固定的模型请求并结算；单进程拓扑内嵌，`ha` 拓扑外置注册 | DP4 Agent：端口实现、运行循环与两种绑定 |
+| FR5 | 自动（`new_issue`）与手工意图、以及全局开关的开与关，经权限、限流、审计后进入同一入口 | DP5 意图入口：生命周期事件消费、`POST /api/issues/:id/ai-analysis` 的 `202` 契约、「关闭并取消」操作 |
+| FR6 | 读者能看到最近成功分析、当前运行、流式输出和诊断；管理员能管理设置、策略、Agent | DP6 读取接口与界面：网关读取处理器、SSE 重放、`web/` 的 Issue 卡片与设置页 |
+| FR7 | 自动分析成功后可选发送精简通知；运行历史按保留期清理且不丢最近成功投影 | DP7 下游与维护：完成通知记账与入队、历史清理 |
 
-- Gateway HTTP：证明手工请求权限、限流、审计、`Idempotency-Key`、统一 `202`、`Location`、状态读取以及全局/项目开关。
-- `issueai` 行为接口：使用真实 SQLite metadata adapter、假时钟、可阻塞假 Provider 和内存租约证明任务、上下文、预算、领取、取消与结算；不模拟 Ent builder。
-- metadata 行为：复用 `forEachDialect` 证明单活动任务、条件纪元写、原子快照、尝试事件、历史清理和双方言错误映射。
-- `internal/ai` 单次调用接口：证明 DeepSeek 请求映射、流事件、Provider 错误事实和响应上限，不读取任务或执行重试。
-- Issue UI 与 SSE：证明最近成功结果、当前运行、流式重放、终态诊断、权限和秘密排除。
-- 真实产品：在完成前述契约后，使用真实 All-in-One、Issue/Trace/log fixture、嵌入式 Web 和 Chromium 验证完整手工与自动路径；该旅程是本后续功能自己的门禁，不加入核心预生产计划。
+FR4 的二级分解（都只属于 DP4）：
 
-## 依赖顺序
+| 子 FR | DP |
+| --- | --- |
+| FR4.1 执行一次已固定的请求并返回 Provider 事实 | `internal/ai` 的单次调用执行器 |
+| FR4.2 平台侧接受领取、开始尝试、流事件、续租、完成、释放 | `internal/issueai` 的端口实现与平台侧清扫 |
+| FR4.3 进程内运行 | 内嵌 Agent 循环 |
+| FR4.4 进程外运行 | 端口的 HTTP 绑定、`lazy-observe agent` |
+| FR4.5 Agent 身份与可见性 | `loa_` Token、认证器、Agent 注册表 |
 
-1. 持久任务和异步 HTTP（步骤 1）建立所有后续工作的权威身份与状态边界。
-2. 固定上下文与调用记录（步骤 2）依赖任务身份；Provider 设置与错误策略（步骤 3）依赖可审计尝试。
-3. 单活动运行、自动策略和权限（步骤 4）依赖步骤 1–3 的统一任务入口。
-4. 租约与接管纪元（步骤 5）依赖稳定任务/尝试事务；流式历史和结算背压（步骤 6）依赖步骤 3、5。
-5. 取消、保留期和诊断（步骤 7）依赖完整终态与运行历史；最终旅程（步骤 8）依赖全部行为。
+约束（C）：
 
-## 实施步骤
+- C1 `CGO_ENABLED=0`；不引入白名单外许可证的依赖。
+- C2 数据库是唯一权威；租约、到期与重试时间只用数据库时钟（P01、P07）。
+- C3 AI 的成功、失败、取消都不得延迟或改变错误摄取、Issue 生命周期与告警分发（P09）。
+- C4 凭据按能力隔离；凭据、鉴权头、所有者标识不进入产品记录、日志与读取接口（P04）。
+- C5 发布前单一可变数据库基线：直接改双方言 `001_baseline.sql`，不加兼容层（ADR 0002）。
+- C6 遥测内容是不可信数据，不具有指令权威；输出必须通过严格契约校验。
 
-- [ ] 1. 用持久任务替代进程内队列和同步手工调用
-  - 交付：自动 `new_issue` 与手工 POST 都创建或复用 `pending` 任务；手工接口验证 `Idempotency-Key` 后统一返回带状态资源的 `202`，请求内不调用模型；任务失败不改变 Issue、告警或错误 Inbox 完成。
-  - 阻塞于：核心预生产计划已经提供持久 `new_issue` 生命周期事实。
-  - 涉及位置：新增 `internal/issueai` 行为模块；`internal/gateway/issue_ai_analysis.go`/tests；`internal/meta` Issue AI behavior；`internal/db/schema` 新任务/尝试/幂等键 schema；双方言 `001_baseline.sql`；不编辑 `internal/db/ent`。
-  - Red：增加 Gateway 契约，使用阻塞假 Provider 断言 POST 在 Provider 返回前已经得到 `202`、`Location` 和稳定 `job_id`；缺少幂等键被拒绝；重启 metadata 后任务仍为 `pending`。运行 `mise exec -- env CGO_ENABLED=0 go test ./internal/gateway ./internal/issueai ./internal/meta -run 'TestIssueAI.*(Accepted|Job|Idempotency)' -count=1`，预期当前同步路径和无持久表而失败。
-  - Green：以扩展→迁移→收缩增加行为接口和双方言基线，先让假执行器领取一个任务并保存终态；迁移自动/手工调用方后删除 channel、同步模型快路径和旧编排。发布前不增加兼容 adapter。
-  - 验证：运行聚焦测试、`mise run test-meta-pg`、`mise run migration-check`、`mise run ent-generate-check`。
-  - 验收：进程退出不丢失已接管任务；删除 AI 模块不会使 Issue 摄取或告警测试失败。
+### 依赖矩阵（行依赖列，`X` 为依赖）
 
-- [ ] 2. 固定完整上下文并保存准确调用记录
-  - 交付：任务首次执行时原子保存 `context_cutoff_at`、完整不可变上下文、digest 和 omission manifest；每次尝试在请求前保存准确 invocation，在响应后保存公开结果、usage、Provider 请求 ID 和解析结果；重试复用快照。
-  - 阻塞于：步骤 1。
-  - 涉及位置：`internal/issueai` 上下文聚合器、`internal/meta` 快照/调用记录 behavior、现有 `issueAIEvents`/Trace/Logs/Metrics 查询适配、Issue AI 读取 API/UI。
-  - Red：构造超过 24 KiB 的同项目混合证据，断言固定优先级、逐类计数/字节/原因、重试不吸收 cutoff 后事件、提交失败不留下半份快照；断言凭据和传输头不在任何读取结果中。运行聚焦 Go/Web 契约，预期当前即时字符串上下文和单结果字段失败。
-  - Green：把聚合器选中的数据确定性序列化并裁剪；以当前任务条件事务一次性写入快照；请求前后追加精确调用记录，保留原始 `usage` 与可空规范化维度，不计算任务汇总或货币成本。
-  - 验证：运行 `mise exec -- env CGO_ENABLED=0 go test ./internal/issueai ./internal/meta ./internal/gateway -run 'TestIssueAI.*(Context|Invocation|Usage)' -count=1`、`mise run test-meta-pg`、`mise run web`。
-  - 验收：同一任务所有重试使用完全相同的证据快照；读者看到的调用与实际请求一致且不含秘密。
+| | DP1 | DP2 | DP3 | DP4 | DP5 | DP6 | DP7 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| FR1 设置 | X | | | | | | |
+| FR2 任务 | X | X | | | | | |
+| FR3 上下文 | | X | X | | | | |
+| FR4 Agent | X | X | X | X | | | |
+| FR5 入口 | X | X | | X | X | | |
+| FR6 读取 | X | X | X | X | X | X | |
+| FR7 下游 | X | X | | X | | | X |
 
-- [ ] 3. 建立类型化 Provider 设置、尝试预算和错误分类
-  - 交付：设置页管理重试 `0–5`、上下文预算 4 KiB–1 MiB、Issue AI 专属最大输出/思考/连接与总超时；每个真实请求消耗一次尝试，按规格分类重试或终止；设置在任务/尝试边界正确快照或热读取。
-  - 阻塞于：步骤 1–2。
-  - 涉及位置：`internal/db/schema/aisetting.go`、`internal/meta/ai_settings.go`、`internal/gateway/ai_settings.go`、`internal/ai/{provider,client,stream}.go`、`web/src/routes/ai-settings-page.tsx`、相关契约/i18n。
-  - Red：以表格测试覆盖所有数值边界、默认值、`max_tokens` 省略、DeepSeek `thinking.type`/`reasoning_effort`、408/429/5xx、`insufficient_system_resource`、`length`、`content_filter`、意外工具调用、8 MiB 响应和结构化修复预算。运行 AI settings、Provider 与任务聚焦测试，预期硬编码常量和当前两次解析循环失败。
-  - Green：让 Provider 通过共享扩展接口声明强类型字段和请求映射；协调器在尝试开始时读取一次配置并创建持久尝试；复用纯退避计算器，但由任务拥有预算、时钟、等待和状态。
-  - 验证：运行 `mise exec -- env CGO_ENABLED=0 go test ./internal/ai ./internal/issueai ./internal/gateway ./internal/meta -run 'Test.*(AI|Provider|Backoff)' -count=1`、`mise run web`。
-  - 验收：每个 HTTP 模型请求都有且只有一个持久尝试；配置错误不重试，任何修复调用不绕过预算。
+矩阵为下三角，没有环。容易成环的地方这样处理：
 
-- [ ] 4. 统一单活动运行、权限、自动策略和最近成功发布
-  - 交付：重复生命周期、自动与手工意图合并到同一活动任务；终态刷新新建运行；只在新运行成功时替换最近发布分析；项目默认不自动外发，权限、双重限流与审计符合规格。
-  - 阻塞于：步骤 1–3。
-  - 涉及位置：`internal/issueai` 创建/合并策略、metadata 唯一约束、Gateway GET/POST 与项目设置 API、`web/src/components/ai/issue-ai-analysis-card.tsx`、项目设置卡、i18n。
-  - Red：并发投递相同 `new_issue`、相同/不同幂等键和刷新请求，断言最多一个活动任务；覆盖 Viewer/Member/Admin、系统操作者、全局开关、默认关闭项目策略、关闭后继续、重开不回填以及失败刷新保留旧结果。
-  - Green：把所有入口汇聚到一个原子 create-or-coalesce behavior；用独立 latest-success pointer 发布结果；Gateway 只映射领域结果，不编排事务顺序。
-  - 验证：运行 Gateway/metadata 聚焦测试、`mise run test-meta-pg`、`mise run web`。
-  - 验收：项目未选择加入时没有自动模型请求；手工权限不受项目自动开关影响；失败刷新不清空最近成功结果。
+- 任务的创建、领取、开始尝试与发布要读全局开关、重试次数、上下文预算和每日上限，所以任务依赖设置（FR2 → DP1），设置不反向依赖任务。
+- 「关闭全局 AI 同时取消活动任务」不放在设置里，而是意图入口（DP5）的一个操作，它在同一事务里调用设置写入与任务取消。
+- FR4.1 的执行器不依赖其他任何 DP；DP1 的 Provider 强类型字段由设置层自己声明并校验，执行器只接收已经解析好的调用。
+- 意图入口在任务提交后唤醒内嵌 Agent（FR5 → DP4）。平台侧清扫属于 DP4，只提供注册点；完成通知的规划由 DP7 注册进去（FR7 → DP4），`internal/issueai` 不导入 `internal/alert`，所以 FR4 不依赖 DP7。
 
-- [ ] 5. 用可续租租约和接管纪元恢复任务并拒绝迟到结果
-  - 交付：协调器按 FIFO 键集分页读取候选，依次获取缓存租约和数据库条件接管；每次接管递增 `claim_epoch`，续租覆盖上下文、Provider、解析与结算；重启、TTL 到期、Redis/数据库故障和旧所有者返回均有明确结果。
-  - 阻塞于：步骤 1–4。
-  - 涉及位置：`internal/state` Lease contract/内存/Redis、`internal/issueai` 协调器、metadata claim/settle behavior、Gateway 启动配置与 wiring。
-  - Red：用假时钟和可阻塞 Provider 证明 owner-safe 获取/续租/释放、内存 TTL、Redis 原子比较、候选→缓存→数据库顺序、纪元递增、遗留尝试 `lease_lost`、旧纪元写拒绝、30 秒兜底扫描、并发 `1–64` 边界和运行期 Redis fail-closed。
-  - Green：扩展 `Lease` 的续租能力并修正内存 TTL；实现主服务协调器和不感知任务的单次请求 Worker；数据库保持权威，缓存只提供活性协调；提交后才唤醒扫描和释放租约。
-  - 验证：运行 `mise exec -- env CGO_ENABLED=0 go test ./internal/state ./internal/issueai ./internal/meta ./internal/gateway -run 'Test.*(Lease|Claim|IssueAI)' -count=1`、Redis 契约、`mise run test-meta-pg`。
-  - 验收：旧所有者在任何接管时序下都不能发布；领取/上下文准备不消耗尝试，已经发出的未知请求一定消耗尝试。
+### 分层边界
 
-- [ ] 6. 持久化流事件并在结算故障时施加背压
-  - 交付：DeepSeek streaming 的 reasoning/content 按 250 ms 或 16 KiB 批次持久化；SSE 先重放再实时发送；流或结算写库失败时停止拉取/分发并只重试原事务，不重复调用 Provider。
-  - 阻塞于：步骤 3、5。
-  - 涉及位置：`internal/ai/stream.go`、请求 Worker stream contract、`internal/issueai` 批次/结算、metadata attempt events、Gateway SSE、Issue AI card。
-  - Red：注入数据块事务失败、Provider 中断、数据库结算失败、关闭和租约丢失；断言 `(attempt_id, seq)` 连续幂等、`after_seq` 重放、未提交批次上限、请求槽释放、进程级背压以及没有第二次模型请求。
-  - Green：协调器拥有批次提交、输出契约与结算；请求 Worker 只产出 Provider 数据块。第一次结算失败打开无配置背压门，全部保留事务完成后关闭并立即扫描。
-  - 验证：运行流/metadata/Gateway/Web 聚焦测试、`mise run test-meta-pg`、`mise run web`。
-  - 验收：只有完整成功且通过输出契约的流可以成为当前分析；中断流已提交内容只作为诊断保留。
+- `internal/meta`：只拥有 Ent、事务、方言和原子条件写；不含重试策略、错误分类或输出契约。
+- `internal/ai`：只拥有 Provider 协议；不读任务，不重试，不解析 Issue AI 输出契约。
+- `internal/issueai`：拥有领域状态机、上下文、错误分类、退避、输出契约、Agent 端口实现、平台侧清扫和内嵌 Agent 循环；不处理 HTTP。
+- `internal/issueai/agentapi`（或等价的单一包）：Agent 端口的请求与响应类型及协议版本，网关处理器与 Agent HTTP 客户端共用。
+- `internal/gateway`：只做 HTTP、权限、限流、审计与响应映射，不编排事务顺序。
+- `cmd/lazy-observe`：进程装配、拓扑推导、`agent` 子命令。
+- 上层不得读写下层私有状态；「未知」用可空类型表达，不用 `0`、`-1` 之类的哨兵；读取函数不改全局状态。
 
-- [ ] 7. 完成取消、历史清理和读者/运维诊断
-  - 交付：全局关闭持久取消任务并拒绝迟到发布；保留期热更新清理运行材料但保留最近成功投影；产品详情公开语义状态，内部诊断不泄露所有者令牌或凭据。
-  - 阻塞于：步骤 4–6。
-  - 涉及位置：AI manager 热更新、Janitor、metadata cleanup、Issue AI API/UI、内部指标和结构化日志。
-  - Red：覆盖关闭与结算竞态、重新开启不复活、空值继承日志保留期、缩短保留期清理已有历史、最近成功投影保留、秘密扫描以及 `claim_epoch`/副本身份不进入产品契约。
-  - Green：用条件终态事务完成取消；Janitor 每轮读取当前有效保留期；把产品语义与内部协调诊断映射分开。
-  - 验证：运行 AI settings/Janitor/Gateway/Web 聚焦测试、`mise run test-meta-pg`、`mise run web`。
-  - 验收：取消后任何迟到响应都不能发布；历史到期不删除仍展示的最近成功分析。
+## 数据模型
 
-- [ ] 8. 建立独立的 Issue AI 真实产品门禁
-  - 交付：真实 All-in-One 中创建含 Trace/log/符号化栈的 Issue，手工和自动路径分别完成任务接管、流式展示、成功刷新、失败保留、重启恢复和项目隔离；该门禁使用独立 mise 任务，不并入核心预生产质量计划。
-  - 阻塞于：步骤 1–7。
-  - 涉及位置：根 E2E orchestrator、Issue AI Playwright fixture/spec、`mise.toml`、GitHub workflow；若测试命令变化，同步更新 mise task。
-  - Red：先新增命名门禁，断言它必须产生持久任务、SSE 重放、重启恢复、禁止自动外发和密钥排除证据；当前实现应因进程内队列和同步 POST 失败。
-  - Green：只补齐真实 wiring 和夹具，不复制已有 All-in-One 启动逻辑；对最终一致状态使用有界轮询，不使用固定长休眠。
-  - 验证：运行新的 Issue AI E2E mise 任务、`mise run e2e` 和 `mise run workflow-check`，确认核心 e2e 不把 Issue AI 当成预生产完成条件。
-  - 验收：Issue AI 自己的门禁可独立启用、失败和排期；核心预生产门禁在完全禁用 AI 时仍可通过。
+全部写入双方言基线与 `internal/db/schema`，由任务 B1 一次建齐，使后续任务不再同时改生成代码；后续任务确需调整时，在自己的切片里改基线并重新生成 Ent。
 
-## Green 后审查与重构
+| 表 | 关键列与约束 |
+| --- | --- |
+| `issue_ai_jobs` | `project_id`、`issue_id`、`trigger`（`automatic`/`manual`）、`requested_by`（可空，自动为系统）、`lifecycle_event_id`（可空，唯一，不建外键：生命周期行另行清理）、`status`（`pending`/`running`/`succeeded`/`failed`/`cancelled`）、`terminal_reason`（可空）、`context_cutoff_at`、`max_attempts` 与 `context_budget_bytes`（创建时快照）、`attempts_used`、`prepare_failures`、`eligible_at`、`claim_owner`、`claim_epoch`、`lease_until`（可空）、`completion_notice_state`（可空：`pending`/`enqueued`/`skipped`）、`created_at`/`started_at`/`finished_at`/`updated_at`。部分唯一索引保证同一 `issue_id` 至多一个 `pending`/`running`；索引 `(status, eligible_at, created_at, id)`、`(status, lease_until)`、`(project_id, trigger, created_at)` |
+| `issue_ai_job_requests` | 幂等键：`(project_id, actor, idempotency_key)` 唯一，记录 `issue_id`、`job_id`、`coalesced`。同一键用于另一个 Issue 时返回 `409` |
+| `issue_ai_context_snapshots` | `job_id` 唯一、完整上下文、`digest`、`omission_manifest`（JSON）、字节数；只能整份存在或不存在 |
+| `issue_ai_attempts` | `job_id`、`seq`（任务内唯一）、`claim_epoch`（`(job_id, claim_epoch)` 唯一）、`status`（`running`/`succeeded`/`failed`/`lease_lost`/`cancelled`）、`error_class`（可空）、`error_message`（可空，已脱敏且有长度上限）、`http_status`（可空）、调用记录（系统提示词、消息、公开模型参数、Provider、模型、思考配置、规范化的端点 `base_url`、协议、连接与总超时、响应上限；不含凭据）、响应正文与思考、Provider 原始 `usage`（按原文保存为文本，不用 `JSONB`）、可空的规范化 token 维度、`provider_request_id`、`finish_reason`、解析错误、`events_incomplete`、`started_at`/`finished_at`、`next_retry_at`（可空） |
+| `issue_ai_attempt_events` | `(attempt_id, seq)` 唯一、`kind`（`reasoning`/`content`）、数据、`created_at` |
+| `issues` | 保留 `ai_analysis`、`ai_analysis_at` 作为最近成功投影，新增可空 `ai_analysis_job_id` |
+| `project_ai_configs` | `project_id` 唯一、`automatic_issue_analysis_enabled`（默认关）、`automatic_daily_limit`（默认 20）、`notify_on_automatic_analysis`（默认关）、`updated_at`、`updated_by` |
+| `ai_settings` | 新增 `issue_analysis_retry_count`（默认 1）、`issue_analysis_context_budget_bytes`（默认 24 KiB）、`issue_analysis_history_retention_days`（可空）、`issue_analysis_max_output_tokens`（可空）、`issue_analysis_connect_timeout_seconds`（默认 3）、`issue_analysis_total_timeout_seconds`（默认 300）、`provider_settings`（内部 JSON） |
+| `ai_agent_tokens` | 名称、摘要（唯一）、展示前缀、`created_by`、`created_at`、`revoked_at`、`last_used_at` |
+| `ai_agents` | `instance_id` 唯一、`token_id`（内嵌为空）、名称、`mode`（`embedded`/`external`）、版本、协议版本、并发度、`registered_at`、`last_heartbeat_at` |
 
-- [ ] 每个 Green 后用 `golines -w -m 120 --chain-split-dots` 格式化本切片修改的非生成 Go 文件；不得格式化 `internal/db/ent`，并重跑聚焦测试。
-- [ ] 对 `issueai` 模块做删除测试：删除后 Gateway 不应重新拥有任务、上下文、预算、租约或结算；Issue/告警主链仍应编译并运行。
-- [ ] 检查 metadata 只拥有 Ent、事务、方言和原子条件写，`internal/ai` 只拥有 Provider 协议，领域状态机仍在 `issueai`。
-- [ ] 新行为接口测试覆盖后，删除旧 channel、同步调用和只断言私有函数调用次数的浅层测试；保留解析、Gateway、双方言和真实 UI 契约。
-- [ ] 检查全部缓存租约路径都有数据库纪元条件写作为最终正确性边界，不能把 Redis 当作权威任务队列。
-- [ ] 检查上下文裁剪文案没有暗示服务端完成隐私脱敏；任何遥测文本都不能获得指令权威。
+删除语义（两种方言行为必须一致）：
+
+- 删除 Issue 时其任务随之删除；删除任务时其幂等键、快照、尝试与流事件随之删除。
+- `issues.ai_analysis_job_id` 在任务被删除时置空，投影本身保留。
+- 删除项目时清除 `project_ai_configs` 与该项目的全部任务。
+- 实现方式（数据库级联或显式删除）由 B1 按仓库既有约定选择，但必须让 `DeleteProject`、已关闭 Issue 的保留期清理和 Issue AI 历史清理在表里有数据时都能成功。
+
+时间与文本：
+
+- `eligible_at`、`lease_until`、`last_heartbeat_at`，以及用于每日上限统计的 `issue_ai_jobs.created_at` 等参与跨副本判定的时间只由数据库时钟计算，经 `alertLeaseExpiry` 一类的方言助手写入，不接受 Go 传入的当前时间；`issue_ai_jobs` 与 `ai_agents` 加入数据库时钟守卫，并同步 ADR 0010 与 `AGENTS.md` 里的表清单。
+- 端口边界统一清理 NUL 字符与非法 UTF-8，保证 SQLite 与 PostgreSQL 接受同样的数据。
+
+## Agent 端口
+
+所有写操作的隔离条件见 ADR 0019 第 4 条：`status = 'running' AND claim_epoch = ? AND claim_owner = ?`，涉及尝试的写入还要求尝试属于该纪元且未结算。每次调用都校验协议版本。
+
+| 操作 | 语义 |
+| --- | --- |
+| 注册 / 心跳 | 上报实例、版本、协议版本、并发度。只更新注册表 |
+| 领取 | 同一事务先按清扫规则结算撞见的租约过期任务，再取至多 N 个 `eligible_at` 到期的 `pending` 任务，按 `(eligible_at, created_at, id)`；刚结算回 `pending` 的任务要等退避到期。`eligible_at` 早于数据库当前时间 24 小时以上的 `pending` 任务不可领取，在同一事务终止为 `cancelled/agent_unavailable`。事务内读取全局开关、写租约、递增 `claim_epoch`，响应带上平台配置的租约时长；平台按元数据库方言限制每个 Agent 同时持有的任务数（SQLite 为 8）。Agent 领取后立即开始续租 |
+| 开始尝试 | 平台确保上下文快照存在（首次在此构建并原子落库，最多等五秒索引可见）、读取一次最新设置、预算足够时创建尝试并保存准确调用记录，返回本次调用（端点、协议、模型、参数、凭据、提示词、消息、超时、响应上限）。同一纪元重复调用返回同一尝试与同一调用；凭据不落库，重放时取自当前设置，若当前 Provider 或规范化 `base_url` 与尝试记录不一致，则不返回凭据并把该尝试结算为 `failed/configuration_changed`，回到 `pending` 时不加退避（见 ADR 0019 第 4 条）。预算耗尽或已取消则返回终态；上下文准备失败按 `prepare_failures` 处理（上限 10 次） |
+| 追加流事件 | 追加一批，`seq` 幂等 |
+| 续租 | 延长租约；返回租约时长与剩余时长，或「已取消」「纪元陈旧」 |
+| 完成尝试 | 提交 Provider 事实（正文、思考、`finish_reason`、原始 `usage`、请求 ID、HTTP 状态或错误事实）以及 `events_incomplete`，提交前先刷出缓冲的流事件；任务已不存在时返回「纪元陈旧」；平台校验输出契约、分类错误，条件事务里记为成功并发布、按退避回到 `pending`，或终止。幂等：重复提交返回首次结算结果，已取消的尝试返回「已取消」。响应区分「可重试的失败」与「明确拒绝」；协议版本不匹配属于可重试 |
+| 释放 | Agent 关闭时归还尚未开始尝试的任务，不计 `prepare_failures`，不改变 `eligible_at` |
+
+平台侧清扫（每个网关副本，每 30 秒，数据库时钟）：结算租约过期的 `running` 任务（`lease_lost` 用一秒初始、30 秒上限的基础设施退避）；把 `pending` 且 `eligible_at` 早于数据库当前时间 24 小时以上的任务终止为 `cancelled/agent_unavailable`，不论是否已有尝试；运行其他模块注册进来的同周期工作（完成通知的规划由 DP7 注册）。
+
+## 公开接口（协议面，随实现写入版本矩阵）
+
+- `POST /api/issues/:id/ai-analysis`：必须带 `Idempotency-Key`；统一 `202`，返回 `job_id`、`status`、`coalesced` 与指向任务状态资源的 `Location`。
+- `GET /api/issues/:id/ai-analysis`：最近成功分析与当前运行状态。当前运行带布尔字段 `waiting_for_agent`：任务为 `pending`、`eligible_at` 已到期，且没有任何 Agent 的最近心跳在 90 秒内（数据库时钟）时为真。
+- `GET /api/issue-ai/jobs/:job_id`（及其尝试、上下文、调用记录子资源）。
+- `GET /api/issue-ai/jobs/:job_id/attempts/:attempt_seq/events`（SSE）：按尝试读取，`after_seq` 是该尝试内的事件序号；尝试进入终态后流结束。
+- `GET/PUT /api/projects/:id/ai-config`：项目自动分析策略（仅管理员可写）。
+- AI 设置 API 增加 Issue AI 字段与 Provider 强类型字段；连接测试按 Issue AI 的思考、最大输出与超时策略执行，并标明测试从哪一侧发出。
+- Agent Token 与 Agent 注册表的管理 API；Agent 端口的 HTTP 绑定（仅 `loa_` Token 可访问）。
+- 配置：`ai.agent.mode`、`ai.agent.concurrency`（1–64，默认 1；元数据库为 SQLite 时上限 8）、`ai.agent.lease_duration`（平台侧，默认 30 秒，随领取与续租响应返回）、`ai.agent.lease_renew_interval`（Agent 侧，默认 10 秒；实际间隔不超过平台返回的租约时长的三分之一）。
+
+路径与字段名以实现时仓库既有约定为准，偏离本表时在 PR 里说明。
+
+## 关键行为规则
+
+以下各条是多个任务共同遵守的规则，任务书直接引用。
+
+- **自动任务去重与每日上限**：自动任务以 `lifecycle_event_id` 唯一去重，生命周期事件重投不会产生第二次运行。创建自动任务的事务锁定所属项目行，按数据库时钟统计该项目近 24 小时的自动任务数，超过 `automatic_daily_limit` 则不创建。
+- **加锁顺序**：设置行、项目行、任务行。创建任务对 `ai_settings` 行加共享锁（PostgreSQL `FOR SHARE`），「关闭并取消」加排他锁；统计每日上限时锁项目行用 `FOR NO KEY UPDATE`，不与错误摄取的外键锁冲突。领取、开始尝试与成功发布不锁设置行，先以条件写锁住任务行，再读开关、写其他行。多行任务更新按 `id` 升序加锁；领取与清扫用 `FOR UPDATE SKIP LOCKED`；取消时先更新任务，再用单独一条语句更新尝试；`DeleteProject` 先锁项目行；成功发布与删除 Issue 之间的死锁按可重试错误处理。
+- **取消**：任何取消路径都在同一事务把任务未结算的尝试置为 `cancelled` 并写入 `finished_at`。
+- **自动入口的错误处理**：先走告警路径，再创建任务。策略拒绝（全局关闭、项目未开启、超过上限、已有活动任务）不是错误。创建任务遇到瞬时存储错误时先在进程内短重试 3 次，仍失败才把错误返回给生命周期分发以触发重投。普通告警通知的幂等键钉在生命周期事件 ID 上，重投不得重复通知；风暴汇总沿用现有的按时间桶去重，重投跨桶时多一条汇总可以接受。
+- **手工限流**：按操作者与项目两级限流，沿用网关的单副本本地限流。现有每分钟 2 次的自动限流由每日上限取代。
+- **`max_tokens`**：未设置时，OpenAI 兼容与 Ollama 协议省略该字段；Anthropic 协议要求必填，由 Provider 声明默认值并写入调用记录。
+- **分析完成通知**：只有 `trigger = 'automatic'` 的任务可能通知（手工意图合并进自动任务时仍算自动）。成功发布的事务读取项目的 `notify_on_automatic_analysis`，开启则写 `completion_notice_state = 'pending'`。清扫把它规划成平台事件 `issue_ai_analysis`，走与 `new_issue` 相同的渠道解析、静默、抑制与渠道限流，不参与风暴合并；写入发件箱后置为 `enqueued`，没有可用渠道或被静默则置为 `skipped`。通知只含 `ai_summary` 与控制台链接；`ai_summary` 取自该任务成功尝试的结果，不读 `issues` 投影。`regression` 告警不附带旧分析。
+- **内部指标**：平台侧记录领取冲突、接管、`lease_lost`、结算结果与完成通知结果；Agent 侧记录续租失败与结算重试。低基数标签，不含任务或所有者标识。
+- **同波任务的合入顺序**：数据库基线与生成的 Ent 默认只由 B1 改动，且 B1 排在体检计划的 A1 合入之后；后续切片确需调整时在 PR 里说明，并与同波任务串行合入。同一波里先通过 review 的先合入，后合入的由编排者 rebase；出现非平凡冲突（或需要重新生成 Ent）时开修复轮。
+
+## Wave/Task DAG
+
+每个任务一条分支、一个提交、一个 PR；`dev` 与 `review` 的协议同 [体检报告遗留项修复计划](audit-followups.md)「执行协议」。合入 `main` 的每一步都必须保持现有行为可用，直到 B8b、B8c 两步切换。
+
+| Wave | 任务 | 交付 | 依赖 |
+| --- | --- | --- | --- |
+| 1 | B1 数据模型 | 上表全部表、列、索引与删除语义进入 Ent schema 和双方言基线，重新生成 Ent；schema 一致性测试扩展到比较部分索引的 `WHERE` 条件 | 体检计划 A1 已合入 |
+| 1 | B2 单次调用执行器 | `internal/ai` 的 `Execute(ctx, invocation)`：思考与正文分流的流回调、`finish_reason`、原始 `usage`（OpenAI 兼容流要求流式 `usage` 并读到 `[DONE]`）、请求 ID、连接/总超时、8 MiB 响应上限、跨分块的密钥脱敏、`max_tokens` 规则 | 无 |
+| 2 | B3 任务存储与状态机 | 创建或合并、幂等键、单活动约束、`lifecycle_event_id` 去重、每日上限、数据库时钟领取与续租、隔离条件写、每纪元一个尝试、幂等结算、`lease_lost`、`prepare_failures`、过期清扫的存储操作、取消、成功发布（含 `completion_notice_state`）、历史删除；事务内读取全局开关；纳入数据库时钟守卫 | B1 |
+| 2 | B4 设置与策略存储 | `ai_settings` 新字段与 Provider 强类型字段（首个为 DeepSeek 的 `thinking.type` 与 `reasoning_effort`）的存储、校验与管理 API；连接测试改用 Issue AI 策略；`project_ai_configs` 的存储操作与双方言测试。**不改** `/api/projects/:id/ai-config` 路由与现有内存策略 | B1、B2 |
+| 3 | B5 Agent 凭据与注册表 | `loa_` Token 的存储、认证器、创建/吊销 API 与审计；`ai_agents` 注册与心跳存储、列表 API；ADR 0009 凭据表加一行 | B1、B4（同改路由表与权限表，串行合入） |
+| 3 | B6 上下文快照 | 固定截止点的聚合、确定性裁剪、省略清单、原子落库；重试复用快照 | B3 |
+| 4 | B7 Agent 端口实现 | 平台侧端口：领取、开始尝试、追加流事件、续租、完成尝试（输出契约、错误分类、退避、预算、发布、拒绝分类）、释放；平台侧清扫；平台侧内部指标；NUL 与非法 UTF-8 清理 | B2、B3、B4、B6 |
+| 5 | B8a 内嵌 Agent 与关闭取消 | 进程内 Agent 循环（启动、提交后唤醒、30 秒兜底、并发上限、领取即续租、关闭即取消在途请求、结算背压）；装配进服务端并启动平台侧清扫；引入 `ai.agent.concurrency` 与租约配置；「关闭全局 AI 并取消活动任务」同事务操作。B9 之前所有拓扑都内嵌。此时没有入口创建任务，对外行为不变 | B5、B7 |
+| 6 | B8b 自动入口切换 | `new_issue` 改为创建持久任务（去重、每日上限、错误处理规则）；`/api/projects/:id/ai-config` 改为读写 `project_ai_configs`、仅管理员可写、默认关闭；删除进程内队列与内存策略（修复体检报告 2.1）。`notify_on_automatic_analysis` 在 B11 之前不对外暴露。旧的同步手工路径暂留，写投影时把 `ai_analysis_job_id` 置空 | B8a |
+| 7 | B8c 手工入口切换 | 手工 `POST` 统一 `202`（幂等键、两级限流、审计）；`GET /api/issue-ai/jobs/:job_id` 与 Issue GET 上的当前运行字段；现有 Issue 卡片、API 客户端与 mock 改到新契约；删除同步路径 | B8b |
+| 8 | B9 外置 Agent | 端口的 HTTP 绑定与客户端、`lazy-observe agent` 子命令、`ai.agent.mode` 与拓扑推导、HTTPS 与 Token 文件要求、轮询间隔与退避、Agent 侧指标、Helm 可选 Deployment 与 `NOTES.txt`、部署文档、连接测试的发起侧标注、`mise run e2e-ha` 覆盖；端口路由的越权矩阵测试 | B8c |
+| 8 | B10 读取接口与 SSE | 尝试、上下文、调用记录的读取 API；按尝试的 SSE 先重放后追尾（轮询间隔与连接数上限）；当前运行的 `waiting_for_agent`；秘密排除 | B8c |
+| 8 | B11 历史清理与完成通知 | 历史保留期清理（保留最近成功投影，跳过完成通知仍为 `pending` 的任务）；完成通知的规划（注册进平台侧清扫）与入队；对外暴露 `notify_on_automatic_analysis` | B8c |
+| 9 | B12 Issue 页界面 | 最近成功分析与当前运行分开展示、流式输出、终态诊断、上下文与调用记录查看、无 Agent 时的说明；`agent_unavailable` 的文案为「24 小时内未被执行（没有可用 Agent 或排队过长）」 | B10 |
+| 9 | B13 设置界面 | AI 设置页的 Issue AI 字段与 Provider 强类型控件、Agent Token 与 Agent 列表、项目自动分析策略与通知开关 | B4、B5、B9、B11 |
+| 10 | B14 独立门禁与文档 | Issue AI 独立 E2E mise 任务（内嵌路径，假 Provider）、用户文档与版本矩阵收尾、逐条核对规格 | 全部 |
+
+Wave 8 的三个任务都会动路由表与版本矩阵，按上面的合入顺序规则处理；Wave 9 的两个界面任务共用 i18n 与 API 客户端文件，同样处理。
+
+## 各任务的验收要点
+
+- **B1**：`mise run migration-check`、`mise run ent-generate-check`、`mise run test-meta-pg` 通过；部分唯一索引在两种方言下都拒绝第二个活动任务；表里有数据时，删除项目、已关闭 Issue 的保留期清理和按任务删除历史在两种方言下都成功，且投影保留、`ai_analysis_job_id` 置空。
+- **B2**：表格测试覆盖三种协议的请求映射、`max_tokens` 规则（含 Anthropic 默认值）、流分流、`finish_reason`、原始 `usage` 保真、请求 ID、超时与 8 MiB 上限；被拆到两个分块里的密钥仍被脱敏；执行器不重试、不读任务。
+- **B3**：双方言测试覆盖并发创建只产生一个活动任务、相同与不同幂等键及跨 Issue 复用返回冲突、同一 `lifecycle_event_id` 在首个任务终态后重投不再创建、两个并发创建不会同时越过每日上限、领取顺序、未到期重试不阻塞就绪任务、数据库时钟偏移下不提前接管、取消后同纪元的完成被拒、重复完成返回首次结果且不二次结算、同纪元重复开始尝试返回同一尝试、被拒的写入留有警告日志、`lease_lost` 消耗预算、`prepare_failures` 推迟并在第 10 次后终止、全局关闭与创建的竞态不留下活动任务、取消运行中的任务后没有遗留的 `running` 尝试且对它的提交返回「已取消」、释放不改变 `eligible_at`、已超过 24 小时期限的 `pending` 任务不会被领取而是被终止、失败刷新不清空最近成功投影。
+- **B4**：全部数值边界与默认值；Provider 未声明的字段被拒绝；连接测试使用 Issue AI 策略；项目策略存储默认关闭、可持久化；现有 `/api/projects/:id/ai-config` 行为与 RBAC 测试不变。
+- **B5**：`loa_` 认证器只认 `loa_`；吊销立即生效；明文只返回一次且不进日志与审计。
+- **B6**：超预算的混合证据按固定优先级裁剪，省略清单逐类给出候选、纳入、省略的条目数与字节数；截止点之后的事件不进入快照；提交失败不留下半份快照。
+- **B7**：每个真实模型请求有且只有一个持久尝试，丢失「开始尝试」的响应后重试不多消耗预算；错误分类与规格逐项一致；结构化输出修复经新纪元消耗预算；陈旧纪元、已取消、已结算的完成被正确处理；含 NUL 的 Provider 输出在两种方言下结果一致；清扫在没有任何 Agent 时也能把过期的 `running` 任务结算掉；连续准备失败的任务不会饿死其他任务；「开始尝试」的响应丢失后管理员切换 Provider，重放不会把新密钥与旧端点一起返回；尝试 1 因 `lease_lost` 回到 `pending` 后长期没有 Agent，任务会终止，之后的手工刷新能创建新任务；遥测内容只出现在带分隔的数据消息里、不进入系统提示词，含指令的遥测不改变输出契约校验。
+- **B8a**：内嵌 Agent 用假 Provider 跑通领取到发布；进程重启后任务恢复执行；平台明确拒绝时 Agent 退出背压并继续领取，协议版本不匹配时保留响应继续重试，续租遇到版本不匹配不算续租失败（用假端口验证，内嵌 Agent 自身不会版本不匹配）；「开始尝试」连续失败达到上限后 Agent 放弃该任务并由租约过期计入 `prepare_failures`；`ha` 拓扑在 B9 之前同样由内嵌 Agent 执行；两个副本下「关闭」与「创建」竞态后没有活动任务，重新开启不复活；此切片合入后对外行为与现有测试不变。
+- **B8b**：项目未开启时没有自动任务；瞬时存储错误在进程内重试耗尽后触发生命周期重投，普通通知不重复（风暴汇总按时间桶去重）；策略接口不含 `notify_on_automatic_analysis`；`member` 写策略得到 `403`；仓库里不再有进程内队列和内存策略；重启后策略保留。
+- **B8c**：阻塞的假 Provider 返回前手工请求已得到 `202` 且 `Location` 可读；缺少幂等键被拒绝；仓库里不再有同步模型调用路径；关闭 AI 模块不影响 Issue 摄取与告警测试。
+- **B9**：`ha` 拓扑下网关不调模型；外置 Agent 经 HTTP 完成一次完整分析；Agent 中途被杀后另一个 Agent 接管且旧 Agent 的迟到提交被拒；协议版本不匹配的调用被拒并给出明确错误；`loa_` 不能访问 Agent 端口以外的任何路由，其他三类 Token 与会话不能访问 Agent 端口；非回环的明文平台地址默认被拒；经 HTTP 复测版本不匹配下的结算背压；显式 `external` 且元数据库为 SQLite 时，单个 Agent 同时持有的任务数受平台限制。
+- **B10**：查看者可读、不消耗 AI 容量；同一尝试内 `after_seq` 重放无缺口无重复，尝试终态（含 `cancelled`）后流结束，且末尾一批事件不丢（每轮先读状态、再读事件）；没有存活 Agent 且任务就绪时 `waiting_for_agent` 为真；任何读取结果都不含凭据、纪元或所有者标识。
+- **B11**：缩短保留期会清理已有历史但保留最近成功投影，完成通知仍为 `pending` 的任务不被清理；通知发出前又有一次手工刷新成功时，通知里的摘要仍是该自动任务自己的结果；完成通知默认关闭、幂等、在「发布成功后、入队前」崩溃仍会补发，失败不影响任务终态；`regression` 不带旧分析。
+- **B12、B13**：按 `DESIGN.md`；`mise run web` 通过；设置页不提供 JSON 编辑器。
+- **B14**：新门禁可独立运行与失败；`mise run e2e` 在全局 AI 关闭时仍通过。
 
 ## 最终验证
 
-- [ ] `mise run fmt-check`
-- [ ] `mise run migration-check`
-- [ ] `mise run ent-generate-check`
-- [ ] `mise run test`
-- [ ] `mise run test-meta-pg`
-- [ ] `mise run vet`
-- [ ] `mise run lint`
-- [ ] `mise run web`
+- [ ] `mise run fmt-check`、`mise run vet`、`mise run test`、`mise run lint`
+- [ ] `mise run migration-check`、`mise run ent-generate-check`、`mise run test-meta-pg`
+- [ ] `mise run web`、`mise run docs-build`
+- [ ] `mise run e2e`、`mise run e2e-restart`、`mise run e2e-ha`（含外置 Agent）
 - [ ] Issue AI 独立 E2E mise 任务
-- [ ] `mise run e2e`
-- [ ] `mise run workflow-check`
-- [ ] `git diff --check`
-- [ ] `git status --short internal/db/ent` 无输出。
-- [ ] 确认未修改 `.agents/docs/requirements.md`，没有发布前旧 schema/API 兼容 adapter、fallback 或 alias。
-- [ ] 逐项核对 Issue AI 源规格的用户故事、设置、上下文、持久执行、UI、测试和范围外决策，每项至少由一个公开契约或真实产品断言覆盖。
-- [ ] 确认核心预生产质量 Spec、Plan 和门禁在全局 AI 禁用时仍然完整，不引用 Issue AI 成功作为验收条件。
+- [ ] `mise run helm-lint`、`mise run helm-template-test`、`mise run workflow-check`
+- [ ] 逐条核对规格的用户故事、设置、上下文、持久执行、界面与范围外决策，每条至少有一个公开契约或真实产品断言覆盖
+- [ ] 未修改 `.agents/docs/requirements.md`；没有发布前旧 schema 或旧 API 的兼容层
 
-## 未决事项
+## 执行日志
 
-- 无产品决策未决。Standalone Worker 拆分、多副本共享租约和集群容量语义明确留待未来设计，不得在初始实现中自行推断。
+| 时间 | 动作 | 结论 |
+| --- | --- | --- |
+| 2026-12-20 | 负责人确认重启 `#369`：单进程拓扑内嵌 Agent、`ha` 拓扑外置 Agent；每个任务走 PR 和 CI | 写入 ADR 0019 与本计划 |
+| 2026-12-20 | 设计独立审查第 1 轮：`CHANGES_REQUESTED`，11 条阻塞（隔离条件、开始尝试幂等、无 Agent 时的恢复、背压退出、全局开关一致性、自动入口去重、完成通知记账、删除语义、Anthropic `max_tokens`、B4 与 B8 的拆分） | 全部采纳并改写 ADR 0019、规格与本计划 |
+| 2026-12-20 | 设计独立审查第 2 轮：`CHANGES_REQUESTED`，第 1 轮 11 条中 9 条已解决；3 条阻塞（重放「开始尝试」缺字段且可能把新密钥发往旧端点、首次尝试后 Agent 消失的任务永久 `pending`、取消后尝试仍为 `running`），另有 13 条非阻塞 | 全部采纳：尝试记录补端点等字段并加 `configuration_changed`、24 小时期限改按 `eligible_at`、尝试增加 `cancelled` 状态；同时落定加锁顺序、准备失败上限、按尝试的 SSE、`waiting_for_agent` 与清扫注册点 |
+| 2026-12-20 | 设计独立审查第 3 轮：`APPROVED`，无阻塞项；11 条非阻塞建议各自指定了承接任务 | 逐条写入本计划与 ADR 0019：领取时终止超期任务、续租遇版本不匹配可重试、多行更新的加锁细则、尝试表补 `error_message`/`http_status`、「开始尝试」重试出口、提交携带 `events_incomplete`、SSE 末批不丢、通知摘要取自任务自身、平台侧执行 SQLite 并发上限 |
