@@ -234,6 +234,70 @@ func TestCheckFile(t *testing.T) {
 			body: "s.SetDatabaseClockForTest(nil)",
 			want: []string{"SetDatabaseClockForTest is test-only"},
 		},
+		{
+			name: "issue_ai_jobs wrapped by clock helper",
+			body: "expiry, _ := s.alertLeaseExpiry(ttl)\n" +
+				"db.Exec(s.alertClockSQL(`UPDATE issue_ai_jobs SET lease_until = ` + expiry + `, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'running'`))",
+		},
+		{
+			name: "issue_ai_jobs without clock helper",
+			body: "db.Exec(bind(d, `SELECT id FROM issue_ai_jobs WHERE status = 'running' AND lease_until <= CURRENT_TIMESTAMP`))",
+			want: []string{"reads CURRENT_TIMESTAMP without alertClockSQL"},
+		},
+		{
+			name: "issue_ai_jobs second precision datetime",
+			body: "db.Exec(s.alertClockSQL(`UPDATE issue_ai_jobs SET eligible_at = datetime('now', ?) WHERE id = ?`))",
+			want: []string{"second-precision datetime('now', ...)"},
+		},
+		{
+			name: "issue_ai_jobs bound caller timestamp on eligible_at",
+			body: "db.Exec(bind(d, `SELECT id FROM issue_ai_jobs WHERE status = 'pending' AND eligible_at <= ?`))",
+			want: []string{"binds caller timestamp"},
+		},
+		{
+			name: "issue_ai_jobs bound caller timestamp on lease_until",
+			body: "db.Exec(bind(d, `UPDATE issue_ai_jobs SET lease_until = ? WHERE id = ?`))",
+			want: []string{"binds caller timestamp"},
+		},
+		{
+			name: "issue_ai_jobs bound caller timestamp on created_at",
+			body: "db.Exec(bind(d, `SELECT COUNT(*) FROM issue_ai_jobs WHERE project_id = ? AND trigger = 'automatic' AND created_at > ?`))",
+			want: []string{"binds caller timestamp"},
+		},
+		{
+			name: "issue_ai_jobs bound caller timestamp on finished_at",
+			body: "db.Exec(bind(d, `DELETE FROM issue_ai_jobs WHERE status = ? AND finished_at < ?`))",
+			want: []string{"binds caller timestamp"},
+		},
+		{
+			name: "issue_ai_jobs bound caller timestamp on context_cutoff_at",
+			body: "db.Exec(bind(d, `UPDATE issue_ai_jobs SET context_cutoff_at = ? WHERE id = ?`))",
+			want: []string{"binds caller timestamp"},
+		},
+		{
+			name: "issue_ai_jobs INSERT binds caller timestamp to context_cutoff_at",
+			body: "db.Exec(s.alertClockSQL(`INSERT INTO issue_ai_jobs(project_id, context_cutoff_at, eligible_at, created_at) VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`))",
+			want: []string{"INSERT binds caller timestamp to context_cutoff_at"},
+		},
+		{
+			name: "issue_ai_jobs INSERT binds caller timestamp to created_at",
+			body: "db.Exec(s.alertClockSQL(`INSERT INTO issue_ai_jobs(project_id, eligible_at, created_at) VALUES (?, CURRENT_TIMESTAMP, ?)`))",
+			want: []string{"INSERT binds caller timestamp to created_at"},
+		},
+		{
+			name: "ai_agents wrapped by clock helper",
+			body: "db.Exec(s.alertClockSQL(`UPDATE ai_agents SET last_heartbeat_at = CURRENT_TIMESTAMP WHERE instance_id = ?`))",
+		},
+		{
+			name: "ai_agents bound caller timestamp on last_heartbeat_at",
+			body: "db.Exec(bind(d, `SELECT COUNT(*) FROM ai_agents WHERE last_heartbeat_at >= ?`))",
+			want: []string{"binds caller timestamp"},
+		},
+		{
+			name: "ai_agents INSERT binds caller timestamp to last_heartbeat_at",
+			body: "db.Exec(s.alertClockSQL(`INSERT INTO ai_agents(instance_id, last_heartbeat_at) VALUES (?, ?)`))",
+			want: []string{"INSERT binds caller timestamp to last_heartbeat_at"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -257,11 +321,9 @@ func TestCheckFile(t *testing.T) {
 }
 
 func TestAllGuardedTablesCoveredByQueryAndInsertChecks(t *testing.T) {
-	foundSweepClaims := false
+	foundTables := map[string]bool{}
 	for _, table := range guardedLeaseTables {
-		if table == "source_map_sweep_claims" {
-			foundSweepClaims = true
-		}
+		foundTables[table] = true
 		t.Run(table, func(t *testing.T) {
 			checks := []struct {
 				name string
@@ -300,8 +362,10 @@ func TestAllGuardedTablesCoveredByQueryAndInsertChecks(t *testing.T) {
 			}
 		})
 	}
-	if !foundSweepClaims {
-		t.Fatalf("source_map_sweep_claims missing from guardedLeaseTables: %v", guardedLeaseTables)
+	for _, required := range []string{"source_map_sweep_claims", "issue_ai_jobs", "ai_agents"} {
+		if !foundTables[required] {
+			t.Fatalf("%s missing from guardedLeaseTables: %v", required, guardedLeaseTables)
+		}
 	}
 }
 

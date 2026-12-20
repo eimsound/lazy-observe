@@ -92,10 +92,7 @@ func (s *Store) CompareAndSwapAISettings(ctx context.Context, expected *AISettin
 	s.aiSettingsMu.Lock()
 	defer s.aiSettingsMu.Unlock()
 
-	if next.UpdatedAt.IsZero() {
-		next.UpdatedAt = time.Now().UTC()
-	}
-	next.UpdatedAt = next.UpdatedAt.UTC().Truncate(time.Microsecond)
+	next.UpdatedAt = nextMonotonicAISettingsUpdatedAt(nil, next.UpdatedAt)
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -161,10 +158,7 @@ ON CONFLICT (id) DO NOTHING`
 	if expected == nil || !sameAISettingsRow(current, *expected) {
 		return false, nil
 	}
-	curAt := current.UpdatedAt.UTC().Truncate(time.Microsecond)
-	if !next.UpdatedAt.After(curAt) {
-		next.UpdatedAt = curAt.Add(time.Microsecond)
-	}
+	next.UpdatedAt = nextMonotonicAISettingsUpdatedAt(&current.UpdatedAt, next.UpdatedAt)
 	updateQuery := `UPDATE ai_settings SET
     enabled = ?,
     provider = ?,
@@ -205,4 +199,21 @@ func sameAISettingsRow(a, b AISettings) bool {
 		a.MaxTokens == b.MaxTokens &&
 		a.UpdatedBy == b.UpdatedBy &&
 		a.UpdatedAt.UTC().Truncate(time.Microsecond).Equal(b.UpdatedAt.UTC().Truncate(time.Microsecond))
+}
+
+// nextMonotonicAISettingsUpdatedAt normalizes candidate to UTC microsecond
+// precision (defaulting to the current UTC clock when zero) and ensures it
+// advances strictly past previous when previous is non-nil.
+func nextMonotonicAISettingsUpdatedAt(previous *time.Time, candidate time.Time) time.Time {
+	if candidate.IsZero() {
+		candidate = time.Now().UTC()
+	}
+	next := candidate.UTC().Truncate(time.Microsecond)
+	if previous != nil {
+		curAt := previous.UTC().Truncate(time.Microsecond)
+		if !next.After(curAt) {
+			return curAt.Add(time.Microsecond)
+		}
+	}
+	return next
 }

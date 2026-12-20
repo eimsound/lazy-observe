@@ -38,8 +38,22 @@ var (
 		"platform_alert_transitions",
 		"telemetry_inbox",
 		"issue_lifecycle_events",
+		"issue_ai_jobs",
+		"ai_agents",
+	}
+	guardedClockColumnNames = []string{
+		"available_at",
+		"claim_until",
+		"expires_at",
+		"eligible_at",
+		"lease_until",
+		"last_heartbeat_at",
+		"context_cutoff_at",
+		"created_at",
+		"finished_at",
 	}
 	guardedTableAlternation = buildGuardedTableAlternation(guardedLeaseTables)
+	guardedColAlternation   = buildGuardedTableAlternation(guardedClockColumnNames)
 	leaseTable              = regexp.MustCompile(`\b(` + guardedTableAlternation + `)\b`)
 	insertGuardedTable      = regexp.MustCompile(
 		`(?i)\bINSERT\s+INTO\s+(?:[a-z_][a-z0-9_]*\.)?(` + guardedTableAlternation + `)\b`,
@@ -47,38 +61,42 @@ var (
 	secondOnlyTime     = regexp.MustCompile(`(?i)\bdatetime\(\s*'now'`)
 	secondOnlyTimeCall = regexp.MustCompile(`(?i)\bdatetime\(\s*'now'(?:\s*,\s*[^)]*)?\)`)
 	// Matches bound placeholders (? or $n) assigned to or compared against
-	// available_at / claim_until / expires_at in forward, reversed, scalar-function
+	// guarded clock columns in forward, reversed, scalar-function
 	// (such as COALESCE(?, ...), CAST(? AS ...)), or BETWEEN forms.
 	boundLeaseClockPatterns = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)\b(available_at|claim_until|expires_at)\s*(?:=|<=|>=|<|>|<>|!=)\s*(?:\?|\$[0-9]+)`),
+		regexp.MustCompile(`(?i)\b(` + guardedColAlternation + `)\s*(?:=|<=|>=|<|>|<>|!=)\s*(?:\?|\$[0-9]+)`),
 		regexp.MustCompile(
-			`(?i)\b(available_at|claim_until|expires_at)\s*(?:=|<=|>=|<|>|<>|!=)\s*(?:coalesce|ifnull|nullif|greatest|least|datetime|strftime|julianday|to_timestamp|timestamp|cast)\s*\([^)]*(?:\?|\$[0-9]+)`,
+			`(?i)\b(` + guardedColAlternation + `)\s*(?:=|<=|>=|<|>|<>|!=)\s*(?:coalesce|ifnull|nullif|greatest|least|datetime|strftime|julianday|to_timestamp|timestamp|cast)\s*\([^)]*(?:\?|\$[0-9]+)`,
 		),
 		regexp.MustCompile(
-			`(?i)(?:\?|\$[0-9]+)\s*(?:=|<=|>=|<|>|<>|!=)\s*(?:[a-z_][a-z0-9_]*\.)?(available_at|claim_until|expires_at)\b`,
+			`(?i)(?:\?|\$[0-9]+)\s*(?:=|<=|>=|<|>|<>|!=)\s*(?:[a-z_][a-z0-9_]*\.)?(` + guardedColAlternation + `)\b`,
 		),
 		regexp.MustCompile(
-			`(?i)\b(?:coalesce|ifnull|nullif|greatest|least|datetime|strftime|julianday|to_timestamp|timestamp|cast)\s*\([^)]*(?:\?|\$[0-9]+)[^)]*\)\s*(?:=|<=|>=|<|>|<>|!=)\s*(?:[a-z_][a-z0-9_]*\.)?(available_at|claim_until|expires_at)\b`,
+			`(?i)\b(?:coalesce|ifnull|nullif|greatest|least|datetime|strftime|julianday|to_timestamp|timestamp|cast)\s*\([^)]*(?:\?|\$[0-9]+)[^)]*\)\s*(?:=|<=|>=|<|>|<>|!=)\s*(?:[a-z_][a-z0-9_]*\.)?(` + guardedColAlternation + `)\b`,
 		),
 		regexp.MustCompile(
-			`(?i)\b(?:coalesce|ifnull|nullif|greatest|least)\s*\([^)]*(?:\?|\$[0-9]+)[^)]*\b(available_at|claim_until|expires_at)\b`,
+			`(?i)\b(?:coalesce|ifnull|nullif|greatest|least)\s*\([^)]*(?:\?|\$[0-9]+)[^)]*\b(` + guardedColAlternation + `)\b`,
 		),
 		regexp.MustCompile(
-			`(?i)\b(?:coalesce|ifnull|nullif|greatest|least)\s*\([^)]*\b(available_at|claim_until|expires_at)\b[^)]*(?:\?|\$[0-9]+)`,
+			`(?i)\b(?:coalesce|ifnull|nullif|greatest|least)\s*\([^)]*\b(` + guardedColAlternation + `)\b[^)]*(?:\?|\$[0-9]+)`,
 		),
 		regexp.MustCompile(
-			`(?i)\b(available_at|claim_until|expires_at)\s+between\s+(?:(?:\?|\$[0-9]+)|[^\s;]+\s+and\s+(?:\?|\$[0-9]+))`,
+			`(?i)\b(` + guardedColAlternation + `)\s+between\s+(?:(?:\?|\$[0-9]+)|[^\s;]+\s+and\s+(?:\?|\$[0-9]+))`,
 		),
 		regexp.MustCompile(
-			`(?i)(?:\?|\$[0-9]+)\s+between\s+(?:[a-z_][a-z0-9_]*\.)?(available_at|claim_until|expires_at)\b`,
+			`(?i)(?:\?|\$[0-9]+)\s+between\s+(?:[a-z_][a-z0-9_]*\.)?(` + guardedColAlternation + `)\b`,
 		),
 	}
-	guardedClockColumns = map[string]bool{
-		"available_at": true,
-		"claim_until":  true,
-		"expires_at":   true,
-	}
+	guardedClockColumns = buildGuardedColumnSet(guardedClockColumnNames)
 )
+
+func buildGuardedColumnSet(cols []string) map[string]bool {
+	set := make(map[string]bool, len(cols))
+	for _, col := range cols {
+		set[col] = true
+	}
+	return set
+}
 
 func buildGuardedTableAlternation(tables []string) string {
 	escaped := make([]string, len(tables))
@@ -264,7 +282,7 @@ func checkScope(scope ast.Node, report func(token.Pos, string, ...any)) {
 			if matchesBoundLeaseClock(text) {
 				report(
 					expr.Pos(),
-					"lease/membership query binds caller timestamp to available_at/claim_until/expires_at instead of database clock",
+					"lease/membership query binds caller timestamp to a guarded clock column instead of database clock",
 				)
 			}
 			if col, ok := insertBindsGuardedClock(text); ok {
