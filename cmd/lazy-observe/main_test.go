@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +15,7 @@ import (
 
 	appconfig "github.com/eimsound/lazy-observe/internal/config"
 	"github.com/eimsound/lazy-observe/internal/meta"
+	"github.com/eimsound/lazy-observe/internal/scrape"
 )
 
 func TestInitialScrapeConfigMustSucceedBeforeStorageStarts(t *testing.T) {
@@ -25,13 +28,20 @@ func TestInitialScrapeConfigMustSucceedBeforeStorageStarts(t *testing.T) {
 	if _, err := store.CreateProject(ctx, "Alpha", "alpha"); err != nil {
 		t.Fatal(err)
 	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	proxySettings := scrape.ProxySettings{
+		URL:      "http://127.0.0.1:41234",
+		Password: "initial-config-test-secret",
+	}
 	dataDir := t.TempDir()
-	path, err := writeInitialScrapeConfig(ctx, store, dataDir)
+	path, err := writeInitialScrapeConfig(ctx, store, dataDir, proxySettings, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(path); err != nil {
+	if info, err := os.Stat(path); err != nil {
 		t.Fatalf("initial scrape config: %v", err)
+	} else if info.Mode().Perm() != 0o600 {
+		t.Fatalf("initial scrape config mode=%#o want 0600", info.Mode().Perm())
 	}
 	if _, err := store.CreateScrapeTarget(ctx, meta.ScrapeTargetCreate{
 		ProjectSlug: "alpha", Name: "broken", URL: "://invalid", Interval: "30s",
@@ -43,7 +53,7 @@ func TestInitialScrapeConfigMustSucceedBeforeStorageStarts(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	recoveredPath, err := writeInitialScrapeConfig(ctx, store, t.TempDir())
+	recoveredPath, err := writeInitialScrapeConfig(ctx, store, t.TempDir(), proxySettings, logger)
 	if err != nil {
 		t.Fatalf("single corrupt row must not block initial scrape config: %v", err)
 	}
@@ -52,6 +62,8 @@ func TestInitialScrapeConfigMustSucceedBeforeStorageStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(rendered), "exporter.example.com:9100") ||
+		!strings.Contains(string(rendered), "proxy_url: "+proxySettings.URL) ||
+		!strings.Contains(string(rendered), "password: "+proxySettings.Password) ||
 		strings.Contains(string(rendered), "://invalid") {
 		t.Fatalf("initial scrape config did not skip corrupt row cleanly:\n%s", rendered)
 	}
@@ -59,7 +71,7 @@ func TestInitialScrapeConfigMustSucceedBeforeStorageStarts(t *testing.T) {
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writeInitialScrapeConfig(ctx, store, t.TempDir()); err == nil {
+	if _, err := writeInitialScrapeConfig(ctx, store, t.TempDir(), proxySettings, logger); err == nil {
 		t.Fatal("metadata store error unexpectedly produced an initial scrape config")
 	}
 }

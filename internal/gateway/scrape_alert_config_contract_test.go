@@ -42,7 +42,11 @@ func TestScrapeTargetHTTPContract(t *testing.T) {
 		)
 	}))
 	defer metrics.Close()
-	service := scrape.NewService(scrape.Config{Store: store, ConfigPath: filepath.Join(t.TempDir(), "scrape.yml")})
+	service := scrape.NewService(scrape.Config{
+		Store:         store,
+		ConfigPath:    filepath.Join(t.TempDir(), "scrape.yml"),
+		ProxySettings: testScrapeProxySettings,
+	})
 	app := newMetadataTestGateway(
 		store,
 		Config{Tokens: store, Store: store, Scrapes: service, Metrics: metrics.URL},

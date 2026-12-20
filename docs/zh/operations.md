@@ -97,7 +97,7 @@
 
 4. 嵌入式信号存储热备份：
 
-   - 嵌入式 VictoriaMetrics（`127.0.0.1:18428`）、VictoriaLogs（`127.0.0.1:19428`）、VictoriaTraces（`127.0.0.1:20428`）与 `vmagent`（`127.0.0.1:22428`）仅监听本机回环地址，不可对外暴露。
+   - 嵌入式 VictoriaMetrics（`127.0.0.1:18428`）、VictoriaLogs（`127.0.0.1:19428`）、VictoriaTraces（`127.0.0.1:20428`）、`vmagent`（`127.0.0.1:22428`）以及启用 `vmagent` 时的受鉴权抓取代理（`127.0.0.1:<随机端口>`）仅监听本机回环地址，不可对外暴露。`<data_dir>/scrape/scrape.yml` 含进程级随机代理凭据，以 `0600` 权限写入。
    - 如需不停机备份指标，可在本机调用 VictoriaMetrics 快照接口（`POST http://127.0.0.1:18428/snapshot/create`）配合 `vmbackup`，或使用底层文件系统快照（LVM/ZFS）；否则建议在维护窗口执行 2.1 节方案 A 的全栈冷备份。
 
 ### 2.2 HA 模式（PostgreSQL + S3 + 外部 Victoria 集群 + Redis）

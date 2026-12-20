@@ -37,6 +37,13 @@ func TestRegistryRendersValidPrometheusTextFormat(t *testing.T) {
 	reg.IncGRPCInFlight()
 	reg.DecGRPCInFlight()
 
+	reg.ObserveScrapeEgressBlocked(ScrapeEgressBlockPolicy)
+	reg.ObserveScrapeEgressBlocked(ScrapeEgressBlockPolicy)
+	reg.ObserveScrapeEgressBlocked(ScrapeEgressBlockUnauthorized)
+	reg.ObserveScrapeEgressBlocked(ScrapeEgressBlockCapacityGlobal)
+	reg.ObserveScrapeEgressBlocked(ScrapeEgressBlockCapacityProject)
+	reg.ObserveScrapeEgressBlocked(ScrapeEgressBlockCapacityTarget)
+
 	var buf bytes.Buffer
 	if err := reg.WritePrometheus(&buf); err != nil {
 		t.Fatalf("WritePrometheus: %v", err)
@@ -62,6 +69,7 @@ func TestRegistryRendersValidPrometheusTextFormat(t *testing.T) {
 		"lazy_observe_ingest_requests_total",
 		"lazy_observe_otlp_grpc_in_flight_requests",
 		"lazy_observe_process_uptime_seconds",
+		"lazy_observe_scrape_egress_blocked_total",
 	}
 	for _, name := range expectedFamilies {
 		if _, ok := families[name]; !ok {
@@ -110,6 +118,42 @@ func TestRegistryRendersValidPrometheusTextFormat(t *testing.T) {
 	}
 	if httpTracesRL != 1 || grpcLogsRL != 1 {
 		t.Fatalf("rate_limited http/traces=%v grpc/logs=%v want 1,1", httpTracesRL, grpcLogsRL)
+	}
+
+	// Verify scrape egress blocked counter values by reason.
+	var blockedPolicy, blockedUnauth, blockedInvalid float64
+	var blockedCapGlobal, blockedCapProject, blockedCapTarget float64
+	for _, m := range families["lazy_observe_scrape_egress_blocked_total"].GetMetric() {
+		lbls := map[string]string{}
+		for _, lp := range m.GetLabel() {
+			lbls[lp.GetName()] = lp.GetValue()
+		}
+		switch lbls["reason"] {
+		case "policy":
+			blockedPolicy = m.GetCounter().GetValue()
+		case "unauthorized":
+			blockedUnauth = m.GetCounter().GetValue()
+		case "invalid_target":
+			blockedInvalid = m.GetCounter().GetValue()
+		case "capacity_global":
+			blockedCapGlobal = m.GetCounter().GetValue()
+		case "capacity_project":
+			blockedCapProject = m.GetCounter().GetValue()
+		case "capacity_target":
+			blockedCapTarget = m.GetCounter().GetValue()
+		}
+	}
+	if blockedPolicy != 2 || blockedUnauth != 1 || blockedInvalid != 0 ||
+		blockedCapGlobal != 1 || blockedCapProject != 1 || blockedCapTarget != 1 {
+		t.Fatalf(
+			"scrape_egress_blocked policy=%v unauthorized=%v invalid_target=%v cap_global=%v cap_project=%v cap_target=%v want 2,1,0,1,1,1",
+			blockedPolicy,
+			blockedUnauth,
+			blockedInvalid,
+			blockedCapGlobal,
+			blockedCapProject,
+			blockedCapTarget,
+		)
 	}
 
 	// Verify deterministic output order across repeated scrapes (ignoring live runtime gauges).

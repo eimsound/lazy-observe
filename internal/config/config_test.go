@@ -112,6 +112,21 @@ func TestSecurityOutboundAllowlistConfigAndValidation(t *testing.T) {
 	}); err == nil {
 		t.Fatal("invalid outbound allowlist port should fail validation")
 	}
+
+	for _, zoned := range []string{"fc00::1%eth0", "[::1%lo]:9100"} {
+		_, _, err := Load(nil, func(key string) (string, bool) {
+			if key == "LO_SECURITY_OUTBOUND_ALLOWLIST" {
+				return zoned, true
+			}
+			return "", false
+		})
+		if err == nil {
+			t.Fatalf("zoned outbound allowlist entry %q should fail validation", zoned)
+		}
+		if !strings.Contains(err.Error(), zoned) {
+			t.Fatalf("zoned allowlist error %q does not name entry %q", err.Error(), zoned)
+		}
+	}
 }
 
 func TestSecuritySessionSecureCookieFileEnvAndFlag(t *testing.T) {

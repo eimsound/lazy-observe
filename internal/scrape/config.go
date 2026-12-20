@@ -48,8 +48,9 @@ type Config struct {
 	ConfigPath           string
 	Reload               ReloadFunc
 	PlatformPorts        []int
-	BlockedHostPorts     []string
 	OutboundPolicy       outbound.Policy
+	Proxy                *EgressProxy
+	ProxySettings        ProxySettings
 	MaxTargetsPerProject int
 	Resolver             outbound.Resolver
 	Logger               *slog.Logger
@@ -64,8 +65,9 @@ type Service struct {
 	configPath           string
 	reload               ReloadFunc
 	platformPorts        map[int]struct{}
-	blockedHostPorts     map[string]struct{}
 	outboundPolicy       outbound.Policy
+	proxy                *EgressProxy
+	proxySettings        ProxySettings
 	maxTargetsPerProject int
 	resolver             outbound.Resolver
 	logger               *slog.Logger
@@ -105,18 +107,19 @@ func NewService(cfg Config) *Service {
 			ports[port] = struct{}{}
 		}
 	}
-	policy := cfg.OutboundPolicy
+	if cfg.Proxy != nil && cfg.Proxy.Port() > 0 {
+		ports[cfg.Proxy.Port()] = struct{}{}
+	}
+	policy := cfg.OutboundPolicy.Clone()
 	blockedPortsCopy := make(map[int]struct{}, len(ports))
 	for p := range ports {
 		blockedPortsCopy[p] = struct{}{}
 	}
 	policy.BlockedPorts = blockedPortsCopy
 
-	blockedHostPorts := make(map[string]struct{}, len(cfg.BlockedHostPorts))
-	for _, entry := range cfg.BlockedHostPorts {
-		if normalized := normalizeHostPortKey(entry); normalized != "" {
-			blockedHostPorts[normalized] = struct{}{}
-		}
+	proxySettings := cfg.ProxySettings
+	if cfg.Proxy != nil {
+		proxySettings = cfg.Proxy.Settings()
 	}
 	maxTargets := cfg.MaxTargetsPerProject
 	if maxTargets <= 0 {
@@ -136,8 +139,9 @@ func NewService(cfg Config) *Service {
 		configPath:           cfg.ConfigPath,
 		reload:               cfg.Reload,
 		platformPorts:        ports,
-		blockedHostPorts:     blockedHostPorts,
 		outboundPolicy:       policy,
+		proxy:                cfg.Proxy,
+		proxySettings:        proxySettings,
 		maxTargetsPerProject: maxTargets,
 		resolver:             cfg.Resolver,
 		logger:               logger,
@@ -155,6 +159,35 @@ func (s *Service) List(ctx context.Context, slug string) ([]meta.ScrapeTargetVie
 
 func (s *Service) Get(ctx context.Context, slug string, id int) (meta.ScrapeTargetView, error) {
 	return s.store.ScrapeTarget(ctx, slug, id)
+}
+
+// LastBlockedReason returns the most recent sanitized egress-proxy block reason
+// observed for rawURL, if any.
+func (s *Service) LastBlockedReason(rawURL string) string {
+	if s == nil || s.proxy == nil {
+		return ""
+	}
+	return s.proxy.LastBlockedReason(rawURL)
+}
+
+// HealthError returns a sanitized reason when a scrape target is unhealthy due
+// to the scrape egress proxy (either the proxy stopped serving or it refused
+// the target under outbound policy or concurrency caps).
+func (s *Service) HealthError(rawURL string) string {
+	return s.TargetHealthError(0, rawURL)
+}
+
+// TargetHealthError returns a sanitized reason for a specific scrape target
+// when the egress proxy stopped serving or refused the target under outbound
+// policy or concurrency caps.
+func (s *Service) TargetHealthError(targetID int, rawURL string) string {
+	if s == nil || s.proxy == nil {
+		return ""
+	}
+	if !s.proxy.Serving() {
+		return proxyUnavailableReason
+	}
+	return s.proxy.LastTargetError(targetID, rawURL)
 }
 
 func (s *Service) Create(ctx context.Context, slug string, in Input) (meta.ScrapeTargetView, error) {
@@ -196,7 +229,7 @@ func (s *Service) Create(ctx context.Context, slug string, in Input) (meta.Scrap
 				rollbackErr,
 			)
 		} else {
-			_ = WriteConfigWithLogger(ctx, s.store, s.configPath, s.logger)
+			_ = WriteConfigWithProxy(ctx, s.store, s.configPath, s.proxySettings, s.logger)
 		}
 		s.signalWake()
 		return meta.ScrapeTargetView{}, err
@@ -293,7 +326,7 @@ func (s *Service) Update(ctx context.Context, slug string, id int, in Input) (me
 				rollbackErr,
 			)
 		} else {
-			_ = WriteConfigWithLogger(ctx, s.store, s.configPath, s.logger)
+			_ = WriteConfigWithProxy(ctx, s.store, s.configPath, s.proxySettings, s.logger)
 		}
 		s.signalWake()
 		return meta.ScrapeTargetView{}, err
@@ -350,9 +383,6 @@ func (s *Service) validateAndNormalizeWithOptions(
 		if _, forbidden := s.platformPorts[port]; forbidden {
 			return Input{}, fmt.Errorf("%w: platform port %d is not allowed", ErrInvalidTarget, port)
 		}
-		if _, forbidden := s.blockedHostPorts[hostPortKey(u.Hostname(), port)]; forbidden {
-			return Input{}, fmt.Errorf("%w: target endpoint is reserved by platform", ErrInvalidTarget)
-		}
 		if resolveDNS {
 			if err := s.validateTargetDestination(ctx, u, port); err != nil {
 				return Input{}, err
@@ -394,9 +424,6 @@ func (s *Service) validateTargetDestination(ctx context.Context, u *url.URL, por
 	}
 	// If host is already an IP literal, outbound.ValidateURL checked it via Policy.CheckIP.
 	if _, err := netip.ParseAddr(host); err == nil {
-		return nil
-	}
-	if s.outboundPolicy.AllowPrivate {
 		return nil
 	}
 	resolver := s.resolver

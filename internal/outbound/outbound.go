@@ -24,6 +24,11 @@ var (
 	ErrInvalidTarget = errors.New("invalid outbound target")
 )
 
+var (
+	nat64WellKnownPrefix = netip.MustParsePrefix("64:ff9b::/96")
+	ipv4CompatiblePrefix = netip.MustParsePrefix("::/96")
+)
+
 var blockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),      // RFC 1122 "this network"
 	netip.MustParsePrefix("10.0.0.0/8"),     // RFC 1918 private
@@ -37,19 +42,25 @@ var blockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("240.0.0.0/4"),    // RFC 1112 reserved / broadcast
 	netip.MustParsePrefix("::/128"),         // unspecified
 	netip.MustParsePrefix("::1/128"),        // loopback
+	ipv4CompatiblePrefix,                    // RFC 4291 deprecated IPv4-compatible IPv6
 	netip.MustParsePrefix("100::/64"),       // RFC 6666 discard
-	netip.MustParsePrefix("64:ff9b::/96"),   // RFC 6052 NAT64 well-known
+	nat64WellKnownPrefix,                    // RFC 6052 NAT64 well-known
 	netip.MustParsePrefix("64:ff9b:1::/48"), // RFC 8215 NAT64 local-use
+	netip.MustParsePrefix("2001::/32"),      // RFC 4380 Teredo tunneling
+	netip.MustParsePrefix("2002::/16"),      // RFC 3056 6to4 tunneling
 	netip.MustParsePrefix("fc00::/7"),       // RFC 4193 unique local
 	netip.MustParsePrefix("fe80::/10"),      // RFC 4291 link-local
+	netip.MustParsePrefix("fec0::/10"),      // RFC 3879 deprecated site-local
 	netip.MustParsePrefix("ff00::/8"),       // multicast
 }
 
 var metadataPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("168.63.129.16/32"), // Azure WireServer / host metadata
 	netip.MustParsePrefix("100.100.100.200/32"),
 	netip.MustParsePrefix("fe80::/10"),
 	netip.MustParsePrefix("fd00:ec2::254/128"),
+	netip.MustParsePrefix("fd20:ce::254/128"), // GCP IPv6 metadata
 }
 
 // AllowedHost authorizes one explicit IP or hostname (and optional port).
@@ -62,10 +73,72 @@ type AllowedHost struct {
 // Policy governs which outbound destinations may be dialed. The zero value is
 // strict: only public global-unicast IP addresses are allowed.
 type Policy struct {
-	AllowPrivate bool
-	AllowedCIDRs []netip.Prefix
-	AllowedHosts []AllowedHost
-	BlockedPorts map[int]struct{}
+	AllowPrivate     bool
+	AllowedCIDRs     []netip.Prefix
+	AllowedHosts     []AllowedHost
+	BlockedPorts     map[int]struct{}
+	BlockedHostPorts map[string]struct{}
+}
+
+// Clone returns a shallow-value copy of Policy with independent slices and maps
+// so callers can safely add runtime-bound ports or endpoints.
+func (p Policy) Clone() Policy {
+	out := Policy{
+		AllowPrivate: p.AllowPrivate,
+		AllowedCIDRs: append([]netip.Prefix(nil), p.AllowedCIDRs...),
+		AllowedHosts: append([]AllowedHost(nil), p.AllowedHosts...),
+	}
+	if len(p.BlockedPorts) > 0 {
+		out.BlockedPorts = make(map[int]struct{}, len(p.BlockedPorts))
+		for port := range p.BlockedPorts {
+			out.BlockedPorts[port] = struct{}{}
+		}
+	}
+	if len(p.BlockedHostPorts) > 0 {
+		out.BlockedHostPorts = make(map[string]struct{}, len(p.BlockedHostPorts))
+		for hp := range p.BlockedHostPorts {
+			if normalized := NormalizeHostPort(hp); normalized != "" {
+				out.BlockedHostPorts[normalized] = struct{}{}
+			}
+		}
+	}
+	return out
+}
+
+// NormalizeHostPort returns a canonical lowercase "host:port" key with unmapped
+// IP literals and normalized decimal ports, or "" when raw is invalid.
+func NormalizeHostPort(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	host, rawPort, err := net.SplitHostPort(raw)
+	if err != nil {
+		return ""
+	}
+	port, _, err := NormalizePort(rawPort)
+	if err != nil {
+		return ""
+	}
+	return HostPortKey(host, port)
+}
+
+// HostPortKey formats host and port into the canonical map key used by
+// Policy.BlockedHostPorts.
+func HostPortKey(host string, port int) string {
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if addr, err := netip.ParseAddr(host); err == nil {
+		host = addr.Unmap().WithZone("").String()
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port))
+}
+
+func (p Policy) isBlockedHostPort(host string, port int) bool {
+	if len(p.BlockedHostPorts) == 0 {
+		return false
+	}
+	_, blocked := p.BlockedHostPorts[HostPortKey(host, port)]
+	return blocked
 }
 
 // Resolver resolves hostnames to IP addresses for SafeDialer.
@@ -92,6 +165,13 @@ func ParseAllowlist(entries []string) (Policy, error) {
 			continue
 		}
 		if strings.Contains(entry, "/") {
+			if strings.Contains(entry, "%") {
+				return Policy{}, fmt.Errorf(
+					"%w: outbound allowlist entry %q must not include an IPv6 zone identifier",
+					ErrInvalidTarget,
+					entry,
+				)
+			}
 			prefix, err := netip.ParsePrefix(entry)
 			if err != nil {
 				return Policy{}, fmt.Errorf("%w: invalid outbound allowlist CIDR %q", ErrInvalidTarget, entry)
@@ -105,6 +185,13 @@ func ParseAllowlist(entries []string) (Policy, error) {
 			continue
 		}
 		if addr, err := netip.ParseAddr(entry); err == nil {
+			if addr.Zone() != "" || strings.Contains(entry, "%") {
+				return Policy{}, fmt.Errorf(
+					"%w: outbound allowlist entry %q must not include an IPv6 zone identifier",
+					ErrInvalidTarget,
+					entry,
+				)
+			}
 			policy.AllowedHosts = append(policy.AllowedHosts, AllowedHost{IP: addr.Unmap()})
 			continue
 		}
@@ -117,8 +204,25 @@ func ParseAllowlist(entries []string) (Policy, error) {
 			if host == "" || hasControlOrSpace(host) {
 				return Policy{}, fmt.Errorf("%w: invalid outbound allowlist host %q", ErrInvalidTarget, entry)
 			}
+			if strings.Contains(host, "%") {
+				return Policy{}, fmt.Errorf(
+					"%w: outbound allowlist entry %q must not include an IPv6 zone identifier",
+					ErrInvalidTarget,
+					entry,
+				)
+			}
 			if addr, ipErr := netip.ParseAddr(host); ipErr == nil {
-				policy.AllowedHosts = append(policy.AllowedHosts, AllowedHost{IP: addr.Unmap(), Port: port})
+				if addr.Zone() != "" {
+					return Policy{}, fmt.Errorf(
+						"%w: outbound allowlist entry %q must not include an IPv6 zone identifier",
+						ErrInvalidTarget,
+						entry,
+					)
+				}
+				policy.AllowedHosts = append(
+					policy.AllowedHosts,
+					AllowedHost{IP: addr.Unmap(), Port: port},
+				)
 			} else {
 				policy.AllowedHosts = append(
 					policy.AllowedHosts,
@@ -126,6 +230,13 @@ func ParseAllowlist(entries []string) (Policy, error) {
 				)
 			}
 			continue
+		}
+		if strings.Contains(entry, "%") {
+			return Policy{}, fmt.Errorf(
+				"%w: outbound allowlist entry %q must not include an IPv6 zone identifier",
+				ErrInvalidTarget,
+				entry,
+			)
 		}
 		if hasControlOrSpace(entry) || strings.Contains(entry, ":") {
 			return Policy{}, fmt.Errorf("%w: invalid outbound allowlist entry %q", ErrInvalidTarget, entry)
@@ -164,10 +275,11 @@ func IsBlockedIP(ip netip.Addr) bool {
 	if !ip.IsValid() {
 		return true
 	}
-	ip = ip.Unmap()
+	ip = ip.Unmap().WithZone("")
 	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() ||
 		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsInterfaceLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		ip.IsInterfaceLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() ||
+		isMetadataIP(ip) {
 		return true
 	}
 	for _, prefix := range blockedPrefixes {
@@ -178,10 +290,51 @@ func IsBlockedIP(ip netip.Addr) bool {
 	return false
 }
 
+// embeddedIPv4 extracts the embedded IPv4 address from IPv6 encodings that
+// carry an IPv4 address in their low 32 bits: RFC 6052 well-known NAT64
+// (64:ff9b::/96) and deprecated RFC 4291 IPv4-compatible IPv6 (::/96,
+// excluding unspecified :: and loopback ::1).
+func embeddedIPv4(ip netip.Addr) (netip.Addr, bool) {
+	ip = ip.Unmap().WithZone("")
+	if !ip.Is6() {
+		return netip.Addr{}, false
+	}
+	if nat64WellKnownPrefix.Contains(ip) {
+		b := ip.As16()
+		return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), true
+	}
+	if ipv4CompatiblePrefix.Contains(ip) && !ip.IsUnspecified() && !ip.IsLoopback() {
+		b := ip.As16()
+		return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), true
+	}
+	return netip.Addr{}, false
+}
+
 func isMetadataIP(ip netip.Addr) bool {
-	ip = ip.Unmap()
+	ip = ip.Unmap().WithZone("")
 	for _, prefix := range metadataPrefixes {
 		if prefix.Contains(ip) {
+			return true
+		}
+	}
+	if v4, ok := embeddedIPv4(ip); ok {
+		for _, prefix := range metadataPrefixes {
+			if prefix.Contains(v4) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isAlwaysDeniedIP(ip netip.Addr) bool {
+	ip = ip.Unmap().WithZone("")
+	if isMetadataIP(ip) || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+		return true
+	}
+	if v4, ok := embeddedIPv4(ip); ok {
+		if v4.IsUnspecified() || v4.As4()[0] == 0 ||
+			v4.IsLinkLocalUnicast() || v4.IsLinkLocalMulticast() {
 			return true
 		}
 	}
@@ -194,17 +347,32 @@ func (p Policy) CheckIP(ip netip.Addr, host string, port int) error {
 	if !ip.IsValid() {
 		return ErrBlockedAddress
 	}
-	ip = ip.Unmap()
+	ip = ip.Unmap().WithZone("")
 	// Unspecified addresses (0.0.0.0/8, ::) are never valid outbound targets.
 	if ip.IsUnspecified() || (ip.Is4() && ip.As4()[0] == 0) {
 		return ErrBlockedAddress
 	}
+	// Link-local and cloud instance metadata addresses (including embedded IPv4
+	// forms such as NAT64 64:ff9b::/96 and IPv4-compatible ::/96) are always
+	// blocked, even when AllowPrivate is enabled or an allowlist matches.
+	if isAlwaysDeniedIP(ip) {
+		return ErrBlockedAddress
+	}
 	// Platform storage and gateway ports on loopback are always denied, even
 	// when loopback is allowlisted for a local webhook or Ollama server.
-	if ip.IsLoopback() && len(p.BlockedPorts) > 0 {
+	isLoopback := ip.IsLoopback()
+	if !isLoopback {
+		if v4, ok := embeddedIPv4(ip); ok && v4.IsLoopback() {
+			isLoopback = true
+		}
+	}
+	if isLoopback && len(p.BlockedPorts) > 0 {
 		if _, blocked := p.BlockedPorts[port]; blocked {
 			return ErrBlockedAddress
 		}
+	}
+	if p.isBlockedHostPort(host, port) || p.isBlockedHostPort(ip.String(), port) {
+		return ErrBlockedAddress
 	}
 	if p.AllowPrivate {
 		return nil
@@ -310,6 +478,9 @@ func IsCloudMetadataHostname(host string) bool {
 }
 
 func checkLiteralHost(host string, port int, policy Policy) error {
+	if policy.isBlockedHostPort(host, port) {
+		return ErrBlockedAddress
+	}
 	if addr, err := netip.ParseAddr(host); err == nil {
 		return policy.CheckIP(addr, host, port)
 	}
@@ -379,11 +550,18 @@ func (d *SafeDialer) DialContext(ctx context.Context, network, address string) (
 	if host == "" || hasControlOrSpace(host) {
 		return nil, fmt.Errorf("%w: invalid host", ErrInvalidTarget)
 	}
+	if d.Policy.isBlockedHostPort(host, port) {
+		return nil, ErrBlockedAddress
+	}
 	if addr, parseErr := netip.ParseAddr(host); parseErr == nil {
 		if err := d.Policy.CheckIP(addr, host, port); err != nil {
 			return nil, err
 		}
-		return d.dialer().DialContext(ctx, network, net.JoinHostPort(addr.Unmap().String(), canonicalPort))
+		return d.dialer().DialContext(
+			ctx,
+			network,
+			net.JoinHostPort(addr.Unmap().WithZone("").String(), canonicalPort),
+		)
 	}
 	if IsCloudMetadataHostname(host) {
 		return nil, ErrBlockedAddress
