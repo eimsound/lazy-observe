@@ -21,7 +21,7 @@
 
 ## 4. 路由低基数与传输封装边界（`#185`、`#189`）
 
-- 未匹配路由的 HTTP 请求统一归类为低基数模板（不回退到原始 `request.path`），并在路由解析完成后同步刷新 span 名称与 `http.route`。
+- HTTP 服务端遥测遵循 OpenTelemetry 语义约定：仅使用路由模板（绝不将原始 `request.path`、`req.baseUrl` 或请求大小写写入 `http.route` 与 Span 名称），未匹配路由或无字符串模板（如正则/数组路由与未追踪挂载）时省略 `http.route`（Span 仅用方法段）；非标准 HTTP 方法在 Span、指标和错误标签中统一归一为 `http.request.method="_OTHER"`，仅在 Span 上记录 `http.request.method_original`，Span 名称方法段改为 `"HTTP"`，并在路由解析完成后同步刷新。
 - Go `LLMTransport` 等拦截器读取请求体时设置体积上限且完整恢复 `req.Body` 不篡改调用方数据；`lo.Fiber()` 覆盖 4xx、未匹配路由与自定义 `ErrorHandler`；`slog` `WithGroup` 保持 `trace_id` 层级语义清晰；避免热路径高频调用 `runtime.ReadMemStats` 引发 STW。
 
 ## 5. `DeliveryQueue` 并发、关机分片与 `shutdownCtx`（`#185`、`#187`、`#189`）

@@ -31,6 +31,7 @@
 | OTLP / logs (gRPC) | `opentelemetry.proto.collector.logs.v1.LogsService/Export` | 原生 OTLP/gRPC 摄入（默认地址 `:4317`），转发至 VictoriaLogs `insert/opentelemetry/v1/logs` |
 | 私有 ingest | `POST /api/events/errors` | 错误事件上报 |
 | 私有 ingest | `POST /api/events/vitals` | Web Vitals 上报；未知指标名跳过并计数（第 5 节），响应含 `rejected`；支持可选低基数设备与地理维度字段（见下方说明） |
+| 私有查询 | `GET /api/v1/performance/endpoints` | 项目隔离的后端 HTTP 接口延迟、吞吐与错误率聚合查询（源自 `http.server.request.duration`）；每行返回 `route`（`string \| null`）与 `route_unmatched`（布尔值） |
 | 私有查询 | `GET /api/v1/performance/vitals` | 项目隔离的 Web Vitals 聚合与维度分解查询（`by_page`、`by_device`、`by_browser`、`by_os`、`by_country`），支持 `page`/`device_type`/`browser_family`/`os_family`/`country` 筛选 |
 | 私有 ingest | `POST /api/events/diagnostics` | SDK 诊断信息上报；未知 `signal` / `reason` 跳过并计数（第 5 节），响应含 `rejected` |
 | 私有 ingest | `POST /api/replay/segments` | 会话回放分段上报；采用固定路径并通过 `X-LO-Replay-Session` 与 `X-LO-Replay-Seq` 请求头传递元数据（保留 `session_id` / `seq` query 兼容回退，同时存在且不一致时返回 `400`，CORS 放行这两个请求头）；对单层单 member 且无尾随数据的 `Content-Encoding: gzip`（`x-gzip`）负载强制 5 MiB 解压上限并在 `len(rawGzip) < len(decoded)` 且 `<= 5 MiB` 时跳过二次重压缩直接透传保存原始 gzip，同时保留基于解码明文字节的 `sha256` 去重与 `ingest_rate_limit` 计数 |
@@ -83,6 +84,12 @@
 服务端不认识的新增枚举值不会导致整批拒绝，详见第 2.3 节与第 5 节。
 
 后端三端 SDK（Go / Node / Python）的 OTLP/HTTP 载荷压缩默认保持 `"none"`，可通过显式 `Compression` / `compression` 配置或标准 `OTEL_EXPORTER_OTLP_COMPRESSION`、`OTEL_EXPORTER_OTLP_<SIGNAL>_COMPRESSION` 环境变量按信号启用 `"gzip"`（优先级：显式配置 > 信号级环境变量 > 全局环境变量 > `"none"`）。网关对未压缩、池化解压与流式透传三种路径统一强制 52 MiB 解压体上限，并统一按解压后的明文字节数计入 `ingest_rate_limit`。
+
+**后端 SDK HTTP 服务端遥测契约。** 三个后端 SDK（Go Fiber、Node Express、Python Django WSGI/ASGI 与 DRF）统一上报 `http.server.request.duration`（秒级直方图）与 `http.server.active_requests`（上下计数器）两项 HTTP 服务端指标；原 Express 独有的请求计数 Counter 已移除，请求数统一从 `http.server.request.duration_count` 推导。遵循 OpenTelemetry HTTP 语义约定：
+
+- **路由模板**：命中带字符串模板的路由（含 Go Fiber 路由组、在 `init()` / `lo.express()` 之后注册的 Express 固定段数静态/参数化/嵌套字符串挂载，以及 Django `include` 挂载）时，将 `http.route` 设为低基数路由模板并将服务端 Span 命名为 `<METHOD> <route>`，绝不泄露具体请求路径、`req.baseUrl` 或请求大小写。未匹配路由，或命中无固定段数字符串模板的路由/挂载（如 Express 正则、数组或变长段路由/挂载、在 `init()` / `lo.express()` 之前完成挂载的路由，以及仅挂载在子路由内部的 `lo.express()`）时，不在 Span、指标和错误事件标签上设置 `http.route`，Span 名称仅保留方法段（取代此前各 SDK 各自使用的 `"_unmatched"`、`"/*"` 与 `"unmatched"` 占位符，且不做历史兼容映射；既有 PromQL 查询与告警规则请改用 `http.route=""` 匹配未命中路由的序列）。
+- **方法规范化**：标准 HTTP 方法（`CONNECT`、`DELETE`、`GET`、`HEAD`、`OPTIONS`、`PATCH`、`POST`、`PUT`、`TRACE`）按原值记录；其余进入中间件的方法在 Span、指标和错误事件标签中统一记为 `http.request.method="_OTHER"`，仅在 Span 上记录 `http.request.method_original`，并将 Span 名称的方法段设为 `"HTTP"`（`HTTP` 或 `HTTP <route>`）。（默认 Fiber 在进入中间件前对非标准方法直接返回 `501`，除非通过 `RequestMethods` 显式放行；Node HTTP 解析器会在进入 Express 前对 `FOO123` 等非法方法返回 `400`，但会放行 `PROPFIND` 等扩展方法进入中间件。）
+- **性能接口与滚动升级提示**：`GET /api/v1/performance/endpoints` 不再丢弃缺失 `http.route` 的序列，也不使用魔数字符串，而是以 `{ route: null, route_unmatched: true }` 显式表示未匹配路由（已匹配路由返回 `{ route: "<模板>", route_unmatched: false }`）。由于 Web 控制台会严格校验该响应结构，在多副本滚动升级期间，若新版前端资源访问到旧版网关（或已打开的旧版标签页收到 `route: null`），「性能 → 后端接口」查询会暂时进入错误态，待全部副本完成升级并刷新页面后恢复正常。
 
 #### 告警通知载荷
 

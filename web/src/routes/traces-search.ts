@@ -15,7 +15,7 @@ export interface TraceSearchURL {
   run?: number;
 }
 
-type EndpointTraceFields = Pick<EndpointStat, "service" | "method" | "route" | "p95">;
+type EndpointTraceFields = Pick<EndpointStat, "service" | "method" | "route" | "route_unmatched" | "p95">;
 type AbsoluteWindow = Pick<PerfWindow, "start" | "end">;
 
 /** Keep route parsing permissive; execution validation is deliberately all-or-nothing below. */
@@ -27,7 +27,7 @@ export function parseTraceSearchURL(search: Record<string, unknown>): TraceSearc
     end: scalarInteger(search.end),
     minDuration: scalarString(search.minDuration),
     limit: scalarInteger(search.limit),
-    tags: scalarString(search.tags),
+    tags: tagsString(search.tags),
     run: flagNumber(search.run),
   };
 }
@@ -40,19 +40,23 @@ export function buildEndpointTraceSearch(
   const start = millisecondsToMicros(window.start);
   const end = millisecondsToMicros(window.end);
   const minDuration = finiteMicros(endpoint.p95 * 1_000);
-  if (!endpoint.service.trim() || !endpoint.method.trim() || !endpoint.route.trim()) {
+  const method = endpoint.method.trim();
+  const route = endpoint.route_unmatched ? null : endpoint.route?.trim() ?? "";
+  if (!endpoint.service.trim() || !method || (!endpoint.route_unmatched && !route)) {
     throw new TypeError("endpoint trace search requires service, method, and route");
   }
   if (start === null || end === null || end <= start || minDuration === null) {
     throw new TypeError("endpoint trace search requires a valid window and P95");
   }
+  const spanMethod = method === "_OTHER" ? "HTTP" : method;
   return {
     service: endpoint.service,
-    operation: `${endpoint.method} ${endpoint.route}`,
+    operation: route !== null ? `${spanMethod} ${route}` : spanMethod,
     start,
     end,
     minDuration: `${minDuration}us`,
     limit: DEFAULT_TRACE_LIMIT,
+    ...(route === null ? { tags: '{"span.kind":"server"}' } : {}),
   };
 }
 
@@ -153,6 +157,14 @@ function validLimit(value: number): boolean {
 function scalarString(value: unknown): string | undefined {
   if (typeof value === "string") return value;
   if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return undefined;
+}
+
+function tagsString(value: unknown): string | undefined {
+  if (typeof value === "string") return value;
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+    return JSON.stringify(value);
+  }
   return undefined;
 }
 

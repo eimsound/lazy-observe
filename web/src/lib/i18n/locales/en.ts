@@ -736,7 +736,7 @@ export const en: typeof zh = {
     minDurationPlaceholder: "e.g. 250ms",
     limit: "Result limit",
     tags: "Tag filter",
-    tagsPlaceholder: "e.g. error=true http.status_code=500",
+    tagsPlaceholder: 'e.g. {"error":"true","http.response.status_code":"500"}',
     search: "Search",
     mockBadge: "Mock mode",
     resultsCount: "{{count}} traces",
@@ -1382,6 +1382,9 @@ export const en: typeof zh = {
     colP99: "P99",
     colErrorRate: "Error rate",
     unitReqs: "req/s",
+    unmatchedRoute: "Unmatched route",
+    unmatchedRouteHint:
+      "Requests that matched no route, matched a route without a string template (such as a regex or array route), or hit an Express router mounted before the SDK was initialized.",
     inspectTraces: "Search traces for {{method}} {{route}} in {{service}}",
     endpointsTruncated: "The span query exceeded its limit; statistics cover only the returned data.",
   },

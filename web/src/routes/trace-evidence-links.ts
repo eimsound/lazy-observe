@@ -56,10 +56,11 @@ export function buildTraceEvidenceLinks(trace: JaegerTrace): TraceEvidenceLinks 
   }
   const start = Math.max(0, Math.floor(startUs / 1_000_000) - CONTEXT_PADDING_SECONDS);
   const end = Math.ceil(endUs / 1_000_000) + CONTEXT_PADDING_SECONDS;
-  const route = stringTag(root, "http.route") || operationRoute(root.operationName);
+  const route = stringTag(root, "http.route") || operationRoute(root.operationName) || null;
   const method = stringTag(root, "http.request.method")
     || stringTag(root, "http.method")
     || operationMethod(root.operationName);
+  const rootIsServer = isServerSpan(root);
 
   return {
     logs: {
@@ -76,7 +77,7 @@ export function buildTraceEvidenceLinks(trace: JaegerTrace): TraceEvidenceLinks 
       to: "/metrics",
       relationship: "contextual",
       search: {
-        q: httpMetricsQuery(service, method, route),
+        q: httpMetricsQuery(service, method, route, rootIsServer),
         run: "1",
         start,
         end,
@@ -128,7 +129,7 @@ function stringTag(span: JaegerSpan, key: string): string {
 }
 
 function operationMethod(operation: string): string {
-  const match = /^([A-Z]+)\s+/.exec(operation.trim());
+  const match = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE|CONNECT)(?:\s+|$)/.exec(operation.trim());
   return match?.[1] ?? "";
 }
 
@@ -137,10 +138,27 @@ function operationRoute(operation: string): string {
   return match?.[1] ?? "";
 }
 
-function httpMetricsQuery(service: string, method: string, route: string): string {
+function isServerSpan(span: JaegerSpan): boolean {
+  return stringTag(span, "span.kind").toLowerCase() === "server";
+}
+
+function httpMetricsQuery(
+  service: string,
+  method: string,
+  route: string | null,
+  rootIsServer: boolean,
+): string {
   const filters = [`service\\.name="${promQLValue(service)}"`];
-  if (method) filters.push(`http\\.request\\.method="${promQLValue(method)}"`);
-  if (route) filters.push(`http\\.route="${promQLValue(route)}"`);
+  if (method) {
+    filters.push(`http\\.request\\.method="${promQLValue(method)}"`);
+    if (route !== null) {
+      filters.push(`http\\.route="${promQLValue(route)}"`);
+    } else if (rootIsServer) {
+      filters.push(`http\\.route=""`);
+    }
+  } else if (route !== null) {
+    filters.push(`http\\.route="${promQLValue(route)}"`);
+  }
   return `sum(rate({__name__="http.server.request.duration_count",${filters.join(",")}}[5m]))`;
 }
 

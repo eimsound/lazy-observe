@@ -441,6 +441,51 @@ test("性能：展示 Web Vitals 并切换后端端点统计", async ({ page }) 
   await page.getByRole("tab", { name: "后端接口" }).click();
   await expect(page.getByRole("columnheader", { name: "P95" })).toBeVisible();
   await expect(page.getByText("req/s").first()).toBeVisible();
+  await expect(page.getByText("未匹配路由", { exact: true })).toBeVisible();
+});
+
+test("性能到链路：未匹配路由跳转、重复检索、后退与刷新保持单层 JSON tags 且提示可访问", async ({ page }) => {
+  await openFeature(page, "/performance");
+
+  await page.getByRole("tab", { name: "后端接口" }).click();
+  const unmatchedRow = page.getByRole("link", { name: /未匹配路由.*api-gateway|api-gateway.*未匹配路由/ });
+  await expect(unmatchedRow).toBeVisible();
+
+  // HelpTip button exposes accessible explanation (including Express pre-init mount cause) without title-only span.
+  const helpButton = unmatchedRow.getByRole("button", { name: /Express/ });
+  await expect(helpButton).toBeVisible();
+  await expect(unmatchedRow.locator("[title]")).toHaveCount(0);
+
+  await unmatchedRow.click();
+  await expect(page).toHaveURL(/\/traces\?/);
+  const tagsInput = page.locator("#trace-tags");
+  await expect(tagsInput).toHaveValue('{"span.kind":"server"}');
+  await expect(tagsInput).toHaveAttribute(
+    "placeholder",
+    '例如：{"error":"true","http.response.status_code":"500"}',
+  );
+  await expect(page.getByText(/\d+ 条链路/)).toBeVisible();
+
+  // Re-submitting search must keep tags unchanged (not double-encoded) and succeed.
+  const searchButton = page.getByRole("button", { name: "检索" });
+  await searchButton.click();
+  await expect(tagsInput).toHaveValue('{"span.kind":"server"}');
+  await expect(page.getByText(/\d+ 条链路/)).toBeVisible();
+
+  // Second search press still preserves exact JSON string.
+  await searchButton.click();
+  await expect(tagsInput).toHaveValue('{"span.kind":"server"}');
+  await expect(page.getByText(/\d+ 条链路/)).toBeVisible();
+
+  // Browser Back and reload both preserve the exact JSON tags string.
+  await page.goBack();
+  await expect(page).toHaveURL(/\/traces\?/);
+  await expect(tagsInput).toHaveValue('{"span.kind":"server"}');
+  await expect(page.getByText(/\d+ 条链路/)).toBeVisible();
+
+  await page.reload();
+  await expect(tagsInput).toHaveValue('{"span.kind":"server"}');
+  await expect(page.getByText(/\d+ 条链路/)).toBeVisible();
 });
 
 test("持续剖析：渲染火焰图、搜索函数并打开剖析记录", async ({ page }) => {

@@ -37,7 +37,7 @@ export interface TraceSearchParams {
   limit: number;
   /** Jaeger duration such as `250us` or `1.5ms`. */
   minDuration?: string;
-  /** Free-form `key=value key2=value2` tag filter. */
+  /** JSON string-map tag filter (Jaeger/VictoriaTraces format, e.g. `{"span.kind":"server"}`). */
   tags?: string;
 }
 

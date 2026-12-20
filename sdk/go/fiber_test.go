@@ -334,8 +334,11 @@ func TestFiberUnmatchedRouteUsesLowCardinalityAndDoesNotPolluteRoot(t *testing.T
 	}
 	for i := 1; i < len(spans); i++ {
 		attrs := spanStringAttrs(spans[i].Attributes)
-		if spans[i].Name != "GET "+unmatchedHTTPRoute || attrs["http.route"] != unmatchedHTTPRoute {
-			t.Fatalf("unmatched span %d name=%q route=%q", i, spans[i].Name, attrs["http.route"])
+		if spans[i].Name != "GET" {
+			t.Fatalf("unmatched span %d name=%q want GET", i, spans[i].Name)
+		}
+		if route, exists := attrs["http.route"]; exists {
+			t.Fatalf("unmatched span %d unexpectedly has http.route=%q", i, route)
 		}
 		if spans[i].Status.Code == codes.Error {
 			t.Fatalf("unmatched 404 span %d unexpectedly marked Error: %+v", i, spans[i].Status)
@@ -346,19 +349,24 @@ func TestFiberUnmatchedRouteUsesLowCardinalityAndDoesNotPolluteRoot(t *testing.T
 	if err := reader.Collect(t.Context(), &collected); err != nil {
 		t.Fatal(err)
 	}
-	routeCounts := map[string]uint64{}
+	matchedCounts := map[string]uint64{}
+	var unmatchedCount uint64
 	for _, scope := range collected.ScopeMetrics {
 		for _, m := range scope.Metrics {
 			if hist, ok := m.Data.(metricdata.Histogram[float64]); ok && m.Name == "http.server.request.duration" {
 				for _, pt := range hist.DataPoints {
-					route, _ := pt.Attributes.Value("http.route")
-					routeCounts[route.AsString()] += pt.Count
+					route, hasRoute := pt.Attributes.Value("http.route")
+					if !hasRoute {
+						unmatchedCount += pt.Count
+					} else {
+						matchedCounts[route.AsString()] += pt.Count
+					}
 				}
 			}
 		}
 	}
-	if routeCounts["/"] != 1 || routeCounts[unmatchedHTTPRoute] != 3 || len(routeCounts) != 2 {
-		t.Fatalf("routeCounts=%v want {/ : 1, %s : 3}", routeCounts, unmatchedHTTPRoute)
+	if matchedCounts["/"] != 1 || len(matchedCounts) != 1 || unmatchedCount != 3 {
+		t.Fatalf("matchedCounts=%v unmatchedCount=%d want {/ : 1} and unmatched=3", matchedCounts, unmatchedCount)
 	}
 	_, _, events := collector.snapshot()
 	if len(events) != 0 {

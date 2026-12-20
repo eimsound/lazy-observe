@@ -67,7 +67,7 @@ degraded instance.
 
 | Python SDK | Go SDK equivalent |
 | --- | --- |
-| `lazy_observe.DjangoMiddleware` (server span, `http.server.request.duration`, `http.server.active_requests`, `traceparent` extraction, unhandled exception capture as HTTP 500, error event, and Issue) | `lo.Fiber()` |
+| `lazy_observe.DjangoMiddleware` (server span, `http.server.request.duration`, `http.server.active_requests`, `traceparent` extraction, unhandled exception capture as HTTP 500, error event, and Issue; follows OpenTelemetry HTTP semantic conventions by omitting `http.route` and using `<METHOD>` as the span name when no route matches, replacing the previous `"unmatched"` placeholder—update dashboards or alert rules matching `"unmatched"` to filter on `http.route=""`—and normalizing unknown HTTP methods to `http.request.method="_OTHER"` on spans, metrics, and error tags with `http.request.method_original` on spans only and `"HTTP"` as the span name's method prefix) | `lo.Fiber()` |
 | `lazy_observe.drf.exception_handler` (queues 5xx API exceptions for Issue aggregation) | Fiber 5xx capture |
 | `LazyObserveLogHandler` (injects `service.name`, `trace_id`, and `span_id`, exports OTLP logs) | `lo.Slog()` |
 | `lo.django_db()` context manager (explicit `connection.execute_wrapper`, DB CLIENT spans, `db.client.operation.duration`, optional SQL capture) | `lo.WrapDB` |

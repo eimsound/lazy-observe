@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .django import _UNMATCHED_ROUTE, _request_scheme, _route_for, _safe_host
+from .django import _normalize_http_method, _request_scheme, _route_for, _safe_host
 
 
 def _request_context(request: Any) -> dict:
@@ -21,16 +21,18 @@ def _request_context(request: Any) -> dict:
         return {}
     route = _route_for(request)
     path = getattr(request, "path", "") or ""
-    method = getattr(request, "method", "") or ""
+    method, _, _ = _normalize_http_method(getattr(request, "method", ""))
     scheme = _request_scheme(request)
     host = _safe_host(request)
     url = f"{scheme}://{host}{path}" if host else path
-    return {
+    info: dict[str, Any] = {
         "http.request.method": method,
-        "http.route": route,
         "http.response.status_code": "",
         "url": url,
     }
+    if route is not None:
+        info["http.route"] = route
+    return info
 
 
 def build_exception_handler(client: Any):
@@ -51,9 +53,10 @@ def build_exception_handler(client: Any):
                 info = _request_context(context.get("request") if isinstance(context, dict) else None)
                 tags = {
                     "http.request.method": info.get("http.request.method", ""),
-                    "http.route": info.get("http.route", _UNMATCHED_ROUTE),
                     "http.response.status_code": str(status),
                 }
+                if "http.route" in info:
+                    tags["http.route"] = info["http.route"]
                 client.capture_exception(
                     exc,
                     tags=tags,

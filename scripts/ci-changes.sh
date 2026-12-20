@@ -194,6 +194,10 @@ classify() {
   sdk/scripts/*)
     set_flags go sdk_go sdk_node sdk_browser sdk_python sdk_journeys
     ;;
+  # HTTP 路由契约同时被 internal/gateway、web 与后端 SDK 的单元测试读取。
+  sdk/testdata/http/*)
+    set_flags go web sdk_go sdk_node sdk_browser sdk_python sdk_journeys
+    ;;
   # 跨语言共享测试集同时被服务端（如 internal/mcp、internal/gateway）与四端 SDK 的单元测试读取。
   sdk/testdata/*)
     set_flags go sdk_go sdk_node sdk_browser sdk_python sdk_journeys

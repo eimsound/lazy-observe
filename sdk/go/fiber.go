@@ -16,8 +16,6 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-const unmatchedHTTPRoute = "_unmatched"
-
 var httpServerRequestDurationBucketsSeconds = []float64{
 	0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10,
 }
@@ -77,7 +75,7 @@ func (c *Client) FiberWithOptions(opts FiberOptions) fiber.Handler {
 
 	return func(fc fiber.Ctx) (returnErr error) {
 		start := time.Now()
-		method := strings.Clone(fc.Method())
+		method, spanMethod, methodOriginal := normalizeHTTPMethod(strings.Clone(fc.Method()))
 		path := strings.Clone(fc.Path())
 		if opts.RedactPath != nil {
 			path = strings.Clone(opts.RedactPath(path))
@@ -93,7 +91,10 @@ func (c *Client) FiberWithOptions(opts FiberOptions) fiber.Handler {
 				strings.TrimPrefix(string(fc.Request().Header.Protocol()), "HTTP/"),
 			),
 		}
-		ctx, span := tracer.Start(parent, method,
+		if methodOriginal != "" {
+			spanAttrs = append(spanAttrs, attribute.String("http.request.method_original", methodOriginal))
+		}
+		ctx, span := tracer.Start(parent, spanMethod,
 			trace.WithSpanKind(trace.SpanKindServer),
 			trace.WithAttributes(spanAttrs...),
 		)
@@ -102,7 +103,7 @@ func (c *Client) FiberWithOptions(opts FiberOptions) fiber.Handler {
 		active.Add(ctx, 1, activeAttrs)
 
 		defer func() {
-			route := unmatchedHTTPRoute
+			route := ""
 			if fc.Matched() && fc.Route() != nil && fc.Route().Path != "" {
 				// Registered route paths are app-owned, but clone defensively.
 				route = strings.Clone(fc.Route().Path)
@@ -176,19 +177,25 @@ func (c *Client) FiberWithOptions(opts FiberOptions) fiber.Handler {
 					url:       fiberRequestURL(fc, path),
 				})
 			}
-			span.SetName(method + " " + route)
-			span.SetAttributes(
-				attribute.String("http.route", route),
+			finalSpanAttrs := []attribute.KeyValue{
 				attribute.Int("http.response.status_code", status),
-			)
+			}
+			durationAttrs := []attribute.KeyValue{
+				attribute.String("http.request.method", method),
+				attribute.Int("http.response.status_code", status),
+			}
+			if route != "" {
+				span.SetName(spanMethod + " " + route)
+				finalSpanAttrs = append(finalSpanAttrs, attribute.String("http.route", route))
+				durationAttrs = append(durationAttrs, attribute.String("http.route", route))
+			} else {
+				span.SetName(spanMethod)
+			}
+			span.SetAttributes(finalSpanAttrs...)
 			if status >= http.StatusInternalServerError && spanErrDesc == "" {
 				span.SetStatus(codes.Error, http.StatusText(status))
 			}
-			duration.Record(ctx, time.Since(start).Seconds(), metric.WithAttributes(
-				attribute.String("http.request.method", method),
-				attribute.String("http.route", route),
-				attribute.Int("http.response.status_code", status),
-			))
+			duration.Record(ctx, time.Since(start).Seconds(), metric.WithAttributes(durationAttrs...))
 			active.Add(ctx, -1, activeAttrs)
 			span.End()
 			if panicked && opts.RepanicOnPanic {
@@ -199,6 +206,25 @@ func (c *Client) FiberWithOptions(opts FiberOptions) fiber.Handler {
 		returnErr = fc.Next()
 		return returnErr
 	}
+}
+
+var knownHTTPMethods = map[string]struct{}{
+	http.MethodConnect: {},
+	http.MethodDelete:  {},
+	http.MethodGet:     {},
+	http.MethodHead:    {},
+	http.MethodOptions: {},
+	http.MethodPatch:   {},
+	http.MethodPost:    {},
+	http.MethodPut:     {},
+	http.MethodTrace:   {},
+}
+
+func normalizeHTTPMethod(raw string) (method, spanMethod, original string) {
+	if _, ok := knownHTTPMethods[raw]; ok {
+		return raw, raw, ""
+	}
+	return "_OTHER", "HTTP", raw
 }
 
 func defaultFiberErrorStatus(err error, responseStatus int) int {
@@ -213,11 +239,14 @@ func defaultFiberErrorStatus(err error, responseStatus int) int {
 }
 
 func fiberErrorTags(method, route string, status int) map[string]string {
-	return map[string]string{
+	tags := map[string]string{
 		"http.request.method":       method,
-		"http.route":                route,
 		"http.response.status_code": fmt.Sprint(status),
 	}
+	if route != "" {
+		tags["http.route"] = route
+	}
+	return tags
 }
 
 // fiberRequestURL builds a fresh string by concatenation, so it never aliases the

@@ -227,7 +227,7 @@ web/
 包含 Web Vitals 和后端接口两个 tab：
 
 - **Web Vitals**：汇总与多维下钻（按页面、设备、浏览器、系统和国家过滤与分组）通过 `GET /api/v1/performance/vitals`（`getVitalsBreakdown`）读取，单项指标趋势通过 `queryVitalSeries`（底层复用 `queryRange`）渲染 `TimeSeriesChart`。页面展示 LCP、INP、CLS、TTFB、FCP 五张指标卡（含值、阈值配色与迷你趋势）、选中项趋势图以及按页面聚合表。阈值评级使用语义变量 `--vital-good`、`--vital-ni`、`--vital-poor`（定义在 `globals.css`，通过 `@theme inline` 映射为 `text-vital-*`，亮暗主题各一套），评级函数位于 `api/performance.ts#rateVital`。
-- **后端接口**：调用 `GET /api/v1/performance/endpoints`（`getEndpointStats`），获取网关基于 VictoriaTraces spans 派生的 p50、p95、p99、吞吐和错误率。表格支持按列排序，点击任意接口行通过 `buildEndpointTraceSearch` 跳转到 `/traces` 查看对应链路。
+- **后端接口**：调用 `GET /api/v1/performance/endpoints`（`getEndpointStats`），获取网关基于 VictoriaMetrics 的 `http.server.request.duration` 直方图指标派生的 p50、p95、p99、吞吐和错误率。表格支持按列排序，点击任意接口行通过 `buildEndpointTraceSearch` 跳转到 `/traces` 查看对应链路。
 
 ## 持续剖析页（Profiling，`profiling-page.tsx`，`/profiling`）
 
