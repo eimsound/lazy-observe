@@ -730,7 +730,7 @@ export const zh = {
     minDurationPlaceholder: "例如 250ms",
     limit: "结果上限",
     tags: "标签过滤",
-    tagsPlaceholder: '例如：error=true http.status_code=500',
+    tagsPlaceholder: '例如：{"error":"true","http.response.status_code":"500"}',
     search: "检索",
     mockBadge: "Mock 模式",
     resultsCount: "{{count}} 条链路",
@@ -1362,6 +1362,9 @@ export const zh = {
     colP99: "P99",
     colErrorRate: "错误率",
     unitReqs: "req/s",
+    unmatchedRoute: "未匹配路由",
+    unmatchedRouteHint:
+      "未命中任何路由、命中了无字符串模板的路由（如正则或数组路由），或命中了在 SDK 初始化之前挂载的 Express 路由器的请求。",
     inspectTraces: "检索服务 {{service}} 的 {{method}} {{route}} 链路",
     endpointsTruncated: "当前时间窗的 span 数量超过查询上限，统计仅覆盖已返回的数据。",
   },

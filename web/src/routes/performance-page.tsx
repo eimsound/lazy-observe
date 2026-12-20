@@ -53,6 +53,12 @@ import {
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { buildEndpointTraceSearch, traceSearchToURL } from "./traces-search";
+import { EndpointRouteCell } from "./performance-endpoint-cell";
+import {
+  compareEndpointRoutes,
+  endpointRowKey,
+  formatEndpointRoute,
+} from "./performance-endpoints";
 import { queryViewState } from "./query-view-state";
 
 const ALL_OPTION = "__all__";
@@ -892,11 +898,14 @@ function EndpointsTab({ getWindow }: { getWindow: () => PerfWindow }) {
   const rows = useMemo(() => {
     const data = [...(query.data?.endpoints ?? [])];
     data.sort((a, b) => {
-      const av = a[sortKey];
-      const bv = b[sortKey];
-      const cmp = typeof av === "number" && typeof bv === "number"
-        ? av - bv
-        : String(av).localeCompare(String(bv));
+      let cmp: number;
+      if (sortKey === "route") {
+        cmp = compareEndpointRoutes(a, b);
+      } else {
+        const av = a[sortKey];
+        const bv = b[sortKey];
+        cmp = av - bv;
+      }
       return dir === "asc" ? cmp : -cmp;
     });
     return data;
@@ -995,14 +1004,16 @@ function EndpointsTab({ getWindow }: { getWindow: () => PerfWindow }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((r) => (
+                  {rows.map((r) => {
+                    const routeLabel = formatEndpointRoute(r, t);
+                    return (
                     <tr
-                      key={`${r.service} ${r.method} ${r.route}`}
+                      key={endpointRowKey(r)}
                       role="link"
                       tabIndex={0}
                       aria-label={t("performance.inspectTraces", {
                         method: r.method,
-                        route: r.route,
+                        route: routeLabel,
                         service: r.service,
                       })}
                       onClick={() => openEndpointTraces(r)}
@@ -1015,15 +1026,11 @@ function EndpointsTab({ getWindow }: { getWindow: () => PerfWindow }) {
                       className="group cursor-pointer border-b border-border/60 last:border-b-0 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                     >
                       <td className="px-4 py-2">
-                        <div className="flex items-center gap-1.5 text-left">
-                          <Badge variant="outline" className="font-mono text-[10px]">
-                            {r.method}
-                          </Badge>
-                          <span>
-                            <span className="block font-mono text-xs">{r.route}</span>
-                            <span className="block text-[10px] text-muted-foreground">{r.service}</span>
-                          </span>
-                        </div>
+                        <EndpointRouteCell
+                          endpoint={r}
+                          routeLabel={routeLabel}
+                          routeHint={r.route_unmatched ? t("performance.unmatchedRouteHint") : undefined}
+                        />
                       </td>
                       <td className="px-4 py-2 text-right tabular-nums">
                         {r.throughput < 1 ? r.throughput.toFixed(2) : r.throughput.toFixed(1)}
@@ -1053,7 +1060,8 @@ function EndpointsTab({ getWindow }: { getWindow: () => PerfWindow }) {
                         {formatPercent(r.error_rate)}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

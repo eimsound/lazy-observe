@@ -1,6 +1,6 @@
 # lazy-observe Node SDK
 
-Explicit Express, Pino, and Winston instrumentation backed by manually assembled OpenTelemetry providers. Importing `@lazy-observe/node` installs no hooks, patches no modules, and changes no global provider; all runtime work starts in `init()`.
+Explicit Express, Pino, and Winston instrumentation backed by manually assembled OpenTelemetry providers. Importing `@lazy-observe/node` installs no hooks, patches no modules, and changes no global provider. Calling `init()` starts runtime instrumentation and, when `express` is present, wraps Express's `Router` `.use` method for the lifetime of the process to record mount templates—even if `lo.express()` is never used—and `shutdown()` does not undo it.
 
 ## Requirements
 
@@ -16,11 +16,33 @@ pnpm add @lazy-observe/node
 
 To build from a local repository checkout, run `mise exec -- pnpm install --frozen-lockfile` and `mise exec -- pnpm build` in `sdk/node`.
 
+Put `init()` in its own module (with no top-level `await`) and import it **first** in your entry file, before importing Express route modules. ES module static imports execute before the importing file's body, so any `router.use(...)` registered before `init()` cannot be tracked and those mounted routes are reported without a template.
+
 ```ts
+// instrument.ts
 import { init } from "@lazy-observe/node";
-const lo = init({ dsn: "http://host:3100/p/myapp@token" });
+
+export const lo = init({ dsn: "http://host:3100/p/myapp@token" });
+```
+
+```ts
+// main.ts — import ./instrument first
+import { lo } from "./instrument.js";
+import express from "express";
+import { apiRouter } from "./routes/api.js";
+
+const app = express();
 app.use(lo.express());
+app.use("/api", apiRouter);
 const logger = lo.pino();
+```
+
+CommonJS applications follow the same rule—`require("./instrument")` first, before requiring route modules:
+
+```js
+const { lo } = require("./instrument");
+const express = require("express");
+const { apiRouter } = require("./routes/api");
 ```
 
 Install the error middleware after routes and before the application's final error handler:
@@ -62,7 +84,9 @@ await lo.shutdown({ timeoutMs: 10_000 });
 
 ## Signals and integrations
 
-- `lo.express()` creates a server span plus `http.server.request.count`, `http.server.request.duration`, and `http.server.active_requests`. Route, method, status, scheme, host, and protocol attributes follow current HTTP semantic conventions.
+- `lo.express()` creates a server span plus `http.server.request.duration` and `http.server.active_requests` (aligned with the Go and Python SDKs; the former Express-only request-count counter has been removed—derive request counts from `http.server.request.duration_count`). Route, method, status, scheme, host, and protocol attributes follow OpenTelemetry HTTP semantic conventions:
+  - **Route templates.** `http.route` and the span name are built only from route and mount templates—never from concrete request paths, `req.baseUrl`, or request casing. Direct string routes (`app.get("/orders/:id", ...)`) and string routes under fixed-segment static, parameterized, or nested string mounts (`app.use("/api", router)`, `app.use("/tenants/:tenantId", router)`, nested `outer.use("/v2", inner)`, and mounted sub-apps) registered after `init()` or `lo.express()` report the full template (including when a handler throws and triggers error unwinding). Unmatched requests (404), middleware-only responses with no matched route, matched `RegExp` or array routes (e.g., `app.get(/^\/re\/(\d+)$/)`, `app.get(["/a/:id", "/b/:id"])`), `RegExp`, array, or variable-segment mounts (wildcards, optional or repeated segments, custom regex groups), routers mounted before `init()` / `lo.express()`, and `lo.express()` installed only inside an already-mounted router omit `http.route` from spans and metrics and use only the method as the span name (shown as "Unmatched route" in the console; replaces the previous `"/*"` placeholder—update dashboards or alert rules that matched `"/*"` to filter on `http.route=""`). Note: `init()` wraps Express's `Router` `.use` for the lifetime of the process even if `lo.express()` is never used, and `shutdown()` does not undo it; loading both the CommonJS and ES module builds of `@lazy-observe/node` in the same process reports mounted routes without a template; and a route that matched and then called `next()` keeps its template even if the request ends in 404.
+  - **Method normalization.** Standard HTTP methods (`CONNECT`, `DELETE`, `GET`, `HEAD`, `OPTIONS`, `PATCH`, `POST`, `PUT`, `TRACE`) are recorded verbatim. Any other method accepted by Node's HTTP parser (for example `PROPFIND`; unrecognized method tokens are rejected with `400` before Express runs) is recorded as `http.request.method="_OTHER"` on spans and metrics, with `http.request.method_original` on spans only and `"HTTP"` as the span name's method prefix (`HTTP` or `HTTP <route>`).
 - `lo.expressError()` records the exception on the request span and sends error protocol v1 events with `platform: "node"`. V8 frames are outermost-first and dependency frames have `in_app: false`.
 - `lo.pino(options?)` returns a configured Pino logger. `lo.winston()` returns a Winston transport. Both add `service.name`, `trace_id`, and `span_id`, export through OTLP logs, and tee to stdout by default.
 - Runtime metrics cover mean event-loop delay, heap used/total, and active handles. Collection uses `perf_hooks` and an explicit unref'd timer.

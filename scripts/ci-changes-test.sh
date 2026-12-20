@@ -149,6 +149,7 @@ expect_flag 'sdk/python/lazy_observe/__init__.py' sdk_python sdk_journeys
 expect_flag 'sdk/scripts/sdk-publish.sh' go sdk_go sdk_node sdk_browser sdk_python sdk_journeys
 expect_flag 'sdk/testdata/dsn/cases.json' go sdk_go sdk_node sdk_browser sdk_python sdk_journeys
 expect_flag 'sdk/testdata/vitals/ua_cases.json' go sdk_go sdk_node sdk_browser sdk_python sdk_journeys
+expect_flag 'sdk/testdata/http/route_contract.json' go web sdk_go sdk_node sdk_browser sdk_python sdk_journeys
 expect_flag 'scripts/sdk-journeys.sh' go sdk_journeys
 expect_flag 'scripts/e2e-web-self-monitoring.mjs' go sdk_journeys
 

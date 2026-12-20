@@ -1,6 +1,6 @@
 # Node SDK
 
-The Node SDK instruments Express, Pino, Winston, runtime metrics, and platform error events explicitly. Importing `@lazy-observe/node` does not patch modules or set a global OpenTelemetry provider.
+The Node SDK instruments Express, Pino, Winston, runtime metrics, and platform error events explicitly. Importing `@lazy-observe/node` installs no hooks, patches no modules, and sets no global OpenTelemetry provider. Calling `init()` starts runtime instrumentation and, when `express` is installed, wraps Express's `Router` `.use` method for the lifetime of the process to record mount templates—even if `lo.express()` is never used—and `shutdown()` does not undo it.
 
 ## Install
 
@@ -19,14 +19,24 @@ mise exec -- pnpm build
 
 ## Express setup
 
+Put `init()` in a small `instrument` module (with no top-level `await`) and import it **first** in your entry file, before importing Express route modules. Static ES module imports run before the entry file's body, so any `router.use(...)` registered before `init()` cannot be tracked and those mounted routes are reported without a template.
+
 ```ts
-import express from "express";
+// instrument.ts
 import { init } from "@lazy-observe/node";
 
-const lo = init({
+export const lo = init({
   dsn: "http://127.0.0.1:3100/p/default@TOKEN",
   serviceName: "checkout-api"
 });
+```
+
+```ts
+// main.ts — import ./instrument first
+import { lo } from "./instrument.js";
+import express from "express";
+import { apiRouter } from "./routes/api.js";
+
 const app = express();
 app.use(lo.express());
 const logger = lo.pino();
@@ -35,11 +45,20 @@ app.get("/", (_req, res) => {
   logger.info("hello from express");
   res.json({ ok: true });
 });
+app.use("/api", apiRouter);
 
 app.use(lo.expressError());
 app.use((error: Error, _req, res, _next) => {
   res.status(500).json({ error: error.message });
 });
+```
+
+If you use CommonJS, `require("./instrument")` first before requiring route modules:
+
+```js
+const { lo } = require("./instrument");
+const express = require("express");
+const { apiRouter } = require("./routes/api");
 ```
 
 Install `expressError()` after your routes and before the application's final error handler. Shut down providers during process termination:
@@ -72,7 +91,12 @@ await lo.shutdown();
 | `delivery.retryInitialMs`, `delivery.retryMaxMs` | `100`, `2000` | Capped exponential retry delay in milliseconds. |
 | `shutdownTimeoutMs` | `10000` | Default shutdown budget in milliseconds when `shutdown()` omits `timeoutMs`. |
 
-The Express middleware extracts W3C `traceparent` explicitly and records request count, duration, and active requests. Runtime collection uses `perf_hooks` and an unreferenced timer.
+The Express middleware extracts W3C `traceparent` explicitly and records `http.server.request.duration` and `http.server.active_requests` (aligned with the Go and Python SDKs; the former Express-only request-count counter has been removed—derive request counts from `http.server.request.duration_count`). Following OpenTelemetry HTTP semantic conventions:
+
+- **Route templates.** `http.route` and the span name are derived strictly from registered route and mount templates—never from concrete request paths, `req.baseUrl`, or request casing. Direct string routes (`app.get("/orders/:id", ...)`) and string routes under fixed-segment static, parameterized, or nested string mounts (`app.use("/api", router)`, `app.use("/tenants/:tenantId", router)`, nested `outer.use("/v2", inner)`, and mounted sub-apps) registered after `init()` or `lo.express()` report the full combined template (including when a handler throws and triggers error unwinding). Requests that match no route (404), middleware-only responses with no matched route, matched `RegExp` or array routes (for example `app.get(/^\/re\/(\d+)$/)` or `app.get(["/a/:id", "/b/:id"])`), `RegExp`, array, or variable-segment mounts (wildcards, optional or repeated segments, custom regex groups), routers mounted before `init()` / `lo.express()`, and `lo.express()` installed only inside an already-mounted router omit `http.route` from spans and metrics and name the span with the method only (displayed as "Unmatched route" in the console; replaces the previous `"/*"` placeholder—update any PromQL rules or dashboards matching `"/*"` to filter on `http.route=""`). Note: `init()` wraps Express's `Router` `.use` for the lifetime of the process even if `lo.express()` is never used, and `shutdown()` does not undo it; loading both the CommonJS and ES module builds of `@lazy-observe/node` in one process reports mounted routes without a template; and a route that matched and then called `next()` keeps its template even if the request ends in 404.
+- **Method normalization.** Standard HTTP methods (`CONNECT`, `DELETE`, `GET`, `HEAD`, `OPTIONS`, `PATCH`, `POST`, `PUT`, `TRACE`) are recorded verbatim. Any other method accepted by Node's HTTP parser (such as `PROPFIND`; unrecognized tokens are rejected with `400` before Express runs) is recorded as `http.request.method="_OTHER"` on spans and metrics, with `http.request.method_original` on spans only and `"HTTP"` as the span name's method prefix (`HTTP` or `HTTP <route>`).
+
+Runtime collection uses `perf_hooks` and an unreferenced timer.
 
 ## Pino and Winston
 

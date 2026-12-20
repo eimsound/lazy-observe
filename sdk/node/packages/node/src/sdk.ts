@@ -1,6 +1,6 @@
 import process from "node:process";
 import { Writable } from "node:stream";
-import { context, ProxyTracerProvider, ROOT_CONTEXT, SeverityNumber, SpanKind, SpanStatusCode, trace, type Attributes, type Context, type Span, type SpanContext } from "@opentelemetry/api";
+import { context, ProxyTracerProvider, ROOT_CONTEXT, SeverityNumber, SpanKind, SpanStatusCode, trace, type Attributes, type Context, type Meter, type Span, type SpanContext, type Tracer } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-proto";
@@ -13,7 +13,7 @@ import { BatchSpanProcessor, ParentBasedSampler, TracerProvider, TraceIdRatioBas
 import { ATTR_SERVICE_NAME, ATTR_SERVICE_VERSION } from "@opentelemetry/semantic-conventions";
 import type { Logger as PinoLogger, LoggerOptions as PinoOptions } from "pino";
 import type TransportStream from "winston-transport";
-import type { ErrorRequestHandler, Request, RequestHandler, Response } from "express";
+import type { ErrorRequestHandler, NextFunction, Request, RequestHandler, Response } from "express";
 import { errorEvent, safeJsonStringify, type ErrorEvent } from "./errors.js";
 import { parseDSN } from "./dsn.js";
 import { createHTTPServerRequestDurationHistogram } from "./http-metrics.js";
@@ -176,13 +176,457 @@ export function parseWinstonLevel(info: Record<string, unknown>): number {
   return 30;
 }
 
-export function resolveExpressRoute(req: Request): string {
-  const routePath = (req.route as { path?: unknown } | undefined)?.path;
-  if (typeof routePath !== "string") return "/*";
+export const KNOWN_HTTP_METHODS: ReadonlySet<string> = new Set([
+  "CONNECT",
+  "DELETE",
+  "GET",
+  "HEAD",
+  "OPTIONS",
+  "PATCH",
+  "POST",
+  "PUT",
+  "TRACE",
+]);
+
+export interface NormalizedHTTPMethod {
+  method: string;
+  spanMethod: string;
+  original?: string;
+}
+
+export function normalizeHTTPMethod(rawMethod: unknown): NormalizedHTTPMethod {
+  const raw = typeof rawMethod === "string" ? rawMethod : "";
+  if (KNOWN_HTTP_METHODS.has(raw)) {
+    return { method: raw, spanMethod: raw };
+  }
+  return {
+    method: "_OTHER",
+    spanMethod: "HTTP",
+    ...(raw !== "" ? { original: raw } : {}),
+  };
+}
+
+interface ExpressMountFrame {
+  /** Pattern passed to Router.use / app.use, or null for non-string mounts (RegExp/array). */
+  pattern: string | null;
+  /** Statically fixed path segment count of pattern, or null if non-string or variable-segment. */
+  segmentCount: number | null;
+  /** Concrete req.baseUrl observed upon entering this mount layer. */
+  baseUrl: string;
+  /** Whether the baseUrl segment delta matched segmentCount when this frame was pushed. */
+  validTransition: boolean;
+}
+
+type ExpressRouteMatchState =
+  | { state: "none" }
+  | { state: "resolved"; route: string }
+  | { state: "unrepresentable" };
+
+interface ExpressRouteTracker {
+  mounts: ExpressMountFrame[];
+  matched: ExpressRouteMatchState;
+  /** True when the tracker first attached with a non-empty req.baseUrl (outer mount untracked). */
+  unrepresentable: boolean;
+}
+
+interface ExpressRouterTarget {
+  use?: (...args: unknown[]) => unknown;
+  [key: symbol]: unknown;
+}
+
+export interface ExpressModuleLike {
+  Router?: ExpressRouterTarget & { prototype?: ExpressRouterTarget };
+}
+
+const EXPRESS_USE_WRAPPED = Symbol.for("@lazy-observe/node.expressRouterUseWrapped");
+const expressRouteTrackers = new WeakMap<object, ExpressRouteTracker>();
+const VARIABLE_MOUNT_SEGMENT_META = /[*?+(){}[\]\\|^$"]/;
+const INVALID_PARAM_COLON = /:(?![A-Za-z0-9_])/;
+
+function tryLoadExpress(): ExpressModuleLike | undefined {
+  try {
+    return loadOptionalPeer<ExpressModuleLike>("express", "lo.express()");
+  } catch {
+    return undefined;
+  }
+}
+
+function analyzeExpressMountPattern(pattern: string): number | null {
+  if (!pattern.startsWith("/")) return null;
+  const trimmed = pattern.replace(/\/+$/, "");
+  if (trimmed === "") return null;
+  const segments = trimmed.slice(1).split("/");
+  for (const segment of segments) {
+    if (segment === "" || segment === "." || segment === "..") return null;
+    if (VARIABLE_MOUNT_SEGMENT_META.test(segment)) return null;
+    if (segment.includes(":") && INVALID_PARAM_COLON.test(segment)) return null;
+  }
+  return segments.length;
+}
+
+function splitBaseUrlSegments(baseUrl: string): string[] | null {
+  if (baseUrl === "") return [];
+  if (!baseUrl.startsWith("/")) return null;
+  const trimmed = baseUrl.replace(/\/+$/, "");
+  if (trimmed === "") return null;
+  const segments = trimmed.slice(1).split("/");
+  for (const segment of segments) {
+    if (segment === "") return null;
+  }
+  return segments;
+}
+
+function deltaSegmentCount(prevSegs: readonly string[], nextSegs: readonly string[]): number | null {
+  if (nextSegs.length <= prevSegs.length) return null;
+  for (let i = 0; i < prevSegs.length; i++) {
+    if (nextSegs[i] !== prevSegs[i]) return null;
+  }
+  return nextSegs.length - prevSegs.length;
+}
+
+function validateExpressMountChain(
+  mounts: readonly ExpressMountFrame[],
+  actualBaseUrl: string,
+): string[] | null {
+  const actualSegs = splitBaseUrlSegments(actualBaseUrl);
+  if (actualSegs === null) return null;
+  if (mounts.length === 0) {
+    return actualSegs.length === 0 ? [] : null;
+  }
+  let prevSegs: string[] = [];
+  const patterns: string[] = [];
+  for (const frame of mounts) {
+    if (!frame.validTransition || frame.pattern === null || frame.segmentCount === null) {
+      return null;
+    }
+    const frameSegs = splitBaseUrlSegments(frame.baseUrl);
+    if (frameSegs === null) return null;
+    const delta = deltaSegmentCount(prevSegs, frameSegs);
+    if (delta === null || delta !== frame.segmentCount) {
+      return null;
+    }
+    patterns.push(frame.pattern);
+    prevSegs = frameSegs;
+  }
+  if (prevSegs.length !== actualSegs.length) return null;
+  for (let i = 0; i < actualSegs.length; i++) {
+    if (prevSegs[i] !== actualSegs[i]) return null;
+  }
+  return patterns;
+}
+
+function joinExpressRoutePatterns(mountPatterns: readonly string[], routePath: string): string {
+  let prefix = "";
+  for (const rawMount of mountPatterns) {
+    const trimmed = rawMount.replace(/\/+$/, "");
+    if (trimmed === "" || trimmed === "/") continue;
+    const segment = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+    prefix = prefix ? `${prefix}${segment}` : segment;
+  }
+  if (!prefix) {
+    return routePath || "/";
+  }
+  if (routePath === "" || routePath === "/") {
+    return prefix;
+  }
+  const suffix = routePath.replace(/^\/+/, "");
+  return suffix ? `${prefix}/${suffix}` : prefix;
+}
+
+function evaluateExpressRoute(
+  tracker: ExpressRouteTracker,
+  req: Request,
+  routeObj: unknown,
+): ExpressRouteMatchState {
+  if (tracker.unrepresentable) {
+    return { state: "unrepresentable" };
+  }
+  if (!routeObj || typeof routeObj !== "object") {
+    return { state: "none" };
+  }
+  const routePath = (routeObj as { path?: unknown }).path;
+  if (typeof routePath !== "string") {
+    return { state: "unrepresentable" };
+  }
+  const actualBaseUrl = typeof req.baseUrl === "string" ? req.baseUrl : "";
+  const patterns = validateExpressMountChain(tracker.mounts, actualBaseUrl);
+  if (patterns === null) {
+    // Tracked mount frames do not account for the full req.baseUrl (for example an
+    // untracked outer/middle mount, a variable-segment mount pattern, or a stale frame);
+    // omit http.route rather than emitting a partial template or request text.
+    return { state: "unrepresentable" };
+  }
+  return { state: "resolved", route: joinExpressRoutePatterns(patterns, routePath) };
+}
+
+function wrapMountedHandler(
+  fn: RequestHandler | ErrorRequestHandler,
+  pattern: string | null,
+  segmentCount: number | null,
+  isErrorHandler: boolean,
+): RequestHandler | ErrorRequestHandler {
+  const reqIndex = isErrorHandler ? 1 : 0;
+  const nextIndex = isErrorHandler ? 3 : 2;
+  return new Proxy(fn, {
+    apply(target, thisArg, argArray) {
+      const req = argArray[reqIndex] as Request | undefined;
+      const tracker = req && typeof req === "object" ? expressRouteTrackers.get(req) : undefined;
+      if (!req || !tracker) {
+        return Reflect.apply(target, thisArg, argArray);
+      }
+      const baseUrl = typeof req.baseUrl === "string" ? req.baseUrl : "";
+      const prevBaseUrl = tracker.mounts.length > 0 ? tracker.mounts[tracker.mounts.length - 1]!.baseUrl : "";
+      const prevSegs = splitBaseUrlSegments(prevBaseUrl);
+      const nextSegs = splitBaseUrlSegments(baseUrl);
+      const delta = prevSegs !== null && nextSegs !== null ? deltaSegmentCount(prevSegs, nextSegs) : null;
+      const validTransition =
+        !tracker.unrepresentable &&
+        pattern !== null &&
+        segmentCount !== null &&
+        delta !== null &&
+        delta === segmentCount;
+      const frame: ExpressMountFrame = {
+        pattern,
+        segmentCount,
+        baseUrl,
+        validTransition,
+      };
+      tracker.mounts.push(frame);
+      let popped = false;
+      const pop = () => {
+        if (popped) return;
+        popped = true;
+        const idx = tracker.mounts.lastIndexOf(frame);
+        if (idx !== -1) tracker.mounts.splice(idx, 1);
+      };
+      const originalNext = argArray[nextIndex];
+      const nextArgs = argArray.slice();
+      if (typeof originalNext === "function") {
+        nextArgs[nextIndex] = function lazyObserveMountedNext(this: unknown, ...callArgs: unknown[]) {
+          pop();
+          return Reflect.apply(originalNext as (...a: unknown[]) => unknown, this, callArgs);
+        };
+      }
+      try {
+        // Return the handler's result unchanged without inspecting or chaining `.then`,
+        // preserving thenable laziness and native unhandled-rejection semantics.
+        return Reflect.apply(target, thisArg, nextArgs);
+      } catch (err) {
+        pop();
+        throw err;
+      }
+    },
+  });
+}
+
+function wrapHandlerArg(arg: unknown, pattern: string | null, segmentCount: number | null): unknown {
+  if (Array.isArray(arg)) {
+    return arg.map((item) => wrapHandlerArg(item, pattern, segmentCount));
+  }
+  // Wrap both standard middleware (arity <= 3: (req, res, next)) and 4-argument Express
+  // error handlers (arity === 4: (err, req, res, next)) in a Proxy that preserves fn.length.
+  if (typeof arg === "function" && arg.length <= 4) {
+    return wrapMountedHandler(
+      arg as RequestHandler | ErrorRequestHandler,
+      pattern,
+      segmentCount,
+      arg.length === 4,
+    );
+  }
+  return arg;
+}
+
+function wrapUseArguments(args: unknown[]): unknown[] {
+  if (args.length === 0) return args;
+  let offset = 0;
+  let mountPath: unknown = "/";
+  if (typeof args[0] !== "function") {
+    let first: unknown = args[0];
+    while (Array.isArray(first) && first.length !== 0) {
+      first = first[0];
+    }
+    if (typeof first !== "function") {
+      offset = 1;
+      mountPath = args[0];
+    }
+  }
+  if (offset === 0 || mountPath === "/" || mountPath === "") {
+    return args;
+  }
+  const pattern = typeof mountPath === "string" ? mountPath : null;
+  const segmentCount = pattern !== null ? analyzeExpressMountPattern(pattern) : null;
+  const wrapped = args.slice();
+  for (let i = offset; i < wrapped.length; i++) {
+    wrapped[i] = wrapHandlerArg(wrapped[i], pattern, segmentCount);
+  }
+  return wrapped;
+}
+
+/**
+ * Wrap Express's public Router `.use` method (Express 5 `Router.prototype.use`
+ * and Express 4 `Router.use`) so mount-path templates are recorded without
+ * reading private Express internals (`_router` / `Layer`).
+ */
+export function installExpressRouteTracking(expressModule?: ExpressModuleLike): boolean {
+  const mod = expressModule ?? tryLoadExpress();
+  const router = mod?.Router;
+  if (!router) return false;
+  const target: ExpressRouterTarget | undefined =
+    typeof router.prototype?.use === "function"
+      ? router.prototype
+      : typeof router.use === "function"
+        ? router
+        : undefined;
+  if (!target || typeof target.use !== "function") return false;
+  if (target[EXPRESS_USE_WRAPPED]) return true;
+  const originalUse = target.use;
+  target.use = function wrappedExpressUse(this: unknown, ...args: unknown[]) {
+    return originalUse.apply(this, wrapUseArguments(args));
+  };
+  target[EXPRESS_USE_WRAPPED] = true;
+  return true;
+}
+
+function attachExpressRouteTracker(req: Request): ExpressRouteTracker {
+  const existing = expressRouteTrackers.get(req);
+  if (existing) {
+    return existing;
+  }
+  const initialBaseUrl = typeof req.baseUrl === "string" ? req.baseUrl : "";
+  const unrepresentable = initialBaseUrl !== "";
+  const tracker: ExpressRouteTracker = {
+    mounts: [],
+    matched: unrepresentable ? { state: "unrepresentable" } : { state: "none" },
+    unrepresentable,
+  };
+  expressRouteTrackers.set(req, tracker);
+  let currentRoute: unknown = req.route;
+  if (!unrepresentable && currentRoute !== undefined) {
+    tracker.matched = evaluateExpressRoute(tracker, req, currentRoute);
+  }
+  const desc = Object.getOwnPropertyDescriptor(req, "route");
+  if ((!desc && Object.isExtensible(req)) || (desc && desc.configurable)) {
+    Object.defineProperty(req, "route", {
+      configurable: true,
+      enumerable: true,
+      get() {
+        return currentRoute;
+      },
+      set(this: unknown, value: unknown) {
+        if (
+          this !== req &&
+          Object.getOwnPropertyDescriptor(this as object, "route")?.set !==
+            Object.getOwnPropertyDescriptor(req, "route")?.set
+        ) {
+          Object.defineProperty(this as object, "route", {
+            value,
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          });
+          return;
+        }
+        currentRoute = value;
+        if (value !== undefined && value !== null) {
+          tracker.matched = evaluateExpressRoute(tracker, req, value);
+        }
+      },
+    });
+  }
+  return tracker;
+}
+
+export function resolveExpressRoute(req: Request): string | undefined {
+  const tracker = expressRouteTrackers.get(req);
+  if (tracker) {
+    if (tracker.matched.state === "resolved") return tracker.matched.route;
+    if (tracker.matched.state === "unrepresentable") return undefined;
+    if (req.route !== undefined) {
+      const evaluated = evaluateExpressRoute(tracker, req, req.route);
+      tracker.matched = evaluated;
+      return evaluated.state === "resolved" ? evaluated.route : undefined;
+    }
+    return undefined;
+  }
+  // Without active mount tracking, never emit req.baseUrl (concrete request text).
   const base = typeof req.baseUrl === "string" ? req.baseUrl : "";
-  if (!base) return routePath || "/";
-  if (routePath === "/" || routePath === "") return base;
-  return `${base.replace(/\/+$/, "")}/${routePath.replace(/^\/+/, "")}`;
+  if (base !== "") return undefined;
+  const routePath = (req.route as { path?: unknown } | undefined)?.path;
+  if (typeof routePath !== "string") return undefined;
+  return routePath || "/";
+}
+
+export interface ExpressMiddlewareDeps {
+  tracer: Tracer;
+  meter?: Meter;
+  propagator?: W3CTraceContextPropagator;
+  contextManager?: AsyncLocalStorageContextManager;
+  requestStates?: WeakMap<Response, RequestState>;
+}
+
+export function createExpressMiddleware(deps: ExpressMiddlewareDeps): RequestHandler {
+  installExpressRouteTracking();
+  const propagator = deps.propagator ?? new W3CTraceContextPropagator();
+  const requestDuration = createHTTPServerRequestDurationHistogram(deps.meter);
+  const activeRequests = deps.meter?.createUpDownCounter("http.server.active_requests", { unit: "{request}" });
+
+  return (req, res, next) => {
+    const start = process.hrtime.bigint();
+    attachExpressRouteTracker(req);
+    const parent = propagator.extract(ROOT_CONTEXT, req.headers, {
+      keys: (carrier) => Object.keys(carrier),
+      get: (carrier, key) => {
+        const value = carrier[key.toLowerCase()];
+        return Array.isArray(value) ? value : value === undefined ? undefined : String(value);
+      },
+    });
+    const normalizedMethod = normalizeHTTPMethod(req.method);
+    const method = normalizedMethod.method;
+    const spanMethod = normalizedMethod.spanMethod;
+    const path = req.path || req.url.split("?")[0] || "/";
+    const span = deps.tracer.startSpan(spanMethod, {
+      kind: SpanKind.SERVER,
+      attributes: {
+        "http.request.method": method,
+        ...(normalizedMethod.original !== undefined
+          ? { "http.request.method_original": normalizedMethod.original }
+          : {}),
+        "url.scheme": req.protocol,
+        "url.path": path,
+        "server.address": req.hostname,
+        "network.protocol.version": req.httpVersion,
+      },
+    }, parent);
+    const ctx = trace.setSpan(parent, span);
+    deps.requestStates?.set(res, { span, context: ctx, start, method, path });
+    activeRequests?.add(1, { "http.request.method": method });
+    let ended = false;
+    const finish = () => {
+      if (ended) return;
+      ended = true;
+      const route = resolveExpressRoute(req);
+      const status = res.statusCode;
+      const attrs: Attributes = {
+        "http.request.method": method,
+        "http.response.status_code": status,
+        ...(route !== undefined ? { "http.route": route } : {}),
+      };
+      span.updateName(route !== undefined ? `${spanMethod} ${route}` : spanMethod);
+      span.setAttributes(attrs);
+      if (status >= 500) span.setStatus({ code: SpanStatusCode.ERROR });
+      const duration = Number(process.hrtime.bigint() - start) / 1e9;
+      requestDuration?.record(duration, attrs);
+      activeRequests?.add(-1, { "http.request.method": method });
+      span.end();
+    };
+    res.once("finish", finish);
+    res.once("close", finish);
+    if (deps.contextManager) {
+      deps.contextManager.with(ctx, next);
+    } else {
+      context.with(ctx, next);
+    }
+  };
 }
 
 function createSilentWritable(): Writable {
@@ -219,6 +663,7 @@ export function startUnhandledErrorCapture(onError: (error: unknown) => void): D
 
 export function init(config: Config): LazyObserve {
   const dsn = parseDSN(config.dsn);
+  installExpressRouteTracking();
   const sampleRate = config.sampleRate ?? 1;
   if (sampleRate < 0 || sampleRate > 1) throw new Error("sampleRate must be between 0 and 1");
   const serviceName = config.serviceName ?? process.title ?? "unknown_service";
@@ -274,9 +719,6 @@ export function init(config: Config): LazyObserve {
       disposers.push(startRuntimeMetrics(meterProvider.getMeter(`${instrumentationName}/runtime`), config.runtimeMetricsIntervalMs ?? 1_000));
     }
     const meter = meterProvider?.getMeter(`${instrumentationName}/express`);
-    const requestCount = meter?.createCounter("http.server.request.count", { unit: "{request}" });
-    const requestDuration = createHTTPServerRequestDurationHistogram(meter);
-    const activeRequests = meter?.createUpDownCounter("http.server.active_requests", { unit: "{request}" });
 
     let loggerProvider: LoggerProvider | undefined;
     if (signals.logs) {
@@ -396,50 +838,8 @@ export function init(config: Config): LazyObserve {
       return Promise.resolve();
     };
 
-    const express = (): RequestHandler => (req, res, next) => {
-      const start = process.hrtime.bigint();
-      const parent = propagator.extract(ROOT_CONTEXT, req.headers, {
-        keys: (carrier) => Object.keys(carrier),
-        get: (carrier, key) => {
-          const value = carrier[key.toLowerCase()];
-          return Array.isArray(value) ? value : value === undefined ? undefined : String(value);
-        },
-      });
-      const method = req.method;
-      const path = req.path || req.url.split("?")[0] || "/";
-      const span = tracer.startSpan(`${method} ${path}`, {
-        kind: SpanKind.SERVER,
-        attributes: {
-          "http.request.method": method,
-          "url.scheme": req.protocol,
-          "url.path": path,
-          "server.address": req.hostname,
-          "network.protocol.version": req.httpVersion,
-        },
-      }, parent);
-      const ctx = trace.setSpan(parent, span);
-      requestStates.set(res, { span, context: ctx, start, method, path });
-      activeRequests?.add(1, { "http.request.method": method });
-      let ended = false;
-      const finish = () => {
-        if (ended) return;
-        ended = true;
-        const route = resolveExpressRoute(req);
-        const status = res.statusCode;
-        const attrs: Attributes = { "http.request.method": method, "http.route": route, "http.response.status_code": status };
-        span.updateName(`${method} ${route}`);
-        span.setAttributes(attrs);
-        if (status >= 500) span.setStatus({ code: SpanStatusCode.ERROR });
-        const duration = Number(process.hrtime.bigint() - start) / 1e9;
-        requestCount?.add(1, attrs);
-        requestDuration?.record(duration, attrs);
-        activeRequests?.add(-1, { "http.request.method": method });
-        span.end();
-      };
-      res.once("finish", finish);
-      res.once("close", finish);
-      contextManager.with(ctx, next);
-    };
+    const express = (): RequestHandler =>
+      createExpressMiddleware({ tracer, meter, propagator, contextManager, requestStates });
 
     const expressError = (): ErrorRequestHandler => (error, req, res, next) => {
       try {

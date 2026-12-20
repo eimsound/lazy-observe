@@ -21,7 +21,8 @@ const loadMockPerformance = () => import("./mock-performance");
  *    filtered by page), rated good / needs-improvement / poor against the
  *    standard Core Web Vitals thresholds.
  *  - Backend endpoints: p50/p95/p99, throughput, error rate and bucketed
- *    trends derived by the gateway from VictoriaTraces server spans.
+ *    trends derived by the gateway from VictoriaMetrics
+ *    `http.server.request.duration` histogram metrics.
  * VITE_MOCK serves deterministic offline data.
  */
 

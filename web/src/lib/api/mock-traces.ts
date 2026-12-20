@@ -313,8 +313,26 @@ export function mockSearchTraces(params: TraceSearchParams): Promise<JaegerTrace
   if (tags.includes("__error")) {
     return Promise.reject(new Error(`invalid tag filter: ${tags}`));
   }
+  if (tags.startsWith('"') || tags.startsWith("{")) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(tags);
+    } catch {
+      return Promise.reject(new Error(`invalid tag filter: ${tags}`));
+    }
+    if (
+      parsed === null ||
+      typeof parsed !== "object" ||
+      Array.isArray(parsed) ||
+      !Object.values(parsed as Record<string, unknown>).every((value) => typeof value === "string")
+    ) {
+      return Promise.reject(
+        new Error(`cannot parse tags [${tags}]: json: cannot unmarshal into map[string]string`),
+      );
+    }
+  }
 
-  const onlyErrors = /error\s*=\s*true/i.test(tags);
+  const onlyErrors = /"error"\s*:\s*"true"|error\s*=\s*true/i.test(tags);
   const count = Math.max(1, Math.min(params.limit, 20));
   const key = `${params.service}|${params.operation ?? ""}|${count}`;
   const window = Math.max(1, params.end - params.start);

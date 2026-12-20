@@ -43,15 +43,16 @@ type performancePoint struct {
 }
 
 type performanceEndpoint struct {
-	Service    string             `json:"service"`
-	Method     string             `json:"method"`
-	Route      string             `json:"route"`
-	Throughput float64            `json:"throughput"`
-	P50        float64            `json:"p50"`
-	P95        float64            `json:"p95"`
-	P99        float64            `json:"p99"`
-	ErrorRate  float64            `json:"error_rate"`
-	Series     []performancePoint `json:"series"`
+	Service        string             `json:"service"`
+	Method         string             `json:"method"`
+	Route          *string            `json:"route"`
+	RouteUnmatched bool               `json:"route_unmatched"`
+	Throughput     float64            `json:"throughput"`
+	P50            float64            `json:"p50"`
+	P95            float64            `json:"p95"`
+	P99            float64            `json:"p99"`
+	ErrorRate      float64            `json:"error_rate"`
+	Series         []performancePoint `json:"series"`
 }
 
 type performanceResponse struct {
@@ -84,15 +85,18 @@ type performanceMetricResult struct {
 }
 
 type performanceKey struct {
-	service string
-	method  string
-	route   string
+	service        string
+	method         string
+	route          string
+	routeUnmatched bool
 }
 
 type rawPerformanceKey struct {
-	service string
-	method  string
-	route   string
+	service        string
+	method         string
+	hasRoute       bool
+	route          string
+	routeUnmatched bool
 }
 
 type rawMetricValues struct {
@@ -433,18 +437,24 @@ func applyPerformanceMatrix(
 }
 
 func performanceMetricKeys(labels map[string]string) (rawPerformanceKey, performanceKey, bool) {
+	rawRoute, hasRoute := labels["http.route"]
+	trimmedRoute := strings.TrimSpace(rawRoute)
+	unmatched := !hasRoute || trimmedRoute == ""
 	rawKey := rawPerformanceKey{
-		service: labels["service.name"],
-		method:  labels["http.request.method"],
-		route:   labels["http.route"],
+		service:        labels["service.name"],
+		method:         labels["http.request.method"],
+		hasRoute:       hasRoute,
+		route:          rawRoute,
+		routeUnmatched: unmatched,
 	}
 	key := performanceKey{
-		service: strings.TrimSpace(rawKey.service),
-		method:  strings.ToUpper(strings.TrimSpace(rawKey.method)),
-		route:   strings.TrimSpace(rawKey.route),
+		service:        strings.TrimSpace(rawKey.service),
+		method:         strings.ToUpper(strings.TrimSpace(rawKey.method)),
+		route:          trimmedRoute,
+		routeUnmatched: unmatched,
 	}
-	if key.route == "" || key.route == "-" {
-		return rawPerformanceKey{}, performanceKey{}, false
+	if unmatched {
+		key.route = ""
 	}
 	if key.service == "" || key.service == "-" {
 		key.service = "unknown"
@@ -478,12 +488,18 @@ func mergeRawPerformanceAccumulators(
 	for _, raw := range rawAccumulators {
 		acc := merged[raw.normalized]
 		if acc == nil {
+			var routePtr *string
+			if !raw.normalized.routeUnmatched {
+				r := raw.normalized.route
+				routePtr = &r
+			}
 			acc = &performanceMetricAccumulator{
 				endpoint: performanceEndpoint{
-					Service: raw.normalized.service,
-					Method:  raw.normalized.method,
-					Route:   raw.normalized.route,
-					Series:  []performancePoint{},
+					Service:        raw.normalized.service,
+					Method:         raw.normalized.method,
+					Route:          routePtr,
+					RouteUnmatched: raw.normalized.routeUnmatched,
+					Series:         []performancePoint{},
 				},
 				points: make(map[int64]*mergedMetricAccumulator),
 			}
@@ -574,8 +590,18 @@ func buildPerformanceResponse(
 		if endpoints[i].Service != endpoints[j].Service {
 			return endpoints[i].Service < endpoints[j].Service
 		}
-		if endpoints[i].Route != endpoints[j].Route {
-			return endpoints[i].Route < endpoints[j].Route
+		if endpoints[i].RouteUnmatched != endpoints[j].RouteUnmatched {
+			return !endpoints[i].RouteUnmatched
+		}
+		ri, rj := "", ""
+		if endpoints[i].Route != nil {
+			ri = *endpoints[i].Route
+		}
+		if endpoints[j].Route != nil {
+			rj = *endpoints[j].Route
+		}
+		if ri != rj {
+			return ri < rj
 		}
 		return endpoints[i].Method < endpoints[j].Method
 	})
