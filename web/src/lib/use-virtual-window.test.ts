@@ -1,20 +1,30 @@
 import assert from "node:assert/strict";
-import { test } from "vitest";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { test, vi } from "vitest";
 
 import {
   DEFAULT_OVERSCAN,
   DEFAULT_VIRTUALIZE_THRESHOLD,
   MEASURE_TOLERANCE_PX,
   buildVirtualLayout,
+  computeClampedScrollOffset,
   computeScrollToIndexOffset,
   computeVirtualItems,
   computeVirtualRange,
+  createUserScrollEndController,
+  decideScrollCorrectionAction,
   flushPendingVirtualMeasurements,
   pruneMeasuredSizes,
   reconcileScrollTopOnLayoutChange,
+  resolveHasNativeScrollAnchoring,
+  shouldApplyDeferredScrollCorrection,
   shouldCommitScrollTop,
+  shouldResetDomScrollOnNonVirtualized,
   syncMeasureStoreForResetKey,
+  useVirtualWindow,
   type MeasurableVirtualElement,
+  type UseVirtualWindowResult,
   type VirtualMeasureStore,
 } from "./use-virtual-window.ts";
 
@@ -634,4 +644,888 @@ test("flushPendingVirtualMeasurements isolates heights and scroll correction acr
   assert.equal(store.resetKey, "trace-b");
   assert.equal(store.sizes.get(0), 64);
   assert.equal(store.sizes.has(1), false);
+});
+
+test("shouldResetDomScrollOnNonVirtualized preserves scroll while staying non-virtualized and resets on exit or clear", () => {
+  // Growing small live tail (e.g. 25 -> 40 rows, both <= 80) must NOT reset DOM scrollTop to 0.
+  assert.equal(
+    shouldResetDomScrollOnNonVirtualized({ wasVirtualized: false, count: 40 }),
+    false,
+  );
+  // Below-threshold layout updates in other callers (LogsJsonView expanding a row among 60 rows,
+  // TraceWaterfall collapsing spans within 80 rows) also preserve DOM scrollTop instead of jumping to 0.
+  assert.equal(
+    shouldResetDomScrollOnNonVirtualized({ wasVirtualized: false, count: 60 }),
+    false,
+  );
+  assert.equal(
+    shouldResetDomScrollOnNonVirtualized({ wasVirtualized: false, count: 80 }),
+    false,
+  );
+  // Transitioning out of virtualization (e.g. 2000 -> 40 collapsed trace rows) resets DOM scrollTop.
+  assert.equal(
+    shouldResetDomScrollOnNonVirtualized({ wasVirtualized: true, count: 40 }),
+    true,
+  );
+  // Clearing to empty list always resets DOM scrollTop.
+  assert.equal(
+    shouldResetDomScrollOnNonVirtualized({ wasVirtualized: false, count: 0 }),
+    true,
+  );
+  assert.equal(
+    shouldResetDomScrollOnNonVirtualized({ wasVirtualized: true, count: 0 }),
+    true,
+  );
+});
+
+test("flushPendingVirtualMeasurements resolves indices via data-virtual-key and getIndexByKey across leading trims", () => {
+  const store: VirtualMeasureStore = { resetKey: undefined, sizes: new Map() };
+  // Simulate a live buffer after 5 leading rows were trimmed: row-10 moved from index 10 to index 5,
+  // while its DOM element still only carries its stable `data-virtual-key="row-10"`.
+  const rowIds = Array.from({ length: 120 }, (_, i) => `row-${i + 5}`);
+  const indexByKey = new Map(rowIds.map((id, i) => [id, i]));
+  const getItemKey = (i: number) => `${rowIds[i]}:0`;
+  const getIndexByKey = (key: string) => indexByKey.get(key) ?? -1;
+  const layout = buildVirtualLayout(rowIds.length, 29, undefined, getItemKey);
+
+  const el: MeasurableVirtualElement = {
+    dataset: { virtualKey: "row-10" },
+    getBoundingClientRect: () => ({ height: 87 }),
+  };
+  const staleEl: MeasurableVirtualElement = {
+    dataset: { virtualKey: "row-0" }, // already trimmed out
+    getBoundingClientRect: () => ({ height: 99 }),
+  };
+  const pending = new Set<MeasurableVirtualElement>([el, staleEl]);
+
+  const result = flushPendingVirtualMeasurements({
+    pendingElements: pending,
+    store,
+    resetKey: undefined,
+    layout,
+    scrollTop: 500,
+    getItemKey,
+    getIndexByKey,
+  });
+
+  assert.equal(result.changed, true);
+  // row-10 is at index 5 -> offset 5*29=145, end=174 <= scrollTop 500 -> scrollCorrection = 87 - 29 = 58.
+  assert.equal(result.scrollCorrection, 58);
+  assert.equal(store.sizes.get("row-10:0"), 87);
+  assert.equal(store.sizes.has("row-0:0"), false);
+});
+
+test("computeClampedScrollOffset clamps target scroll offset within layout and DOM scroll bounds", () => {
+  assert.equal(
+    computeClampedScrollOffset({
+      offset: 14_210,
+      totalSize: 58_000,
+      viewportHeight: 560,
+      domScrollHeight: 58_000,
+    }),
+    14_210,
+  );
+  assert.equal(
+    computeClampedScrollOffset({
+      offset: -50,
+      totalSize: 58_000,
+      viewportHeight: 560,
+      domScrollHeight: 58_000,
+    }),
+    0,
+  );
+  assert.equal(
+    computeClampedScrollOffset({
+      offset: 999_999,
+      totalSize: 58_000,
+      viewportHeight: 560,
+      domScrollHeight: 58_016,
+    }),
+    58_016 - 560,
+  );
+  assert.equal(
+    computeClampedScrollOffset({
+      offset: Number.NaN,
+      totalSize: 58_000,
+      viewportHeight: 560,
+      domScrollHeight: null,
+    }),
+    0,
+  );
+});
+
+test("decideScrollCorrectionAction skips with native scroll anchoring or hidden container and defers during user scroll without native anchoring", () => {
+  // Zero/non-finite delta or hidden container (height <= 0): never touch scrollTop.
+  assert.equal(
+    decideScrollCorrectionAction({
+      delta: 0,
+      viewportHeight: 560,
+      hasNativeScrollAnchoring: false,
+      isUserScrolling: false,
+    }),
+    "skip",
+  );
+  assert.equal(
+    decideScrollCorrectionAction({
+      delta: 48,
+      viewportHeight: 0,
+      hasNativeScrollAnchoring: false,
+      isUserScrolling: false,
+    }),
+    "skip",
+  );
+
+  // Native CSS scroll anchoring active: skip JS scrollTop writes so animations are never cancelled or double-adjusted.
+  assert.equal(
+    decideScrollCorrectionAction({
+      delta: 48,
+      viewportHeight: 560,
+      hasNativeScrollAnchoring: true,
+      isUserScrolling: true,
+    }),
+    "skip",
+  );
+  assert.equal(
+    decideScrollCorrectionAction({
+      delta: 48,
+      viewportHeight: 560,
+      hasNativeScrollAnchoring: true,
+      isUserScrolling: false,
+    }),
+    "skip",
+  );
+
+  // Engines without native scroll anchoring (or overflow-anchor: none): defer while scrolling, apply when idle.
+  assert.equal(
+    decideScrollCorrectionAction({
+      delta: 48,
+      viewportHeight: 560,
+      hasNativeScrollAnchoring: false,
+      isUserScrolling: true,
+    }),
+    "defer",
+  );
+  assert.equal(
+    decideScrollCorrectionAction({
+      delta: 48,
+      viewportHeight: 560,
+      hasNativeScrollAnchoring: false,
+      isUserScrolling: false,
+    }),
+    "apply",
+  );
+
+  // Active scrollbar thumb drag always skips JS compensation so the thumb stays locked to the cursor.
+  assert.equal(
+    decideScrollCorrectionAction({
+      delta: 48,
+      viewportHeight: 560,
+      hasNativeScrollAnchoring: false,
+      isUserScrolling: true,
+      isScrollbarDragging: true,
+    }),
+    "skip",
+  );
+  assert.equal(
+    decideScrollCorrectionAction({
+      delta: 48,
+      viewportHeight: 560,
+      hasNativeScrollAnchoring: false,
+      isUserScrolling: false,
+      isScrollbarDragging: true,
+    }),
+    "skip",
+  );
+});
+
+test("resolveHasNativeScrollAnchoring forces deferred mode to bypass CSS.supports", () => {
+  assert.equal(
+    resolveHasNativeScrollAnchoring({
+      mode: "deferred",
+      supportsOverflowAnchor: true,
+      computedOverflowAnchor: "auto",
+    }),
+    false,
+  );
+  assert.equal(
+    resolveHasNativeScrollAnchoring({
+      mode: "auto",
+      supportsOverflowAnchor: true,
+      computedOverflowAnchor: "auto",
+    }),
+    true,
+  );
+  assert.equal(
+    resolveHasNativeScrollAnchoring({
+      mode: "auto",
+      supportsOverflowAnchor: true,
+      computedOverflowAnchor: "none",
+    }),
+    false,
+  );
+  assert.equal(
+    resolveHasNativeScrollAnchoring({
+      mode: "auto",
+      supportsOverflowAnchor: false,
+      computedOverflowAnchor: "auto",
+    }),
+    false,
+  );
+});
+
+test("shouldApplyDeferredScrollCorrection respects scrollbar drag, top edge, and bottom edge clamps", () => {
+  // Mid-list with active delta applies cleanly.
+  assert.equal(
+    shouldApplyDeferredScrollCorrection({
+      deferred: 42,
+      scrollTop: 1_200,
+      scrollHeight: 10_000,
+      clientHeight: 560,
+      isScrollbarDragging: false,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldApplyDeferredScrollCorrection({
+      deferred: -42,
+      scrollTop: 1_200,
+      scrollHeight: 10_000,
+      clientHeight: 560,
+      isScrollbarDragging: false,
+    }),
+    true,
+  );
+
+  // Blocked while dragging scrollbar, zero/non-finite delta, or hidden container.
+  assert.equal(
+    shouldApplyDeferredScrollCorrection({
+      deferred: 42,
+      scrollTop: 1_200,
+      scrollHeight: 10_000,
+      clientHeight: 560,
+      isScrollbarDragging: true,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldApplyDeferredScrollCorrection({
+      deferred: 0,
+      scrollTop: 1_200,
+      scrollHeight: 10_000,
+      clientHeight: 560,
+      isScrollbarDragging: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldApplyDeferredScrollCorrection({
+      deferred: Number.NaN,
+      scrollTop: 1_200,
+      scrollHeight: 10_000,
+      clientHeight: 560,
+      isScrollbarDragging: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldApplyDeferredScrollCorrection({
+      deferred: 42,
+      scrollTop: 1_200,
+      scrollHeight: 10_000,
+      clientHeight: 0,
+      isScrollbarDragging: false,
+    }),
+    false,
+  );
+
+  // Never pull viewport off the top edge.
+  assert.equal(
+    shouldApplyDeferredScrollCorrection({
+      deferred: 42,
+      scrollTop: 1,
+      scrollHeight: 10_000,
+      clientHeight: 560,
+      isScrollbarDragging: false,
+    }),
+    false,
+  );
+
+  // Never pull viewport off the bottom edge with a negative delta; positive delta stays clamped at bottom.
+  assert.equal(
+    shouldApplyDeferredScrollCorrection({
+      deferred: -42,
+      scrollTop: 9_440,
+      scrollHeight: 10_000,
+      clientHeight: 560,
+      isScrollbarDragging: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldApplyDeferredScrollCorrection({
+      deferred: 42,
+      scrollTop: 9_440,
+      scrollHeight: 10_000,
+      clientHeight: 560,
+      isScrollbarDragging: false,
+    }),
+    true,
+  );
+});
+
+test("createUserScrollEndController defers finishUserScroll after scrollend so subsequent activity cancels premature flush", () => {
+  vi.useFakeTimers();
+  try {
+    let userScrolling = false;
+    let scrollbarDragging = false;
+    let pendingCorrection = 0;
+    const flushed: number[] = [];
+    const inMotionDuringFinish: boolean[] = [];
+
+    const controller = createUserScrollEndController({
+      isUserScrolling: () => userScrolling,
+      isScrollbarDragging: () => scrollbarDragging,
+      hasPendingCorrection: () => pendingCorrection !== 0,
+      clearPendingCorrection: () => {
+        pendingCorrection = 0;
+      },
+      onFinishUserScroll: () => {
+        inMotionDuringFinish.push(controller.isInMotion());
+        userScrolling = false;
+        const delta = pendingCorrection;
+        pendingCorrection = 0;
+        if (delta !== 0) flushed.push(delta);
+      },
+      timers: {
+        setTimeout: (cb, ms) => Number(setTimeout(cb, ms)),
+        clearTimeout: (id) => clearTimeout(id),
+      },
+    });
+
+    // Initially idle, and scrollend with no active scroll/correction stays idle.
+    assert.equal(controller.isInMotion(), false);
+    controller.onScrollEnd();
+    assert.equal(controller.isInMotion(), false);
+
+    // 1. Stale/inter-wheel scrollend moves active -> confirming and waits SCROLL_END_CONFIRM_MS (100ms).
+    userScrolling = true;
+    pendingCorrection = 48;
+    controller.markUserActivity();
+    assert.equal(controller.isInMotion(), true);
+    assert.equal(controller.isSamePositionConfirmScroll(2010), false);
+    controller.onScrollEnd(2010);
+    assert.equal(controller.isInMotion(), false);
+    assert.equal(controller.isSamePositionConfirmScroll(2010), true);
+    assert.equal(controller.isSamePositionConfirmScroll(2010.4), true);
+    assert.equal(controller.isSamePositionConfirmScroll(2009), false);
+
+    vi.advanceTimersByTime(50);
+    assert.equal(controller.isInMotion(), false);
+    assert.equal(userScrolling, true);
+    assert.deepEqual(flushed, []);
+
+    // 2. Subsequent wheel/scroll inside the confirm window moves confirming -> active and cancels premature flush.
+    controller.markUserActivity();
+    assert.equal(controller.isInMotion(), true);
+    assert.equal(controller.isSamePositionConfirmScroll(2010), false);
+    vi.advanceTimersByTime(100);
+    assert.equal(controller.isInMotion(), true);
+    assert.equal(userScrolling, true);
+    assert.deepEqual(flushed, []);
+
+    // 3. Fresh scrollend with no further activity moves active -> confirming -> idle after the full 100ms window.
+    controller.onScrollEnd(2010);
+    assert.equal(controller.isInMotion(), false);
+    assert.equal(controller.isSamePositionConfirmScroll(2010), true);
+    vi.advanceTimersByTime(50);
+    assert.equal(controller.isInMotion(), false);
+    assert.equal(userScrolling, true);
+    assert.deepEqual(flushed, []);
+
+    vi.advanceTimersByTime(50);
+    assert.equal(controller.isInMotion(), false);
+    assert.equal(controller.isSamePositionConfirmScroll(2010), false);
+    assert.equal(userScrolling, false);
+    assert.equal(pendingCorrection, 0);
+    assert.deepEqual(flushed, [48]);
+    assert.deepEqual(inMotionDuringFinish, [false]);
+
+    // 4. Fallback timeout moves active -> idle at 400ms when no scrollend fires.
+    userScrolling = true;
+    pendingCorrection = 24;
+    controller.markUserActivity();
+    assert.equal(controller.isInMotion(), true);
+    vi.advanceTimersByTime(399);
+    assert.equal(controller.isInMotion(), true);
+    assert.equal(userScrolling, true);
+    assert.deepEqual(flushed, [48]);
+
+    vi.advanceTimersByTime(1);
+    assert.equal(controller.isInMotion(), false);
+    assert.equal(userScrolling, false);
+    assert.equal(pendingCorrection, 0);
+    assert.deepEqual(flushed, [48, 24]);
+    assert.deepEqual(inMotionDuringFinish, [false, false]);
+
+    // 5. Scrollbar drag keeps isInMotion() true, suppresses scrollend/finishNow, and clears pending correction; release enters confirming for 50ms.
+    userScrolling = true;
+    scrollbarDragging = true;
+    pendingCorrection = 36;
+    assert.equal(controller.isInMotion(), true);
+    controller.markUserActivity();
+    controller.onScrollEnd(2010);
+    controller.finishNow();
+    assert.equal(controller.isInMotion(), true);
+    assert.equal(controller.isSamePositionConfirmScroll(2010), false);
+    assert.equal(userScrolling, true);
+    assert.equal(pendingCorrection, 0);
+
+    scrollbarDragging = false;
+    controller.scheduleScrollbarDragEnd();
+    assert.equal(controller.isInMotion(), false);
+    assert.equal(controller.isSamePositionConfirmScroll(2010), false);
+    vi.advanceTimersByTime(49);
+    assert.equal(controller.isInMotion(), false);
+    assert.equal(userScrolling, true);
+    vi.advanceTimersByTime(1);
+    assert.equal(controller.isInMotion(), false);
+    assert.equal(userScrolling, false);
+
+    // 6. dispose() cancels any pending timer and resets phase to idle.
+    userScrolling = true;
+    pendingCorrection = 12;
+    controller.markUserActivity();
+    assert.equal(controller.isInMotion(), true);
+    controller.dispose();
+    assert.equal(controller.isInMotion(), false);
+    vi.advanceTimersByTime(500);
+    assert.equal(userScrolling, true);
+    assert.equal(pendingCorrection, 12);
+
+    controller.onScrollEnd(2010);
+    assert.equal(controller.isSamePositionConfirmScroll(2010), true);
+    controller.dispose();
+    assert.equal(controller.isInMotion(), false);
+    assert.equal(controller.isSamePositionConfirmScroll(2010), false);
+    vi.advanceTimersByTime(500);
+    assert.equal(userScrolling, true);
+    assert.equal(pendingCorrection, 12);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+function createDragReleaseHarness() {
+  const savedWindow = globalThis.window;
+  const savedDocument = globalThis.document;
+  const savedHTMLElement = globalThis.HTMLElement;
+  const savedElement = globalThis.Element;
+  const savedNode = globalThis.Node;
+  const savedResizeObserver = globalThis.ResizeObserver;
+  const savedActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
+    .IS_REACT_ACT_ENVIRONMENT;
+
+  class FakeNode extends EventTarget {
+    nodeType = 1;
+    parentNode: FakeNode | null = null;
+    childNodes: FakeNode[] = [];
+    ownerDocument: unknown = null;
+    appendChild<T extends FakeNode>(child: T): T {
+      child.parentNode = this;
+      this.childNodes.push(child);
+      return child;
+    }
+    insertBefore<T extends FakeNode>(child: T, ref: FakeNode | null): T {
+      child.parentNode = this;
+      if (!ref) {
+        this.childNodes.push(child);
+        return child;
+      }
+      const idx = this.childNodes.indexOf(ref);
+      if (idx === -1) this.childNodes.push(child);
+      else this.childNodes.splice(idx, 0, child);
+      return child;
+    }
+    removeChild<T extends FakeNode>(child: T): T {
+      const idx = this.childNodes.indexOf(child);
+      if (idx !== -1) this.childNodes.splice(idx, 1);
+      child.parentNode = null;
+      return child;
+    }
+    get firstChild(): FakeNode | null {
+      return this.childNodes[0] ?? null;
+    }
+    get nextSibling(): FakeNode | null {
+      if (!this.parentNode) return null;
+      const idx = this.parentNode.childNodes.indexOf(this);
+      return idx === -1 ? null : (this.parentNode.childNodes[idx + 1] ?? null);
+    }
+  }
+
+  class FakeHTMLElement extends FakeNode {
+    tagName = "DIV";
+    style: { height: string } = { height: "" };
+    dataset: { virtualIndex?: string; virtualKey?: string } = {};
+    clientHeight = 0;
+    clientWidth = 0;
+    offsetWidth = 0;
+    clientLeft = 0;
+    private _scrollTop = 0;
+    getScrollHeight: () => number = () => 0;
+    getRect: () => {
+      left: number;
+      right: number;
+      top: number;
+      bottom: number;
+      width: number;
+      height: number;
+    } = () => ({ left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 });
+    get scrollHeight(): number {
+      return this.getScrollHeight();
+    }
+    get scrollTop(): number {
+      return this._scrollTop;
+    }
+    set scrollTop(value: number) {
+      const max = Math.max(0, this.scrollHeight - this.clientHeight);
+      this._scrollTop = Math.max(0, Math.min(max, value));
+    }
+    getBoundingClientRect() {
+      return this.getRect();
+    }
+  }
+
+  const observers: Array<{
+    callback: (entries: Array<{ target: unknown }>) => void;
+    observed: Set<unknown>;
+  }> = [];
+  class FakeResizeObserver {
+    record: { callback: (entries: Array<{ target: unknown }>) => void; observed: Set<unknown> };
+    constructor(callback: (entries: Array<{ target: unknown }>) => void) {
+      this.record = { callback, observed: new Set() };
+      observers.push(this.record);
+    }
+    observe(target: unknown) {
+      this.record.observed.add(target);
+    }
+    unobserve(target: unknown) {
+      this.record.observed.delete(target);
+    }
+    disconnect() {
+      this.record.observed.clear();
+    }
+  }
+
+  class FakeHTMLIFrameElement extends FakeHTMLElement {}
+  const fakeWindowTarget = new EventTarget();
+  const fakeDocument: EventTarget & {
+    nodeType: number;
+    documentElement: FakeHTMLElement;
+    body: FakeHTMLElement | null;
+    defaultView: unknown;
+    activeElement: unknown;
+    createElement: (tag: string) => FakeHTMLElement;
+    createTextNode: () => FakeNode;
+  } = Object.assign(new EventTarget(), {
+    nodeType: 9,
+    documentElement: new FakeHTMLElement(),
+    body: null,
+    defaultView: null,
+    activeElement: null,
+    createElement: (tag: string) => {
+      const el = new FakeHTMLElement();
+      el.tagName = tag.toUpperCase();
+      el.ownerDocument = fakeDocument;
+      return el;
+    },
+    createTextNode: () => new FakeNode(),
+  });
+  const fakeWindow = Object.assign(fakeWindowTarget, {
+    document: fakeDocument,
+    HTMLIFrameElement: FakeHTMLIFrameElement,
+    setTimeout: (cb: () => void, ms: number) => Number(setTimeout(cb, ms)),
+    clearTimeout: (id: number) => clearTimeout(id),
+    getComputedStyle: () => ({ direction: "ltr", overflowAnchor: "none" }),
+  });
+  const rootHost = new FakeHTMLElement();
+  rootHost.ownerDocument = fakeDocument;
+  fakeDocument.body = rootHost;
+  fakeDocument.defaultView = fakeWindow;
+
+  (globalThis as Record<string, unknown>).Node = FakeNode;
+  (globalThis as Record<string, unknown>).Element = FakeHTMLElement;
+  (globalThis as Record<string, unknown>).HTMLElement = FakeHTMLElement;
+  (globalThis as Record<string, unknown>).window = fakeWindow;
+  (globalThis as Record<string, unknown>).document = fakeDocument;
+  (globalThis as Record<string, unknown>).ResizeObserver = FakeResizeObserver;
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+  let latest: UseVirtualWindowResult | null = null;
+  const scrollEndCalls: number[] = [];
+  const scrollEl = new FakeHTMLElement();
+  const contentEl = new FakeHTMLElement();
+  scrollEl.clientHeight = 560;
+  scrollEl.clientWidth = 980;
+  scrollEl.offsetWidth = 990;
+  scrollEl.clientLeft = 0;
+  scrollEl.getRect = () => ({
+    left: 0,
+    right: 990,
+    top: 0,
+    bottom: 560,
+    width: 990,
+    height: 560,
+  });
+  scrollEl.getScrollHeight = () => {
+    const frozen = Number.parseFloat(contentEl.style.height);
+    if (contentEl.style.height !== "" && Number.isFinite(frozen)) {
+      return frozen;
+    }
+    return latest?.totalSize ?? 0;
+  };
+
+  const estimateSize = (i: number) => (i < 360 ? 75 : 74);
+  const getItemKey = (i: number) => `row-${i}`;
+  function Harness() {
+    const result = useVirtualWindow({
+      count: 600,
+      estimateSize,
+      defaultViewportHeight: 560,
+      scrollAnchoring: "deferred",
+      getItemKey,
+      onUserScrollEnd: (delta) => scrollEndCalls.push(delta),
+    });
+    latest = result;
+    return null;
+  }
+
+  const root = createRoot(rootHost as unknown as Element);
+  act(() => {
+    root.render(createElement(Harness));
+  });
+  act(() => {
+    latest!.scrollRef(scrollEl as unknown as HTMLElement);
+    latest!.scrollContentRef(contentEl as unknown as HTMLElement);
+  });
+
+  const dispatchMouseDownOnScrollbar = () => {
+    const event = new Event("mousedown", { bubbles: true }) as Event & {
+      button: number;
+      clientX: number;
+    };
+    event.button = 0;
+    event.clientX = 985;
+    scrollEl.dispatchEvent(event);
+  };
+
+  const triggerRowResize = (rowEl: FakeHTMLElement) => {
+    for (const obs of observers) {
+      if (obs.observed.has(rowEl)) {
+        obs.callback([{ target: rowEl }]);
+      }
+    }
+  };
+
+  const cleanup = () => {
+    act(() => {
+      root.unmount();
+    });
+    (globalThis as Record<string, unknown>).window = savedWindow;
+    (globalThis as Record<string, unknown>).document = savedDocument;
+    (globalThis as Record<string, unknown>).HTMLElement = savedHTMLElement;
+    (globalThis as Record<string, unknown>).Element = savedElement;
+    (globalThis as Record<string, unknown>).Node = savedNode;
+    (globalThis as Record<string, unknown>).ResizeObserver = savedResizeObserver;
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
+      savedActEnv;
+  };
+
+  return {
+    FakeHTMLElement,
+    fakeWindow,
+    scrollEl,
+    contentEl,
+    scrollEndCalls,
+    getLatest: () => latest!,
+    dispatchMouseDownOnScrollbar,
+    triggerRowResize,
+    cleanup,
+  };
+}
+
+test("useVirtualWindow keeps content height frozen and defers measurement flush until trailing post-release scroll settles", () => {
+  vi.useFakeTimers();
+  const harness = createDragReleaseHarness();
+  try {
+    const {
+      FakeHTMLElement,
+      fakeWindow,
+      scrollEl,
+      contentEl,
+      scrollEndCalls,
+      getLatest,
+      dispatchMouseDownOnScrollbar,
+      triggerRowResize,
+    } = harness;
+
+    // 360 * 75 + 240 * 74 = 44,760.
+    assert.equal(getLatest().totalSize, 44_760);
+    assert.equal(scrollEl.scrollHeight, 44_760);
+
+    act(() => {
+      dispatchMouseDownOnScrollbar();
+    });
+    assert.equal(getLatest().isScrollbarDragging(), true);
+    assert.equal(getLatest().isScrollInMotion(), true);
+
+    act(() => {
+      scrollEl.scrollTop = 42_600;
+      scrollEl.dispatchEvent(new Event("scroll"));
+    });
+    assert.equal(contentEl.style.height, "44760px");
+
+    // Row 590 expands from 74px -> 106px (+32px), taking total height to 44,792px.
+    const rowEl = new FakeHTMLElement();
+    rowEl.dataset = { virtualIndex: "590" };
+    rowEl.getRect = () => ({
+      left: 0,
+      right: 980,
+      top: 0,
+      bottom: 106,
+      width: 980,
+      height: 106,
+    });
+    act(() => {
+      getLatest().measureElement(rowEl as unknown as HTMLElement);
+      triggerRowResize(rowEl);
+    });
+    assert.equal(contentEl.style.height, "44760px");
+    assert.equal(getLatest().totalSize, 44_760);
+
+    // Release while scrollTop is still 42,600 (before trailing native scroll reaches 44,200).
+    act(() => {
+      fakeWindow.dispatchEvent(new Event("mouseup"));
+    });
+    assert.equal(contentEl.style.height, "44760px");
+    assert.equal(getLatest().totalSize, 44_760);
+    assert.equal(getLatest().isScrollbarDragging(), true);
+    assert.equal(getLatest().isScrollInMotion(), true);
+
+    // Trailing native scroll arrives 10ms after release at the frozen bottom (44,760 - 560 = 44,200).
+    act(() => {
+      vi.advanceTimersByTime(10);
+      scrollEl.scrollTop = 44_200;
+      scrollEl.dispatchEvent(new Event("scroll"));
+    });
+    assert.equal(contentEl.style.height, "44760px");
+    assert.equal(scrollEl.scrollTop, 44_200);
+
+    // Pass 1 (50ms after trailing scroll): unfreeze, evaluate wasAtBottom against frozen height, flush measurement, snap to 44,232.
+    act(() => {
+      vi.advanceTimersByTime(50);
+    });
+    assert.equal(contentEl.style.height, "");
+    assert.equal(getLatest().totalSize, 44_792);
+    assert.equal(scrollEl.scrollHeight, 44_792);
+    assert.equal(scrollEl.scrollTop, 44_232);
+    assert.equal(scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight, 0);
+
+    // Pass 2 (50ms later): finish user scroll and invoke callback.
+    act(() => {
+      vi.advanceTimersByTime(50);
+    });
+    assert.equal(getLatest().isScrollbarDragging(), false);
+    assert.equal(getLatest().isUserScrolling(), false);
+    assert.deepEqual(scrollEndCalls, [0]);
+  } finally {
+    harness.cleanup();
+    vi.useRealTimers();
+  }
+});
+
+test("useVirtualWindow immediately unfreezes and flushes deferred measurements when a new gesture starts during drag release", () => {
+  vi.useFakeTimers();
+  const harness = createDragReleaseHarness();
+  try {
+    const {
+      FakeHTMLElement,
+      fakeWindow,
+      scrollEl,
+      contentEl,
+      getLatest,
+      dispatchMouseDownOnScrollbar,
+      triggerRowResize,
+    } = harness;
+
+    act(() => {
+      dispatchMouseDownOnScrollbar();
+      scrollEl.scrollTop = 42_600;
+      scrollEl.dispatchEvent(new Event("scroll"));
+    });
+    const rowEl = new FakeHTMLElement();
+    rowEl.dataset = { virtualIndex: "590" };
+    rowEl.getRect = () => ({
+      left: 0,
+      right: 980,
+      top: 0,
+      bottom: 106,
+      width: 980,
+      height: 106,
+    });
+    act(() => {
+      getLatest().measureElement(rowEl as unknown as HTMLElement);
+      triggerRowResize(rowEl);
+      fakeWindow.dispatchEvent(new Event("mouseup"));
+    });
+    assert.equal(contentEl.style.height, "44760px");
+    assert.equal(getLatest().totalSize, 44_760);
+
+    // A wheel gesture arriving inside the 50ms post-release window immediately unfreezes and flushes.
+    act(() => {
+      scrollEl.dispatchEvent(new Event("wheel"));
+    });
+    assert.equal(contentEl.style.height, "");
+    assert.equal(getLatest().totalSize, 44_792);
+    assert.equal(getLatest().isScrollbarDragging(), false);
+    assert.equal(getLatest().isUserScrolling(), true);
+
+    // Repeat the same check with mousedown arriving during drag release.
+    act(() => {
+      dispatchMouseDownOnScrollbar();
+      scrollEl.dispatchEvent(new Event("scroll"));
+    });
+    const rowEl2 = new FakeHTMLElement();
+    rowEl2.dataset = { virtualIndex: "591" };
+    rowEl2.getRect = () => ({
+      left: 0,
+      right: 980,
+      top: 0,
+      bottom: 94,
+      width: 980,
+      height: 94,
+    });
+    act(() => {
+      getLatest().measureElement(rowEl2 as unknown as HTMLElement);
+      triggerRowResize(rowEl2);
+      fakeWindow.dispatchEvent(new Event("mouseup"));
+    });
+    assert.equal(contentEl.style.height, "44792px");
+    assert.equal(getLatest().totalSize, 44_792);
+
+    const insideClick = new Event("mousedown", { bubbles: true }) as Event & {
+      button: number;
+      clientX: number;
+    };
+    insideClick.button = 0;
+    insideClick.clientX = 200;
+    act(() => {
+      scrollEl.dispatchEvent(insideClick);
+    });
+    assert.equal(contentEl.style.height, "");
+    assert.equal(getLatest().totalSize, 44_812);
+    assert.equal(getLatest().isScrollbarDragging(), false);
+  } finally {
+    harness.cleanup();
+    vi.useRealTimers();
+  }
 });

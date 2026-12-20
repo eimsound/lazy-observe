@@ -863,12 +863,32 @@ export async function mockStreamFieldValues(
   ), 90, signal);
 }
 
-function mockTailRow(query: string, index: number): LogRow {
+export interface MockLiveTailControl {
+  /** Number of rows yielded immediately on stream start (flushed together on the first 1s tick). */
+  initialBurst?: number;
+  /** Number of rows yielded per interval after the initial burst (default 1). */
+  batchSize?: number;
+  /** Interval in ms between post-burst batches (default 250). */
+  intervalMs?: number;
+  /** Optional message generator by 0-based stream sequence index. */
+  messageFor?: (index: number) => string;
+  /** Optional hook to decorate the generated `raw` payload per row. */
+  decorateRaw?: (raw: Record<string, unknown>, index: number) => void;
+  /** Optional gate replacing `intervalMs` delay between post-burst batches. */
+  waitForNextBatch?: (signal?: AbortSignal) => Promise<boolean>;
+}
+
+function mockTailRow(
+  query: string,
+  index: number,
+  customMessage?: string,
+  decorateRaw?: (raw: Record<string, unknown>, index: number) => void,
+): LogRow {
   const rng = makeRng(`tail|${query}|${index}`);
   const stream = STREAMS[index % STREAMS.length];
   const level = pickLevel(rng);
   const timestamp = dayjs().valueOf();
-  const message = rng.pick(MESSAGES[level]);
+  const message = customMessage ?? rng.pick(MESSAGES[level]);
   const method = rng.pick(METHODS);
   const path = rng.pick(PATHS);
   const status =
@@ -896,6 +916,7 @@ function mockTailRow(query: string, index: number): LogRow {
     raw.trace_id = traceId;
     raw.span_id = hexId(`tail-span|${query}|${index}`, 16);
   }
+  decorateRaw?.(raw, index);
   return {
     id: `tail-${timestamp}-${index}`,
     time: timestamp,
@@ -931,12 +952,34 @@ export async function* mockTailLogs(
     if (!await abortableDelay(100, signal)) return;
     throw new Error(`LogsQL parse error near: ${params.query}`);
   }
+  const control = (globalThis as { __loMockLiveTail?: MockLiveTailControl }).__loMockLiveTail;
+  const initialBurst = Math.max(0, Math.floor(control?.initialBurst ?? 0));
+  const batchSize = Math.max(0, Math.floor(control?.batchSize ?? 1));
+  const intervalMs = Math.max(10, Math.floor(control?.intervalMs ?? 250));
+  const messageFor = control?.messageFor;
+  const decorateRaw = control?.decorateRaw;
+
   let index = 0;
-  while (!signal?.aborted) {
-    if (!await abortableDelay(250, signal)) return;
-    if (params.query.includes("__empty")) continue;
-    const row = mockTailRow(params.query, index++);
+  const nextRow = () => {
+    const seq = index++;
+    return mockTailRow(params.query, seq, messageFor?.(seq), decorateRaw);
+  };
+
+  for (let i = 0; i < initialBurst && !signal?.aborted; i++) {
+    const row = nextRow();
     if (matchesRequestFilters(row.raw, params)) yield row;
+  }
+
+  while (!signal?.aborted) {
+    const proceed = control?.waitForNextBatch
+      ? await control.waitForNextBatch(signal)
+      : await abortableDelay(intervalMs, signal);
+    if (!proceed || signal?.aborted) return;
+    if (params.query.includes("__empty")) continue;
+    for (let i = 0; i < batchSize && !signal?.aborted; i++) {
+      const row = nextRow();
+      if (matchesRequestFilters(row.raw, params)) yield row;
+    }
   }
 }
 
