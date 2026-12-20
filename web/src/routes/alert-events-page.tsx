@@ -1,13 +1,24 @@
+import { useState } from "react";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { BellRing, X } from "lucide-react";
+import { BellRing, ChevronLeft, ChevronRight, X } from "lucide-react";
 import {
   listAlerts,
   eventSeverity,
+  type AlertEventCursor,
   type AlertStatus,
   type AlertEvent,
 } from "@/lib/api/alerts";
+import { formatActiveAlertsCount } from "@/lib/alerts/active-alerts-summary";
+import {
+  canGoBackCursor,
+  initialCursorPagination,
+  popCursorPage,
+  pushCursorPage,
+} from "@/lib/cursor-pagination";
+import { useActiveAlertsSummary } from "@/hooks/use-active-alerts-summary";
+import { useProject } from "@/lib/project/project-provider";
 import { useProjectQuery } from "@/lib/project/use-project-query";
 import { formatDateTime } from "@/lib/format";
 import dayjs from "@/lib/dayjs";
@@ -29,10 +40,17 @@ import { cn } from "@/lib/utils";
 import { useResetOnProjectChange } from "@/hooks/use-reset-on-project-change";
 import { queryViewState } from "./query-view-state";
 import {
+  ALERT_EVENTS_PAGE_SIZE,
   alertEventsChip,
+  alertEventsFilterKey,
+  buildAlertEventsQuery,
   filterLinkedEvents,
+  keepSameFilterPlaceholderData,
+  resolveAlertEventsPagination,
+  sliceAlertEventsPage,
   type AlertEventsChip,
   type AlertEventsSearch,
+  type ScopedAlertEventsPagination,
 } from "./alert-events-search";
 
 type Filter = "all" | AlertStatus;
@@ -59,17 +77,42 @@ function chipLabel(chip: AlertEventsChip, t: TFunction): string {
 export function AlertEventsPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const { currentSlug: project } = useProject();
   // Status, fingerprint and rule live in the URL so alert notifications can
   // deep-link to one alert instance (`?fingerprint=`) or one rule (`?rule=`).
   const search = useSearch({ strict: false }) as AlertEventsSearch;
   const filter: Filter = search.status ?? "all";
+  const filterKey = alertEventsFilterKey(search, project);
+  const [paginationState, setPaginationState] = useState<ScopedAlertEventsPagination>(() => ({
+    filterKey,
+    page: initialCursorPagination<AlertEventCursor>(),
+  }));
+  const [rememberedRule, setRememberedRule] = useState<{ fp: string; rule: string } | null>(null);
+  const pagination = resolveAlertEventsPagination(paginationState, search, project);
 
-  // The fingerprint/rule filter belongs to the project it came from.
-  useResetOnProjectChange(() => {
+  // Shared bounded firing-alert summary (up to 100+ lookahead), independent of
+  // this page's status/fingerprint/rule filters and cursor position.
+  const { summary: firingSummary } = useActiveAlertsSummary();
+
+  // The fingerprint/rule filter and cursor belong to the project they came from.
+  useResetOnProjectChange((nextSlug) => {
+    setPaginationState({
+      filterKey: alertEventsFilterKey({}, nextSlug),
+      page: initialCursorPagination<AlertEventCursor>(),
+    });
+    setRememberedRule(null);
     void navigate({ to: "/alerts", search: {}, replace: true });
   });
 
   const setFilter = (next: Filter) => {
+    const nextSearch: AlertEventsSearch = {
+      ...search,
+      status: next === "all" ? undefined : next,
+    };
+    setPaginationState({
+      filterKey: alertEventsFilterKey(nextSearch, project),
+      page: initialCursorPagination<AlertEventCursor>(),
+    });
     void navigate({
       to: "/alerts",
       search: (prev: AlertEventsSearch) => ({ ...prev, status: next === "all" ? undefined : next }),
@@ -77,6 +120,12 @@ export function AlertEventsPage() {
     });
   };
   const clearLinkFilter = () => {
+    const nextSearch: AlertEventsSearch = { status: search.status };
+    setPaginationState({
+      filterKey: alertEventsFilterKey(nextSearch, project),
+      page: initialCursorPagination<AlertEventCursor>(),
+    });
+    setRememberedRule(null);
     void navigate({
       to: "/alerts",
       search: (prev: AlertEventsSearch) => ({ status: prev.status }),
@@ -84,18 +133,38 @@ export function AlertEventsPage() {
     });
   };
 
-  const events = useProjectQuery({
-    queryKey: ["alerts", "events"],
-    queryFn: ({ signal, project }) => listAlerts(undefined, signal, project),
-    refetchInterval: 30_000,
+  const listQuery = buildAlertEventsQuery(search, pagination.before, ALERT_EVENTS_PAGE_SIZE);
+  const events = useProjectQuery<AlertEvent[]>({
+    queryKey: ["alerts", "events", filterKey, listQuery],
+    queryFn: ({ signal, project: activeProject }) => listAlerts(listQuery, signal, activeProject),
+    placeholderData: (prev, prevQuery) =>
+      keepSameFilterPlaceholderData<AlertEvent[]>(filterKey)(prev, prevQuery),
+    refetchInterval: pagination.before ? false : 30_000,
     retry: false,
   });
 
-  const all = events.data ?? [];
-  const firingCount = all.filter((e) => e.status === "firing").length;
-  const chip = alertEventsChip(all, search);
-  const linked = filterLinkedEvents(all, search);
-  const rows = filter === "all" ? linked : linked.filter((e) => e.status === filter);
+  const { events: pageEvents, hasMore, nextCursor } = sliceAlertEventsPage(
+    events.data,
+    ALERT_EVENTS_PAGE_SIZE,
+  );
+  const rows = filterLinkedEvents(pageEvents, search);
+  const matchedRuleForFp = search.fingerprint
+    ? rows.find((e) => (
+      e.fingerprint === search.fingerprint && (!search.rule || e.rule === search.rule)
+    ))?.rule
+    : undefined;
+  if (
+    search.fingerprint &&
+    matchedRuleForFp &&
+    (rememberedRule?.fp !== search.fingerprint || rememberedRule.rule !== matchedRuleForFp)
+  ) {
+    setRememberedRule({ fp: search.fingerprint, rule: matchedRuleForFp });
+  }
+  const activeRememberedRule =
+    search.fingerprint && rememberedRule?.fp === search.fingerprint
+      ? rememberedRule.rule
+      : undefined;
+  const chip = alertEventsChip(rows, search, activeRememberedRule);
   const viewState = queryViewState({
     hasData: events.data !== undefined,
     isLoading: events.isLoading,
@@ -103,13 +172,29 @@ export function AlertEventsPage() {
     isEmpty: rows.length === 0,
   });
 
+  const isPagingBusy = events.isLoading || events.isPlaceholderData;
+  const goBack = () => {
+    if (isPagingBusy) return;
+    setPaginationState((prev) => ({
+      filterKey,
+      page: popCursorPage(resolveAlertEventsPagination(prev, search, project)),
+    }));
+  };
+  const goForward = () => {
+    if (isPagingBusy || !nextCursor) return;
+    setPaginationState((prev) => ({
+      filterKey,
+      page: pushCursorPage(resolveAlertEventsPagination(prev, search, project), nextCursor),
+    }));
+  };
+
   return (
     <PageContainer>
-      {firingCount > 0 && (
+      {firingSummary.count > 0 && (
         <PageActions>
           <Badge variant="destructive" className="gap-1.5">
             <BellRing className="size-3" />
-            {t("alerts.activeCount", { count: firingCount })}
+            {t("alerts.activeCount", { count: formatActiveAlertsCount(firingSummary) })}
           </Badge>
         </PageActions>
       )}
@@ -244,6 +329,26 @@ export function AlertEventsPage() {
           )}
         </CardContent>
       </Card>
+      <div className="mt-4 flex items-center justify-end gap-2">
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={goBack}
+          disabled={!canGoBackCursor(pagination) || isPagingBusy}
+        >
+          <ChevronLeft className="size-3.5" />
+          {t("alerts.newer")}
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={goForward}
+          disabled={!hasMore || !nextCursor || isPagingBusy || events.isError}
+        >
+          {t("alerts.older")}
+          <ChevronRight className="size-3.5" />
+        </Button>
+      </div>
     </PageContainer>
   );
 }

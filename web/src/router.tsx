@@ -10,6 +10,7 @@ import { parseTraceSearchURL } from "@/routes/traces-search";
 import { parseMetricsSearch } from "@/routes/metrics-search";
 import { parseProfilingEvidenceSearch } from "@/routes/trace-evidence-links";
 import { parseAlertEventsSearch } from "@/routes/alert-events-search";
+import { parseRouterSearch, stringifyRouterSearch } from "@/router-search";
 
 const LoginPage = lazyRouteComponent(() => import("@/routes/login-page"), "LoginPage");
 const ChangePasswordPage = lazyRouteComponent(
@@ -403,6 +404,8 @@ const routeTree = rootRoute.addChildren([
 export const router = createRouter({
   routeTree,
   defaultPreload: "intent",
+  parseSearch: parseRouterSearch,
+  stringifySearch: stringifyRouterSearch,
 });
 
 declare module "@tanstack/react-router" {

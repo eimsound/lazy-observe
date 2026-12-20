@@ -807,7 +807,62 @@ func (g *Gateway) listAlerts(c fiber.Ctx) error {
 		}
 		inhibited = &value
 	}
-	v, e := g.alerts.ListEvents(c.Context(), proj.Slug, status, inhibited)
+	queryArgs := c.Request().URI().QueryArgs()
+	var fingerprint *string
+	if queryArgs.Has("fingerprint") {
+		value, err := alert.NormalizeAlertFingerprint(c.Query("fingerprint"))
+		if err != nil {
+			return badRequest(c)
+		}
+		fingerprint = &value
+	}
+	var rule *string
+	if queryArgs.Has("rule") {
+		value, err := alert.NormalizeRuleName(c.Query("rule"))
+		if err != nil {
+			return badRequest(c)
+		}
+		rule = &value
+	}
+	limit := meta.DefaultAlertEventListLimit
+	if queryArgs.Has("limit") {
+		raw := strings.TrimSpace(c.Query("limit"))
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > meta.MaxAlertEventListLimit {
+			return badRequest(c)
+		}
+		limit = parsed
+	}
+	hasBeforeStartsAt := queryArgs.Has("before_starts_at")
+	hasBeforeID := queryArgs.Has("before_id")
+	var before *meta.AlertEventCursor
+	if hasBeforeStartsAt || hasBeforeID {
+		rawBeforeStartsAt := strings.TrimSpace(c.Query("before_starts_at"))
+		rawBeforeID := strings.TrimSpace(c.Query("before_id"))
+		if !hasBeforeStartsAt || !hasBeforeID || rawBeforeStartsAt == "" || rawBeforeID == "" {
+			return badRequest(c)
+		}
+		beforeStartsAt, err := time.Parse(time.RFC3339Nano, rawBeforeStartsAt)
+		if err != nil || beforeStartsAt.IsZero() {
+			return badRequest(c)
+		}
+		beforeID, err := strconv.ParseInt(rawBeforeID, 10, 32)
+		if err != nil || beforeID <= 0 {
+			return badRequest(c)
+		}
+		before = &meta.AlertEventCursor{
+			StartsAt: beforeStartsAt.UTC().Round(0),
+			ID:       int(beforeID),
+		}
+	}
+	v, e := g.alerts.ListEvents(c.Context(), proj.Slug, meta.AlertEventListOptions{
+		Status:      status,
+		Inhibited:   inhibited,
+		Fingerprint: fingerprint,
+		Rule:        rule,
+		Before:      before,
+		Limit:       limit,
+	})
 	if e != nil {
 		return apiError(c, e)
 	}

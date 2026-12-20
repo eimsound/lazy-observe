@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -1730,6 +1732,554 @@ func TestAlertRuleRepeatIntervalAPIContract(t *testing.T) {
 			if resp.StatusCode != http.StatusBadRequest {
 				t.Fatalf("%s invalid %s status=%d want 400 body=%s", method, raw, resp.StatusCode, body)
 			}
+		}
+	}
+}
+
+func TestListAlertsPaginationAndValidation(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	project, err := store.CreateProject(ctx, "PagedAlerts", "paged-alerts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := store.CreateUser(ctx, "alerts-viewer", "password-1234", meta.RoleUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertProjectMember(ctx, project.ID, user.ID, meta.ProjectRoleViewer); err != nil {
+		t.Fatal(err)
+	}
+	_, userToken, err := store.CreateUserAPIToken(ctx, user.ID, "alerts-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule, err := store.CreateAlertRule(ctx, meta.AlertRuleCreate{
+		ProjectSlug: project.Slug,
+		Name:        "PagedRule",
+		Expression:  "up == 0",
+		Severity:    "warning",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deepRule, err := store.CreateAlertRule(ctx, meta.AlertRuleCreate{
+		ProjectSlug: project.Slug,
+		Name:        "Deep Link Rule",
+		Expression:  "up == 0",
+		Severity:    "critical",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed 105 events with fractional-second starts_at timestamps, including:
+	// - index 0: an older event under Deep Link Rule (buried past >100 newer events)
+	// - indices totalEvents-4..totalEvents-1: a 4-way tie on a fractional-microsecond starts_at
+	const totalEvents = meta.DefaultAlertEventListLimit + 5
+	baseTime := time.Date(2026, 7, 17, 10, 0, 0, 123456000, time.UTC)
+	tiedTime := time.Date(2026, 7, 17, 11, 0, 0, 654321789, time.UTC) // truncated to .654321
+	createdIDs := make([]string, 0, totalEvents)
+	for i := range totalEvents {
+		ts := baseTime.Add(time.Duration(i)*time.Second + time.Duration((i%7)*100_000)*time.Nanosecond)
+		targetRule := rule.ID
+		fp := fmt.Sprintf("gw-fp-%03d", i)
+		if i == 0 {
+			targetRule = deepRule.ID
+			fp = "gw-deep-target"
+		}
+		if i >= totalEvents-4 {
+			ts = tiedTime
+		}
+		ev, createErr := store.CreateAlertEvent(ctx, meta.AlertEventCreate{
+			RuleID:      targetRule,
+			Fingerprint: fp,
+			Status:      "firing",
+			Labels:      map[string]string{"alertname": "PagedRule", "severity": "warning"},
+			Annotations: map[string]string{},
+			StartsAt:    ts,
+		})
+		if createErr != nil {
+			t.Fatalf("seed event %d: %v", i, createErr)
+		}
+		createdIDs = append(createdIDs, strconv.Itoa(ev.ID))
+	}
+	// Expected descending order is exact reverse of creation order (strictly
+	// increasing starts_at timestamps followed by 4 tied timestamps ordered by id DESC).
+	wantOrder := make([]string, len(createdIDs))
+	for i := range createdIDs {
+		wantOrder[i] = createdIDs[len(createdIDs)-1-i]
+	}
+
+	service := alertpkg.NewService(alertpkg.Config{Store: store, GroupWait: time.Millisecond})
+	gateway := newMetadataTestGateway(store, Config{Tokens: store, Store: store, Alerts: service})
+	sessionToken := metadataSession(t, store, user.ID, time.Now(), time.Now().Add(time.Hour))
+
+	doGet := func(target string, useToken bool) (*http.Response, []byte) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.Header.Set("X-LO-Project", project.Slug)
+		if useToken {
+			req.Header.Set("Authorization", "Bearer "+userToken)
+		} else {
+			req.AddCookie(&http.Cookie{Name: "lo_session", Value: sessionToken})
+		}
+		resp, reqErr := gateway.App().Test(req)
+		if reqErr != nil {
+			t.Fatal(reqErr)
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		return resp, body
+	}
+
+	// Default bound: omitting limit caps response at DefaultAlertEventListLimit (100).
+	for _, tc := range []struct {
+		path     string
+		useToken bool
+	}{
+		{"/api/alerts", false},
+		{"/api/v1/alerts", true},
+	} {
+		resp, body := doGet(tc.path, tc.useToken)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status=%d body=%s", tc.path, resp.StatusCode, body)
+		}
+		var page []alertEventResponse
+		if err := json.Unmarshal(body, &page); err != nil {
+			t.Fatalf("GET %s decode: %v", tc.path, err)
+		}
+		if len(page) != meta.DefaultAlertEventListLimit {
+			t.Fatalf("GET %s default len=%d want=%d", tc.path, len(page), meta.DefaultAlertEventListLimit)
+		}
+	}
+
+	// Explicit limit + cursor round-trip across tied fractional starts_at values and all pages.
+	for _, tc := range []struct {
+		base     string
+		useToken bool
+	}{
+		{"/api/alerts", false},
+		{"/api/v1/alerts", true},
+	} {
+		// First walk the 4 tied rows with limit=2 to split the tie across pages,
+		// then walk the rest with limit=50 to finish quickly.
+		var gotIDs []string
+		seen := make(map[string]bool)
+		var nextURL string
+		for pageIdx := 0; ; pageIdx++ {
+			limit := 50
+			if pageIdx < 2 {
+				limit = 2
+			}
+			target := tc.base + "?limit=" + strconv.Itoa(limit)
+			if nextURL != "" {
+				target = nextURL + "&limit=" + strconv.Itoa(limit)
+			}
+			resp, body := doGet(target, tc.useToken)
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("GET %s status=%d body=%s", target, resp.StatusCode, body)
+			}
+			var page []alertEventResponse
+			if err := json.Unmarshal(body, &page); err != nil {
+				t.Fatalf("GET %s decode: %v", target, err)
+			}
+			if len(page) > limit {
+				t.Fatalf("GET %s returned %d rows > limit %d", target, len(page), limit)
+			}
+			if len(page) == 0 {
+				break
+			}
+			for _, ev := range page {
+				if seen[ev.ID] {
+					t.Fatalf("GET %s duplicate id %s", target, ev.ID)
+				}
+				seen[ev.ID] = true
+				gotIDs = append(gotIDs, ev.ID)
+			}
+			last := page[len(page)-1]
+			nextURL = fmt.Sprintf(
+				"%s?before_starts_at=%s&before_id=%s",
+				tc.base,
+				url.QueryEscape(last.StartsAt),
+				url.QueryEscape(last.ID),
+			)
+		}
+		if len(gotIDs) != len(wantOrder) {
+			t.Fatalf("%s total walked=%d want=%d", tc.base, len(gotIDs), len(wantOrder))
+		}
+		for i := range wantOrder {
+			if gotIDs[i] != wantOrder[i] {
+				t.Fatalf("%s order mismatch at %d: got=%s want=%s", tc.base, i, gotIDs[i], wantOrder[i])
+			}
+		}
+
+		// Deep-link exact-match filters find the oldest event buried past >100 newer rows.
+		for _, filterQuery := range []string{
+			"?fingerprint=gw-deep-target&limit=51",
+			"?rule=" + url.QueryEscape("Deep Link Rule") + "&limit=51",
+			"?fingerprint=gw-deep-target&rule=" + url.QueryEscape("Deep Link Rule") + "&limit=51",
+		} {
+			resp, body := doGet(tc.base+filterQuery, tc.useToken)
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("GET %s%s status=%d body=%s", tc.base, filterQuery, resp.StatusCode, body)
+			}
+			var matched []alertEventResponse
+			if err := json.Unmarshal(body, &matched); err != nil {
+				t.Fatalf("GET %s%s decode: %v", tc.base, filterQuery, err)
+			}
+			if len(matched) != 1 || matched[0].ID != createdIDs[0] || matched[0].Rule != "Deep Link Rule" {
+				t.Fatalf("GET %s%s matched=%+v want only id=%s", tc.base, filterQuery, matched, createdIDs[0])
+			}
+		}
+		// Non-matching exact filter returns empty array (not unfiltered rows).
+		resp, body := doGet(tc.base+"?fingerprint=no-such-fp", tc.useToken)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s?fingerprint=no-such-fp status=%d body=%s", tc.base, resp.StatusCode, body)
+		}
+		var empty []alertEventResponse
+		if err := json.Unmarshal(body, &empty); err != nil || len(empty) != 0 {
+			t.Fatalf("GET %s?fingerprint=no-such-fp got=%+v err=%v", tc.base, empty, err)
+		}
+	}
+
+	// Bad limit, bad cursor (including zero time and int32 overflow), and malformed filter parameters return 400 on both routes.
+	badQueries := []string{
+		"?limit=",
+		"?limit=%20",
+		"?limit=0",
+		"?limit=-1",
+		"?limit=abc",
+		fmt.Sprintf("?limit=%d", meta.MaxAlertEventListLimit+1),
+		"?before_starts_at=&before_id=",
+		"?before_id=5",
+		"?before_starts_at=2026-07-17T10:00:00Z",
+		"?before_starts_at=not-a-timestamp&before_id=5",
+		"?before_starts_at=0001-01-01T00:00:00Z&before_id=1",
+		"?before_starts_at=2026-07-17T10:00:00Z&before_id=0",
+		"?before_starts_at=2026-07-17T10:00:00Z&before_id=-3",
+		"?before_starts_at=2026-07-17T10:00:00Z&before_id=abc",
+		"?before_starts_at=2026-07-17T10:00:00Z&before_id=2147483648",
+		"?fingerprint=",
+		"?fingerprint=%20%20",
+		"?fingerprint=has%20space",
+		"?fingerprint=bad%00ctrl",
+		"?fingerprint=bad%C2%85ctrl",
+		"?fingerprint=" + strings.Repeat("a", alertpkg.MaxAlertFingerprintLength+1),
+		"?rule=",
+		"?rule=%20%20",
+		"?rule=bad%09tab",
+		"?rule=bad%0Anewline",
+		"?rule=bad%C2%85nel",
+		"?rule=" + strings.Repeat("r", alertpkg.MaxRuleNameLength+1),
+	}
+	for _, query := range badQueries {
+		for _, tc := range []struct {
+			base     string
+			useToken bool
+		}{
+			{"/api/alerts", false},
+			{"/api/v1/alerts", true},
+		} {
+			resp, body := doGet(tc.base+query, tc.useToken)
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("GET %s%s status=%d want=400 body=%s", tc.base, query, resp.StatusCode, body)
+			}
+		}
+	}
+}
+
+func TestListAlertsCrossProjectIsolationWithSharedRuleAndFingerprint(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	alpha, err := store.CreateProject(ctx, "GWAlpha", "gw-alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta, err := store.CreateProject(ctx, "GWBeta", "gw-beta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := sessionCookie(t, store, "scope-admin", "password-1234", meta.RoleAdmin)
+
+	alphaRule, err := store.CreateAlertRule(ctx, meta.AlertRuleCreate{
+		ProjectSlug: alpha.Slug, Name: "SharedRule", Expression: "up == 0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	betaRule, err := store.CreateAlertRule(ctx, meta.AlertRuleCreate{
+		ProjectSlug: beta.Slug, Name: "SharedRule", Expression: "up == 0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	betaOnlyRule, err := store.CreateAlertRule(ctx, meta.AlertRuleCreate{
+		ProjectSlug: beta.Slug, Name: "BetaOnlyRule", Expression: "up == 0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t0 := time.Date(2026, 7, 21, 12, 0, 0, 0, time.UTC)
+	alphaEv, err := store.CreateAlertEvent(ctx, meta.AlertEventCreate{
+		RuleID: alphaRule.ID, Fingerprint: "shared-fp", Status: "firing",
+		Labels: map[string]string{"proj": "alpha"}, Annotations: map[string]string{}, StartsAt: t0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	betaEv, err := store.CreateAlertEvent(ctx, meta.AlertEventCreate{
+		RuleID: betaRule.ID, Fingerprint: "shared-fp", Status: "firing",
+		Labels: map[string]string{"proj": "beta"}, Annotations: map[string]string{}, StartsAt: t0.Add(time.Second),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	betaOnlyEv, err := store.CreateAlertEvent(ctx, meta.AlertEventCreate{
+		RuleID: betaOnlyRule.ID, Fingerprint: "shared-fp", Status: "firing",
+		Labels: map[string]string{"proj": "beta"}, Annotations: map[string]string{}, StartsAt: t0.Add(2 * time.Second),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	service := alertpkg.NewService(alertpkg.Config{Store: store, GroupWait: time.Millisecond})
+	t.Cleanup(service.Close)
+	app := newMetadataTestGateway(store, Config{Tokens: store, Store: store, Alerts: service}).App()
+
+	fetchIDs := func(projectSlug, path string) []string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.AddCookie(admin)
+		req.Header.Set("X-LO-Project", projectSlug)
+		resp, reqErr := app.Test(req)
+		if reqErr != nil {
+			t.Fatal(reqErr)
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s (%s) status=%d body=%s", path, projectSlug, resp.StatusCode, body)
+		}
+		var rows []alertEventResponse
+		if err := json.Unmarshal(body, &rows); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		ids := make([]string, len(rows))
+		for i, r := range rows {
+			ids[i] = r.ID
+		}
+		return ids
+	}
+
+	alphaID := strconv.Itoa(alphaEv.ID)
+	betaID := strconv.Itoa(betaEv.ID)
+	betaOnlyID := strconv.Itoa(betaOnlyEv.ID)
+
+	for _, base := range []string{"/api/alerts", "/api/v1/alerts"} {
+		for _, q := range []string{
+			"",
+			"?rule=SharedRule",
+			"?fingerprint=shared-fp",
+			"?rule=SharedRule&fingerprint=shared-fp",
+		} {
+			got := fetchIDs(alpha.Slug, base+q)
+			if len(got) != 1 || got[0] != alphaID {
+				t.Fatalf("alpha %s%s got=%v want=[%s]", base, q, got, alphaID)
+			}
+		}
+		if got := fetchIDs(alpha.Slug, base+"?rule=BetaOnlyRule"); len(got) != 0 {
+			t.Fatalf("alpha %s?rule=BetaOnlyRule got=%v want=[]", base, got)
+		}
+		if got := fetchIDs(beta.Slug, base+"?rule=SharedRule"); len(got) != 1 || got[0] != betaID {
+			t.Fatalf("beta %s?rule=SharedRule got=%v want=[%s]", base, got, betaID)
+		}
+		gotBetaAll := fetchIDs(beta.Slug, base+"?fingerprint=shared-fp")
+		if len(gotBetaAll) != 2 || gotBetaAll[0] != betaOnlyID || gotBetaAll[1] != betaID {
+			t.Fatalf("beta %s?fingerprint=shared-fp got=%v want=[%s %s]", base, gotBetaAll, betaOnlyID, betaID)
+		}
+	}
+}
+
+func TestAlertRuleNameValidationAndLongMultibyteDeepLinkRoundTrip(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	proj, err := store.CreateProject(ctx, "LongRule", "long-rule")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := sessionCookie(t, store, "long-rule-admin", "password-1234", meta.RoleAdmin)
+	service := alertpkg.NewService(alertpkg.Config{Store: store, GroupWait: time.Millisecond})
+	t.Cleanup(service.Close)
+	app := newMetadataTestGateway(store, Config{Tokens: store, Store: store, Alerts: service}).App()
+
+	doJSON := func(method, target string, payload any) (*http.Response, []byte) {
+		t.Helper()
+		var body io.Reader
+		if payload != nil {
+			raw, marshalErr := json.Marshal(payload)
+			if marshalErr != nil {
+				t.Fatal(marshalErr)
+			}
+			body = bytes.NewReader(raw)
+		}
+		req := httptest.NewRequest(method, target, body)
+		req.AddCookie(admin)
+		req.Header.Set("X-LO-Project", proj.Slug)
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, reqErr := app.Test(req)
+		if reqErr != nil {
+			t.Fatal(reqErr)
+		}
+		raw, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		return resp, raw
+	}
+
+	// 91 Chinese characters = 273 UTF-8 bytes (> 256 bytes, <= 256 runes) and
+	// exact 256-rune boundary (768 UTF-8 bytes) must both create and round-trip
+	// through NotificationLinks -> GET /api/alerts?rule=... and /api/v1/alerts.
+	longNames := []string{
+		strings.Repeat("告", 91),
+		strings.Repeat("警", alertpkg.MaxRuleNameLength),
+	}
+	var firstRuleID string
+	for idx, longName := range longNames {
+		resp, body := doJSON(http.MethodPost, "/api/alert-rules", map[string]any{
+			"name": longName,
+			"expr": "up == 0",
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("POST long rule[%d] (%d runes, %d bytes) status=%d body=%s",
+				idx, len([]rune(longName)), len(longName), resp.StatusCode, body)
+		}
+		var created alertRuleResponse
+		if err := json.Unmarshal(body, &created); err != nil {
+			t.Fatal(err)
+		}
+		if idx == 0 {
+			firstRuleID = created.ID
+		}
+		ruleID, err := strconv.Atoi(created.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fp1 := alertpkg.Fingerprint(map[string]string{"alertname": longName, "instance": "a"})
+		fp2 := alertpkg.Fingerprint(map[string]string{"alertname": longName, "instance": "b"})
+		ev1, err := store.CreateAlertEvent(ctx, meta.AlertEventCreate{
+			RuleID:      ruleID,
+			Fingerprint: fp1,
+			Status:      "firing",
+			Labels:      map[string]string{"alertname": longName, "instance": "a"},
+			Annotations: map[string]string{},
+			StartsAt:    time.Date(2026, 7, 22, 10, 0, idx, 0, time.UTC),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.CreateAlertEvent(ctx, meta.AlertEventCreate{
+			RuleID:      ruleID,
+			Fingerprint: fp2,
+			Status:      "firing",
+			Labels:      map[string]string{"alertname": longName, "instance": "b"},
+			Annotations: map[string]string{},
+			StartsAt:    time.Date(2026, 7, 22, 10, 1, idx, 0, time.UTC),
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Grouped notification builds a `/alerts?project=<slug>&rule=<longName>` link
+		// plus per-alert `?fingerprint=<sha256>` links.
+		linked := alertpkg.NotificationLinks("https://observe.example.com", alertpkg.Notification{
+			Project: proj.Slug,
+			Rule:    longName,
+			Status:  "firing",
+			Alerts: []alertpkg.Alert{
+				{Fingerprint: fp1, Status: "firing", Labels: map[string]string{"alertname": longName}},
+				{Fingerprint: fp2, Status: "firing", Labels: map[string]string{"alertname": longName}},
+			},
+		})
+		parsedTop, err := url.Parse(linked.URL)
+		if err != nil {
+			t.Fatalf("parse grouped URL %q: %v", linked.URL, err)
+		}
+		if gotRule := parsedTop.Query().Get("rule"); gotRule != longName {
+			t.Fatalf("grouped link rule=%q want=%q", gotRule, longName)
+		}
+		parsedAlert, err := url.Parse(linked.Alerts[0].URL)
+		if err != nil {
+			t.Fatalf("parse alert URL %q: %v", linked.Alerts[0].URL, err)
+		}
+		if gotFP := parsedAlert.Query().Get("fingerprint"); gotFP != fp1 {
+			t.Fatalf("alert link fingerprint=%q want=%q", gotFP, fp1)
+		}
+
+		for _, base := range []string{"/api/alerts", "/api/v1/alerts"} {
+			q := base + "?rule=" + url.QueryEscape(parsedTop.Query().Get("rule"))
+			listResp, listBody := doJSON(http.MethodGet, q, nil)
+			if listResp.StatusCode != http.StatusOK {
+				t.Fatalf("GET %s status=%d body=%s", q, listResp.StatusCode, listBody)
+			}
+			var rows []alertEventResponse
+			if err := json.Unmarshal(listBody, &rows); err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 2 || rows[0].Rule != longName || rows[1].Rule != longName {
+				t.Fatalf("GET %s rows=%+v want 2 events for long rule", q, rows)
+			}
+
+			fpQ := base + "?fingerprint=" + url.QueryEscape(parsedAlert.Query().Get("fingerprint"))
+			fpResp, fpBody := doJSON(http.MethodGet, fpQ, nil)
+			if fpResp.StatusCode != http.StatusOK {
+				t.Fatalf("GET %s status=%d body=%s", fpQ, fpResp.StatusCode, fpBody)
+			}
+			var fpRows []alertEventResponse
+			if err := json.Unmarshal(fpBody, &fpRows); err != nil {
+				t.Fatal(err)
+			}
+			if len(fpRows) != 1 || fpRows[0].ID != strconv.Itoa(ev1.ID) {
+				t.Fatalf("GET %s rows=%+v want only event %d", fpQ, fpRows, ev1.ID)
+			}
+		}
+	}
+
+	// Write path and read filter reject the exact same invalid rule names:
+	// >256 Unicode characters, tabs, newlines, and C1 controls (U+0085).
+	invalidNames := []string{
+		strings.Repeat("告", alertpkg.MaxRuleNameLength+1),
+		"rule\twith-tab",
+		"rule\nwith-newline",
+		"rule\u0085with-nel",
+	}
+	for _, badName := range invalidNames {
+		resp, body := doJSON(http.MethodPost, "/api/alert-rules", map[string]any{
+			"name": badName,
+			"expr": "up == 0",
+		})
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("POST invalid rule name %q status=%d want 400 body=%s", badName, resp.StatusCode, body)
+		}
+		resp, body = doJSON(http.MethodPatch, "/api/alert-rules/"+firstRuleID, map[string]any{
+			"name": badName,
+		})
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("PATCH invalid rule name %q status=%d want 400 body=%s", badName, resp.StatusCode, body)
+		}
+		resp, body = doJSON(http.MethodGet, "/api/alerts?rule="+url.QueryEscape(badName), nil)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("GET invalid rule filter %q status=%d want 400 body=%s", badName, resp.StatusCode, body)
 		}
 	}
 }

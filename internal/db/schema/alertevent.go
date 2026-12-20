@@ -2,6 +2,7 @@ package schema
 
 import (
 	"entgo.io/ent"
+	"entgo.io/ent/dialect/entsql"
 	"entgo.io/ent/schema/edge"
 	"entgo.io/ent/schema/field"
 	"entgo.io/ent/schema/index"
@@ -33,5 +34,10 @@ func (AlertEvent) Indexes() []ent.Index {
 		index.Fields("fingerprint", "rule_id").Unique(),
 		index.Fields("status"),
 		index.Fields("inhibited"),
+		index.Fields("rule_id", "starts_at", "id").
+			Annotations(entsql.DescColumns("starts_at", "id")),
+		index.Fields("rule_id", "status", "starts_at", "id").
+			Annotations(entsql.DescColumns("starts_at", "id")),
+		index.Fields("updated_at"),
 	}
 }

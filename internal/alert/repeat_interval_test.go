@@ -348,7 +348,7 @@ func TestNativeEvaluatorRepeatIntervalUpdateAppliesToFiringRule(t *testing.T) {
 		!after[0].FiringSince.Equal(*before[0].FiringSince) {
 		t.Fatalf("firing state reset by repeat_interval update: before=%#v after=%#v err=%v", before, after, err)
 	}
-	events, err := store.ListAlertEvents(ctx, project.Slug, "", nil)
+	events, err := store.ListAlertEvents(ctx, project.Slug, meta.AlertEventListOptions{})
 	if err != nil || len(events) != 1 || events[0].Status != "firing" || events[0].EndsAt != nil {
 		t.Fatalf("events after repeat_interval update=%#v err=%v", events, err)
 	}

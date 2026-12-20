@@ -621,7 +621,7 @@ func (s *Store) UpdateAlertRule(
 				`UPDATE alert_events SET status = 'resolved', inhibited = FALSE, ends_at = ?, updated_at = CURRENT_TIMESTAMP
 				 WHERE rule_id = ? AND status = 'firing'`,
 			),
-			resolvedAt,
+			normalizeAlertEventTimestamp(resolvedAt),
 			id,
 		); err != nil {
 			return AlertRuleView{}, fmt.Errorf("resolve alert rule events: %w", err)

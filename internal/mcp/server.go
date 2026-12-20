@@ -398,15 +398,19 @@ func registerInventoryTools(server *sdkmcp.Server, api QueryClient) {
 			Description: "Use to inspect currently firing alerts and recently resolved alert events. Optionally filter status to firing or resolved. Returns at most 100 events and states whether results were truncated.",
 		},
 		func(ctx context.Context, _ *sdkmcp.CallToolRequest, in alertsArgs) (*sdkmcp.CallToolResult, any, error) {
+			const maxAlerts = 100
 			q := url.Values{}
 			if in.Status != "" {
 				q.Set("status", in.Status)
 			}
+			// Request one extra row so capArray detects truncation past maxAlerts
+			// even though /api/v1/alerts defaults to 100 rows per page.
+			q.Set("limit", strconv.Itoa(maxAlerts+1))
 			v, err := api.JSON(ctx, "/api/v1/alerts", q)
 			if err != nil {
 				return nil, nil, err
 			}
-			return nil, capArray(v, "alerts", 100), nil
+			return nil, capArray(v, "alerts", maxAlerts), nil
 		},
 	)
 }

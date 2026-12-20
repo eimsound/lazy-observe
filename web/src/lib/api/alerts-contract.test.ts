@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { afterEach, test, vi } from "vitest";
 
 import {
+  DEFAULT_ALERT_EVENT_LIMIT,
+  alertEventCursorOf,
   evaluationIntervalProblem,
   repeatIntervalProblem,
   normalizeAlertEventList,
@@ -20,13 +22,18 @@ import {
   createInhibitionRule,
   deleteChannel,
   deleteInhibitionRule,
+  listAlerts,
   listChannels,
   listInhibitionRules,
   testChannel,
   updateChannel,
   updateInhibitionRule,
 } from "./alerts.ts";
+import { listMockEvents } from "./mock-alerts.ts";
 import { ApiError } from "./client.ts";
+import { formatErrorMessage } from "./errors.ts";
+import { buildAlertEventsQuery, parseAlertEventsSearch } from "../../routes/alert-events-search.ts";
+import { parseRouterSearch } from "../../router-search.ts";
 
 const originalWindow = globalThis.window;
 const originalDocument = globalThis.document;
@@ -590,4 +597,245 @@ test("channels API forwards X-LO-Project and normalizes redacted config", async 
   await deleteChannel("7", "proj-alpha");
   assert.equal(calls[4].init?.method, "DELETE");
   assert.equal(headerOf(calls[4].init, "X-LO-Project"), "proj-alpha");
+});
+
+test("listAlerts sends bounded limit by default, forwards deep-link filters and starts_at cursor", async () => {
+  installBrowserOrigin();
+  assert.equal(DEFAULT_ALERT_EVENT_LIMIT, 100);
+
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      calls.push({ url, init });
+      return new Response(
+        JSON.stringify([
+          {
+            id: "42",
+            fingerprint: "fp-42",
+            rule: "HighErrorRate",
+            status: "firing",
+            labels: { alertname: "HighErrorRate", severity: "critical" },
+            annotations: { summary: "boom" },
+            starts_at: "2026-11-21T00:00:00.123456Z",
+            inhibited: false,
+            updated_at: "2026-11-21T00:05:00Z",
+          },
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }),
+  );
+
+  // Default call always attaches a bounded limit.
+  const firstPage = await listAlerts(undefined, undefined, "proj-alpha");
+  assert.equal(firstPage.length, 1);
+  assert.equal(calls[0].url, `/api/alerts?limit=${DEFAULT_ALERT_EVENT_LIMIT}`);
+  const firstHeaders = calls[0].init?.headers as Record<string, string> | undefined;
+  assert.equal(firstHeaders?.["X-LO-Project"], "proj-alpha");
+
+  const cursor = alertEventCursorOf(firstPage[0]);
+  assert.deepEqual(cursor, {
+    before_starts_at: "2026-11-21T00:00:00.123456Z",
+    before_id: "42",
+  });
+  assert.equal(alertEventCursorOf({ ...firstPage[0], starts_at: "" }), null);
+
+  // Paginated call forwards status, inhibited, fingerprint, rule, starts_at cursor, and explicit limit.
+  await listAlerts(
+    {
+      status: "firing",
+      inhibited: false,
+      fingerprint: "fp-42",
+      rule: "HighErrorRate",
+      before_starts_at: cursor.before_starts_at,
+      before_id: cursor.before_id,
+      limit: 51,
+    },
+    undefined,
+    "proj-alpha",
+  );
+  const parsed = new URL(calls[1].url, "http://localhost:5173");
+  assert.equal(parsed.pathname, "/api/alerts");
+  assert.equal(parsed.searchParams.get("status"), "firing");
+  assert.equal(parsed.searchParams.get("inhibited"), "false");
+  assert.equal(parsed.searchParams.get("fingerprint"), "fp-42");
+  assert.equal(parsed.searchParams.get("rule"), "HighErrorRate");
+  assert.equal(parsed.searchParams.get("before_starts_at"), "2026-11-21T00:00:00.123456Z");
+  assert.equal(parsed.searchParams.get("before_id"), "42");
+  assert.equal(parsed.searchParams.get("limit"), "51");
+
+  // Deep-link retrieval finds an older event buried behind >50 newer events because
+  // fingerprint and rule filters are sent server-side instead of slicing page 1 client-side.
+  const serverEvents = Array.from({ length: 75 }, (_, i) => ({
+    id: String(1000 - i),
+    fingerprint: i === 74 ? "fp-buried" : `fp-newer-${i}`,
+    rule: i === 74 ? "BuriedRule" : "NoisyRule",
+    status: "firing",
+    labels: { alertname: i === 74 ? "BuriedRule" : "NoisyRule", severity: "warning" },
+    annotations: {},
+    starts_at: new Date(Date.UTC(2026, 10, 21, 12, 0, 0) - i * 1000).toISOString(),
+    inhibited: false,
+    updated_at: new Date(Date.UTC(2026, 10, 21, 12, 5, 0)).toISOString(),
+  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string | URL | Request) => {
+      const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const u = new URL(rawUrl, "http://localhost:5173");
+      const fp = u.searchParams.get("fingerprint");
+      const rule = u.searchParams.get("rule");
+      const lim = Number(u.searchParams.get("limit") ?? DEFAULT_ALERT_EVENT_LIMIT);
+      const matched = serverEvents
+        .filter((e) => (!fp || e.fingerprint === fp) && (!rule || e.rule === rule))
+        .slice(0, lim);
+      return new Response(JSON.stringify(matched), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }),
+  );
+  const byFp = await listAlerts({ fingerprint: "fp-buried", limit: 51 }, undefined, "proj-alpha");
+  assert.deepEqual(byFp.map((e) => e.fingerprint), ["fp-buried"]);
+  const byRule = await listAlerts({ rule: "BuriedRule", limit: 51 }, undefined, "proj-alpha");
+  assert.deepEqual(byRule.map((e) => e.rule), ["BuriedRule"]);
+
+  // 400 invalid cursor/limit surfaces as ApiError.
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      new Response(JSON.stringify({ error: "bad request" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      }),
+    ),
+  );
+  await assert.rejects(
+    () => listAlerts({ limit: 9999 }, undefined, "proj-alpha"),
+    (err: unknown) => err instanceof ApiError && err.status === 400,
+  );
+});
+
+test("JSON-literal rule deep links survive router parsing and send exact rule filter on /api/alerts", async () => {
+  installBrowserOrigin();
+
+  for (const name of ["500", "true", "null", "1e3", "[1]", '{"a":1}', '"quoted"']) {
+    const seenUrls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        seenUrls.push(rawUrl);
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+
+    const searchStr = `?${new URLSearchParams({ project: "staging", rule: name }).toString()}`;
+    const parsed = parseAlertEventsSearch(parseRouterSearch(searchStr));
+    const query = buildAlertEventsQuery(parsed);
+    await listAlerts(query, undefined, "staging");
+
+    assert.equal(seenUrls.length, 1);
+    const requested = new URL(seenUrls[0], "http://localhost:5173");
+    assert.equal(requested.pathname, "/api/alerts");
+    assert.equal(requested.searchParams.get("rule"), name);
+  }
+});
+
+test("URL filter values that violate server rules are sent verbatim and surface server 400", async () => {
+  installBrowserOrigin();
+
+  const cases = [
+    {
+      raw: `?${new URLSearchParams({ rule: "a".repeat(257) }).toString()}`,
+      param: "rule",
+      expected: "a".repeat(257),
+      serverError: "rule name exceeds 256 characters",
+    },
+    {
+      raw: `?${new URLSearchParams({ rule: "警".repeat(257) }).toString()}`,
+      param: "rule",
+      expected: "警".repeat(257),
+      serverError: "rule name exceeds 256 characters",
+    },
+    {
+      raw: `?${new URLSearchParams({ rule: "bad\tname" }).toString()}`,
+      param: "rule",
+      expected: "bad\tname",
+      serverError: "rule name must not contain control characters",
+    },
+    {
+      raw: `?${new URLSearchParams({ fingerprint: "x".repeat(129) }).toString()}`,
+      param: "fingerprint",
+      expected: "x".repeat(129),
+      serverError: "fingerprint exceeds 128 characters",
+    },
+    {
+      raw: `?${new URLSearchParams({ fingerprint: "fp with space" }).toString()}`,
+      param: "fingerprint",
+      expected: "fp with space",
+      serverError: "fingerprint must not contain whitespace",
+    },
+  ] as const;
+
+  for (const tc of cases) {
+    const seenUrls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        seenUrls.push(rawUrl);
+        return new Response(JSON.stringify({ error: tc.serverError }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+
+    const parsed = parseAlertEventsSearch(parseRouterSearch(tc.raw));
+    const query = buildAlertEventsQuery(parsed);
+    await assert.rejects(
+      () => listAlerts(query, undefined, "proj-alpha"),
+      (err: unknown) => {
+        assert.ok(err instanceof ApiError);
+        assert.equal(err.status, 400);
+        assert.equal(formatErrorMessage(err, "fallback"), tc.serverError);
+        return true;
+      },
+    );
+
+    assert.equal(seenUrls.length, 1);
+    const requested = new URL(seenUrls[0], "http://localhost:5173");
+    assert.equal(requested.pathname, "/api/alerts");
+    assert.equal(requested.searchParams.get(tc.param), tc.expected);
+  }
+});
+
+test("listMockEvents enforces limit, filters fingerprint/rule, and walks starts_at keyset pages", () => {
+  const all = listMockEvents({ limit: 100 });
+  assert.ok(all.length >= 3);
+  const walked: string[] = [];
+  let cursor: { before_starts_at: string; before_id: string } | undefined;
+  for (let i = 0; i < 20; i += 1) {
+    const page = listMockEvents({
+      limit: 2,
+      before_starts_at: cursor?.before_starts_at,
+      before_id: cursor?.before_id,
+    });
+    if (page.length === 0) break;
+    walked.push(...page.map((e) => e.id));
+    const last = page[page.length - 1];
+    cursor = alertEventCursorOf(last) ?? undefined;
+  }
+  assert.deepEqual(walked, all.map((e) => e.id));
+
+  const target = all[all.length - 1];
+  const byFp = listMockEvents({ fingerprint: target.fingerprint, limit: 1 });
+  assert.deepEqual(byFp.map((e) => e.id), [target.id]);
+  const byRule = listMockEvents({ rule: target.rule, limit: 100 });
+  assert.ok(byRule.length >= 1 && byRule.every((e) => e.rule === target.rule));
 });

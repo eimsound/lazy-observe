@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"entgo.io/ent/dialect"
 )
@@ -65,8 +66,14 @@ func (s *Store) CommitNativeAlertEvaluation(ctx context.Context, evaluation Nati
 		if err != nil {
 			return fmt.Errorf("encode native alert annotations: %w", err)
 		}
+		var firingSince *time.Time
+		if state.FiringSince != nil {
+			ts := normalizeAlertEventTimestamp(*state.FiringSince)
+			firingSince = &ts
+		}
+		lastEvaluatedAt := normalizeAlertEventTimestamp(state.LastEvaluatedAt)
 		if state.Status == "recovered" {
-			if state.FiringSince != nil {
+			if firingSince != nil {
 				resolveQuery := `INSERT INTO alert_events(fingerprint, status, labels, annotations, starts_at, ends_at, inhibited, updated_at, rule_id)
 					VALUES (?, 'resolved', ?, ?, ?, ?, FALSE, CURRENT_TIMESTAMP, ?)
 					ON CONFLICT(fingerprint, rule_id) DO UPDATE SET status = 'resolved', labels = excluded.labels,
@@ -74,7 +81,7 @@ func (s *Store) CommitNativeAlertEvaluation(ctx context.Context, evaluation Nati
 					inhibited = FALSE, updated_at = CURRENT_TIMESTAMP
 					WHERE alert_events.status <> 'resolved'`
 				if _, err := tx.ExecContext(ctx, bind(s.dialect, resolveQuery), state.Fingerprint, string(labels),
-					string(annotations), state.FiringSince, state.LastEvaluatedAt, state.RuleID); err != nil {
+					string(annotations), *firingSince, lastEvaluatedAt, state.RuleID); err != nil {
 					return fmt.Errorf("resolve native alert event: %w", err)
 				}
 			}
@@ -101,8 +108,8 @@ func (s *Store) CommitNativeAlertEvaluation(ctx context.Context, evaluation Nati
 			state.Fingerprint,
 			state.Status,
 			state.PendingSince,
-			state.FiringSince,
-			state.LastEvaluatedAt,
+			firingSince,
+			lastEvaluatedAt,
 			string(labels),
 			string(annotations),
 			state.Value,
@@ -111,7 +118,7 @@ func (s *Store) CommitNativeAlertEvaluation(ctx context.Context, evaluation Nati
 		); err != nil {
 			return fmt.Errorf("persist native alert state: %w", err)
 		}
-		if state.Status == "pending" || state.FiringSince == nil {
+		if state.Status == "pending" || firingSince == nil {
 			continue
 		}
 		inhibited, hasInhibited := evaluation.InhibitedFingerprints[state.Fingerprint]
@@ -122,7 +129,7 @@ func (s *Store) CommitNativeAlertEvaluation(ctx context.Context, evaluation Nati
 				annotations = excluded.annotations, starts_at = excluded.starts_at, ends_at = NULL,
 				inhibited = excluded.inhibited, updated_at = CURRENT_TIMESTAMP`
 			if _, err := tx.ExecContext(ctx, bind(s.dialect, eventQuery), state.Fingerprint, string(labels),
-				string(annotations), state.FiringSince, inhibited, state.RuleID); err != nil {
+				string(annotations), *firingSince, inhibited, state.RuleID); err != nil {
 				return fmt.Errorf("persist native alert event: %w", err)
 			}
 		} else {
@@ -132,7 +139,7 @@ func (s *Store) CommitNativeAlertEvaluation(ctx context.Context, evaluation Nati
 				annotations = excluded.annotations, starts_at = excluded.starts_at, ends_at = NULL,
 				updated_at = CURRENT_TIMESTAMP`
 			if _, err := tx.ExecContext(ctx, bind(s.dialect, eventQuery), state.Fingerprint, string(labels),
-				string(annotations), state.FiringSince, state.RuleID); err != nil {
+				string(annotations), *firingSince, state.RuleID); err != nil {
 				return fmt.Errorf("persist native alert event: %w", err)
 			}
 		}

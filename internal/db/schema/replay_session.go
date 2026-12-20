@@ -36,5 +36,6 @@ func (ReplaySession) Indexes() []ent.Index {
 	return []ent.Index{
 		index.Fields("project_id", "session_id").Unique(),
 		index.Fields("project_id", "last_seen_at"),
+		index.Fields("last_seen_at"),
 	}
 }

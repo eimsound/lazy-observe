@@ -44,5 +44,6 @@ func (ProfileMeta) Indexes() []ent.Index {
 		index.Fields("project_id", "upload_id").Unique(),
 		index.Fields("project_id", "service", "type", "start"),
 		index.Fields("project_id", "end"),
+		index.Fields("end"),
 	}
 }

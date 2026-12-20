@@ -14,11 +14,11 @@ import {
 } from "lucide-react";
 import { queryRange } from "@/lib/api/metrics";
 import { logsHits, type LogsHistogram } from "@/lib/api/logs";
-import { listAlerts, eventSeverity } from "@/lib/api/alerts";
 import { listIssues, type IssueListResult } from "@/lib/api/issues";
 import { IS_MOCK } from "@/lib/settings";
 import { useProject } from "@/lib/project/project-provider";
 import { useProjectQuery } from "@/lib/project/use-project-query";
+import { useActiveAlertsSummary } from "@/hooks/use-active-alerts-summary";
 import { useTimeWindow, type ResolvedTimeWindow } from "@/hooks/use-time-window";
 import { formatRelativeTime } from "@/lib/format";
 import type { TimeSeries } from "@/lib/api/types";
@@ -31,6 +31,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { IssueLevelBadge } from "@/components/issues/issue-level-badge";
+import { formatActiveAlertsCount } from "@/lib/alerts/active-alerts-summary";
 import {
   RECENT_ISSUES_PARAMS,
   recentIssuesView,
@@ -187,22 +188,12 @@ function MetricPanel({
 
 function ActiveAlertsCard({ project }: { project: string }) {
   const { t } = useTranslation();
-  const alerts = useProjectQuery({
-    project,
-    queryKey: ["overview", "alerts"],
-    queryFn: ({ signal, project: activeProject }) => listAlerts("firing", signal, activeProject),
-    refetchInterval: 30_000,
-    retry: false,
-  });
-
-  const firing = alerts.data ?? [];
-  const critical = firing.filter((e) => eventSeverity(e) === "critical").length;
-  const warning = firing.filter((e) => eventSeverity(e) === "warning").length;
+  const { query: alerts, summary } = useActiveAlertsSummary(project);
   const viewState = queryViewState({
     hasData: alerts.data !== undefined,
     isLoading: alerts.isLoading,
     isError: alerts.isError,
-    isEmpty: firing.length === 0,
+    isEmpty: summary.count === 0,
   });
 
   return (
@@ -234,23 +225,30 @@ function ActiveAlertsCard({ project }: { project: string }) {
         ) : (
           <>
             <div className="flex items-baseline gap-2">
-              <span className="text-3xl font-semibold tabular-nums">{firing.length}</span>
+              <span className="text-3xl font-semibold tabular-nums">
+                {formatActiveAlertsCount(summary)}
+              </span>
               {viewState === "empty" && (
                 <span className="text-sm text-muted-foreground">
                   {t("overview.activeAlertsHealthy")}
                 </span>
               )}
             </div>
-            {firing.length > 0 && (
-              <div className="flex flex-wrap gap-2 text-xs">
-                {critical > 0 && (
+            {(summary.critical > 0 || summary.warning > 0) && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {summary.critical > 0 && (
                   <span className="rounded border border-level-error/30 bg-level-error/10 px-1.5 py-0.5 text-level-error">
-                    {t("overview.bySeverityCritical", { count: critical })}
+                    {t("overview.bySeverityCritical", { count: summary.critical })}
                   </span>
                 )}
-                {warning > 0 && (
+                {summary.warning > 0 && (
                   <span className="rounded border border-level-warn/30 bg-level-warn/10 px-1.5 py-0.5 text-level-warn">
-                    {t("overview.bySeverityWarning", { count: warning })}
+                    {t("overview.bySeverityWarning", { count: summary.warning })}
+                  </span>
+                )}
+                {summary.hasMore && (
+                  <span className="text-muted-foreground">
+                    {t("overview.activeAlertsPartialScope", { count: summary.count })}
                   </span>
                 )}
               </div>

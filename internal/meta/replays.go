@@ -484,7 +484,7 @@ func (s *Store) ListExpiredReplaySessions(
 	rows, err := s.client.ReplaySession.Query().
 		Where(replaysession.LastSeenAtLT(cutoff.UTC().Round(0))).
 		WithProject().
-		Order(orderAsc(replaysession.FieldID)).
+		Order(orderAsc(replaysession.FieldLastSeenAt), orderAsc(replaysession.FieldID)).
 		Limit(limit).
 		All(ctx)
 	if err != nil {

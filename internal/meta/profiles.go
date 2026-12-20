@@ -114,7 +114,7 @@ func (s *Store) ListExpiredProfiles(ctx context.Context, cutoff time.Time, limit
 	}
 	rows, err := s.client.ProfileMeta.Query().
 		Where(profilemeta.EndLT(cutoff.UTC().Round(0))).
-		Order(orderAsc(profilemeta.FieldID)).
+		Order(orderAsc(profilemeta.FieldEnd), orderAsc(profilemeta.FieldID)).
 		Limit(limit).
 		All(ctx)
 	if err != nil {

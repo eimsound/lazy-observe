@@ -152,7 +152,7 @@ func TestCommitNativeAlertEvaluationPrunesRecoveredAndPreservesInhibited(t *test
 		}); err != nil {
 			t.Fatal(err)
 		}
-		events, err := store.ListAlertEvents(ctx, project.Slug, "", nil)
+		events, err := store.ListAlertEvents(ctx, project.Slug, AlertEventListOptions{})
 		if err != nil || len(events) != 1 || !events[0].Inhibited {
 			t.Fatalf("initial inhibited event=%#v err=%v", events, err)
 		}
@@ -166,7 +166,7 @@ func TestCommitNativeAlertEvaluationPrunesRecoveredAndPreservesInhibited(t *test
 		}); err != nil {
 			t.Fatal(err)
 		}
-		events, err = store.ListAlertEvents(ctx, project.Slug, "", nil)
+		events, err = store.ListAlertEvents(ctx, project.Slug, AlertEventListOptions{})
 		if err != nil || len(events) != 1 || !events[0].Inhibited {
 			t.Fatalf("inhibited flag clobbered=%#v err=%v", events, err)
 		}
@@ -189,7 +189,7 @@ func TestCommitNativeAlertEvaluationPrunesRecoveredAndPreservesInhibited(t *test
 		if err != nil || len(states) != 0 {
 			t.Fatalf("recovered state not pruned from alert_rule_states: %#v err=%v", states, err)
 		}
-		events, err = store.ListAlertEvents(ctx, project.Slug, "", nil)
+		events, err = store.ListAlertEvents(ctx, project.Slug, AlertEventListOptions{})
 		if err != nil || len(events) != 1 || events[0].Status != "resolved" || events[0].EndsAt == nil ||
 			!events[0].EndsAt.Equal(resolvedAt) {
 			t.Fatalf("resolved event=%#v err=%v", events, err)
@@ -204,7 +204,7 @@ func TestCommitNativeAlertEvaluationPrunesRecoveredAndPreservesInhibited(t *test
 		}); err != nil {
 			t.Fatal(err)
 		}
-		events, err = store.ListAlertEvents(ctx, project.Slug, "", nil)
+		events, err = store.ListAlertEvents(ctx, project.Slug, AlertEventListOptions{})
 		if err != nil || len(events) != 1 || events[0].EndsAt == nil || !events[0].EndsAt.Equal(resolvedAt) ||
 			!events[0].UpdatedAt.Equal(origUpdatedAt) {
 			t.Fatalf(

@@ -208,6 +208,24 @@ export type InhibitionRulePatch = Partial<InhibitionRuleInput>;
 
 export type AlertStatus = "firing" | "resolved";
 
+/** Client-side default page size when callers omit `limit`. */
+export const DEFAULT_ALERT_EVENT_LIMIT = 100;
+
+export interface AlertEventCursor {
+  before_starts_at: string;
+  before_id: string;
+}
+
+export interface AlertEventListQuery {
+  status?: AlertStatus;
+  inhibited?: boolean;
+  fingerprint?: string;
+  rule?: string;
+  before_starts_at?: string;
+  before_id?: string;
+  limit?: number;
+}
+
 export interface AlertEvent {
   id: string;
   fingerprint: string;
@@ -219,6 +237,21 @@ export interface AlertEvent {
   ends_at?: string;
   inhibited: boolean;
   updated_at: string;
+}
+
+/** Severity of an event, derived from its `severity` label (defaults to info). */
+export function eventSeverity(e: AlertEvent): Severity {
+  const s = e.labels.severity;
+  return s === "critical" || s === "warning" || s === "info" ? s : "info";
+}
+
+/** Extracts the keyset cursor `(starts_at, id)` for requesting the next older page. */
+export function alertEventCursorOf(event: AlertEvent): AlertEventCursor | null {
+  if (!event.starts_at.trim() || !event.id.trim()) return null;
+  return {
+    before_starts_at: event.starts_at,
+    before_id: event.id,
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

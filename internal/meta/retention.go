@@ -80,7 +80,7 @@ func (s *Store) DeleteExpiredAlertEvents(ctx context.Context, cutoff time.Time) 
 	return s.deleteInBatches(
 		ctx,
 		"expired alert events",
-		`DELETE FROM alert_events WHERE id IN (SELECT id FROM alert_events WHERE updated_at < ? ORDER BY id LIMIT ?)`,
+		`DELETE FROM alert_events WHERE id IN (SELECT id FROM alert_events WHERE updated_at < ? ORDER BY updated_at, id LIMIT ?)`,
 		cutoff.UTC().Round(0),
 	)
 }
