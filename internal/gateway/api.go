@@ -271,11 +271,15 @@ func (g *Gateway) logout(c fiber.Ctx) error {
 	u, _ := c.Locals(userLocal).(meta.UserInfo)
 	facts, err := g.account.Logout(c.Context(), c.Cookies("lo_session"), accountUser(u))
 	if err != nil {
+		if shouldInvalidateOnAccountError(err) {
+			g.notifyAuthInvalidation(c.Context())
+		}
 		// The server-side session still exists (ADR 0005): report the failure
 		// and keep the cookie so the client can retry the logout.
 		g.auditAccountFacts(c, facts)
 		return accountAPIError(c, err)
 	}
+	g.notifyAuthInvalidation(c.Context())
 	expired := g.now().Add(-time.Hour)
 	c.Cookie(g.buildSessionCookie("", expired))
 	if g.requireCSRF {
@@ -381,8 +385,12 @@ func (g *Gateway) revokeCurrentUserToken(c fiber.Ctx) error {
 	facts, err := g.account.RevokeUserToken(c.Context(), accountUser(u), tokenID)
 	g.auditAccountFacts(c, facts)
 	if err != nil {
+		if shouldInvalidateOnAccountError(err) {
+			g.notifyAuthInvalidation(c.Context())
+		}
 		return accountAPIError(c, err)
 	}
+	g.notifyAuthInvalidation(c.Context())
 	return c.SendStatus(fiber.StatusNoContent)
 }
 
@@ -490,6 +498,9 @@ func (g *Gateway) updateProject(c fiber.Ctx) error {
 	})
 	g.auditManagementFacts(c, facts)
 	if err != nil {
+		if shouldInvalidateOnManagementError(err) {
+			g.notifyAuthInvalidation(c.Context())
+		}
 		return managementAPIError(c, err)
 	}
 	g.notifyAuthInvalidation(c.Context())
@@ -504,6 +515,9 @@ func (g *Gateway) deleteProject(c fiber.Ctx) error {
 	facts, err := g.management.DeleteProject(c.Context(), id)
 	g.auditManagementFacts(c, facts)
 	if err != nil {
+		if shouldInvalidateOnManagementError(err) {
+			g.notifyAuthInvalidation(c.Context())
+		}
 		return managementAPIError(c, err)
 	}
 	g.notifyAuthInvalidation(c.Context())
@@ -605,6 +619,9 @@ func (g *Gateway) revokeProjectAPIToken(c fiber.Ctx) error {
 	facts, err := g.management.RevokeProjectToken(c.Context(), projectID, tokenID)
 	g.auditManagementFacts(c, facts)
 	if err != nil {
+		if shouldInvalidateOnManagementError(err) {
+			g.notifyAuthInvalidation(c.Context())
+		}
 		return managementAPIError(c, err)
 	}
 	g.notifyAuthInvalidation(c.Context())
@@ -662,6 +679,9 @@ func (g *Gateway) revokeSourceMapUploadToken(c fiber.Ctx) error {
 	facts, err := g.management.RevokeSourceMapUploadToken(c.Context(), projectID, tokenID)
 	g.auditManagementFacts(c, facts)
 	if err != nil {
+		if shouldInvalidateOnManagementError(err) {
+			g.notifyAuthInvalidation(c.Context())
+		}
 		return managementAPIError(c, err)
 	}
 	g.notifyAuthInvalidation(c.Context())
@@ -744,8 +764,12 @@ func (g *Gateway) updateUser(c fiber.Ctx) error {
 	})
 	g.auditManagementFacts(c, facts)
 	if err != nil {
+		if facts.FailureReason == "session_revoke_failed" || shouldInvalidateOnManagementError(err) {
+			g.notifyAuthInvalidation(c.Context())
+		}
 		return managementAPIError(c, err)
 	}
+	g.notifyAuthInvalidation(c.Context())
 	return c.JSON(u)
 }
 
@@ -761,8 +785,12 @@ func (g *Gateway) deleteUser(c fiber.Ctx) error {
 	facts, err := g.management.DeleteUser(c.Context(), id)
 	g.auditManagementFacts(c, facts)
 	if err != nil {
+		if facts.FailureReason == "session_revoke_failed" || shouldInvalidateOnManagementError(err) {
+			g.notifyAuthInvalidation(c.Context())
+		}
 		return managementAPIError(c, err)
 	}
+	g.notifyAuthInvalidation(c.Context())
 	return c.SendStatus(fiber.StatusNoContent)
 }
 
@@ -787,6 +815,16 @@ func apiError(c fiber.Ctx, err error) error {
 		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": "conflict"})
 	}
 	return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
+}
+
+func shouldInvalidateOnManagementError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return !management.IsErrorKind(err, management.ErrorInvalidInput) &&
+		!management.IsErrorKind(err, management.ErrorNotFound) &&
+		!management.IsErrorKind(err, management.ErrorConflict) &&
+		!management.IsErrorKind(err, management.ErrorProtected)
 }
 
 func managementAPIError(c fiber.Ctx, err error) error {

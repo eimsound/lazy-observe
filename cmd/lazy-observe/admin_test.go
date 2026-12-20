@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,10 +17,17 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/eimsound/lazy-observe/internal/account"
 	appconfig "github.com/eimsound/lazy-observe/internal/config"
+	"github.com/eimsound/lazy-observe/internal/gateway"
+	"github.com/eimsound/lazy-observe/internal/management"
 	"github.com/eimsound/lazy-observe/internal/meta"
 	"github.com/eimsound/lazy-observe/internal/state"
+	"github.com/gofiber/fiber/v3"
 	"github.com/redis/go-redis/v9"
 )
+
+// adminTestRequestTimeout gives Argon2id password-hashing requests enough
+// headroom under -race and high machine load instead of Fiber's 1s default.
+const adminTestRequestTimeout = 10 * time.Second
 
 // adminResetFixture seeds a metadata database the way a first start would and
 // returns the data directory, the metadata path, and the seeded admin ID.
@@ -620,4 +630,515 @@ func TestGatewayInitialAdminPasswordFileNeverNamesTheDeployerFile(t *testing.T) 
 	if got := gatewayInitialAdminPasswordFile(cfg); got != "" {
 		t.Fatalf("removal target = %q, want none when the deployer file is the generated path", got)
 	}
+}
+
+func TestAdminResetPasswordPublishesRedisAuthInvalidation(t *testing.T) {
+	dataDir, _, _ := adminResetFixture(t)
+	redisServer := miniredis.RunT(t)
+	redisClient := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
+	t.Cleanup(func() { _ = redisClient.Close() })
+
+	subscriber := state.NewRedis(redisClient, "cli-reset-pub")
+	subCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ready := make(chan struct{})
+	invalidated := make(chan struct{}, 4)
+	done := make(chan error, 1)
+	go func() {
+		done <- subscriber.Subscribe(
+			subCtx,
+			func() { close(ready) },
+			func() { invalidated <- struct{}{} },
+		)
+	}()
+
+	select {
+	case <-ready:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Redis auth invalidation subscription")
+	}
+
+	if _, err := runAdminReset(
+		t,
+		"--data-dir", dataDir,
+		"--redis-enabled",
+		"--redis-addr", redisServer.Addr(),
+		"--redis-key-prefix", "cli-reset-pub",
+	); err != nil {
+		t.Fatalf("reset password: %v", err)
+	}
+
+	select {
+	case <-invalidated:
+	case <-time.After(2 * time.Second):
+		t.Fatal("admin reset-password did not publish Redis auth invalidation")
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Subscribe exit err = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Subscribe did not exit after cancellation")
+	}
+}
+
+func TestAdminResetPasswordWithoutRedisImmediatelyInvalidatesRunningGateway(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	dbPath := filepath.Join(dataDir, "meta", "lazy-observe.db")
+
+	store, err := meta.OpenStore(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	adminUser, err := store.CreateUser(ctx, "admin", "old-admin-password", meta.RoleAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := account.NewMetadataSessions(store)
+	sessionToken, err := sessions.Create(ctx, adminUser.ID, time.Now().UTC(), time.Now().UTC().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	acct := account.New(store, sessions, account.Options{
+		LoginFailureDelay: func() time.Duration { return 0 },
+	})
+	gw := gateway.New(gateway.Config{
+		Store:      store,
+		Tokens:     store,
+		Account:    acct,
+		Management: management.New(store).WithSessions(sessions),
+	})
+	t.Cleanup(func() { _ = gw.Shutdown() })
+
+	call := func(method, path, body string) int {
+		t.Helper()
+		var reader *strings.Reader
+		if body != "" {
+			reader = strings.NewReader(body)
+		} else {
+			reader = strings.NewReader("")
+		}
+		req := httptest.NewRequest(method, path, reader)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.AddCookie(&http.Cookie{Name: "lo_session", Value: sessionToken})
+		resp, reqErr := gw.App().Test(req, fiber.TestConfig{
+			Timeout:       adminTestRequestTimeout,
+			FailOnTimeout: true,
+		})
+		if reqErr != nil {
+			t.Fatalf("%s %s failed: %v", method, path, reqErr)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	// Warm the gateway's in-process userAuthCache with the admin session.
+	if status := call(http.MethodGet, "/api/users", ""); status != http.StatusOK {
+		t.Fatalf("warm GET /api/users status=%d want=200", status)
+	}
+
+	// Run the real CLI reset entry point without Redis against the same DB.
+	cfg := appconfig.Defaults()
+	cfg.DataDir = dataDir
+	cfg.Redis.Enabled = false
+	var out, errOut bytes.Buffer
+	if err := runAdminResetPassword(&out, &errOut, cfg, "admin", "", account.ResetPassword); err != nil {
+		t.Fatalf("runAdminResetPassword: %v (stderr=%s)", err, errOut.String())
+	}
+
+	// The very next request with the revoked session must be rejected with 401.
+	if status := call(http.MethodGet, "/api/users", ""); status != http.StatusUnauthorized {
+		t.Fatalf("GET /api/users after CLI reset status=%d want=401", status)
+	}
+	if status := call(
+		http.MethodPost,
+		"/api/users",
+		`{"username":"rogue-admin","password":"password-1234","role":"admin"}`,
+	); status != http.StatusUnauthorized {
+		t.Fatalf("POST /api/users after CLI reset status=%d want=401", status)
+	}
+	if status := call(
+		http.MethodPost,
+		"/api/auth/tokens",
+		`{"name":"rogue-tok"}`,
+	); status != http.StatusUnauthorized {
+		t.Fatalf("POST /api/auth/tokens after CLI reset status=%d want=401", status)
+	}
+}
+
+type readyTrackingAuthInvalidator struct {
+	*state.Redis
+	ready       chan struct{}
+	invalidated chan struct{}
+}
+
+func (r *readyTrackingAuthInvalidator) SubscribeWithHealth(
+	ctx context.Context,
+	onReady func(),
+	onInvalidate func(),
+	onHealth func(bool),
+) error {
+	return r.Redis.SubscribeWithHealth(
+		ctx,
+		func() {
+			if onReady != nil {
+				onReady()
+			}
+			select {
+			case <-r.ready:
+			default:
+				close(r.ready)
+			}
+		},
+		func() {
+			if onInvalidate != nil {
+				onInvalidate()
+			}
+			select {
+			case r.invalidated <- struct{}{}:
+			default:
+			}
+		},
+		onHealth,
+	)
+}
+
+type failingHashWriteStore struct {
+	account.PasswordResetStore
+	err error
+}
+
+func (f failingHashWriteStore) SetPasswordHash(context.Context, int, string, bool) error {
+	return f.err
+}
+
+type failingSecondSweepSessions struct {
+	account.Sessions
+	calls int
+	err   error
+}
+
+func (f *failingSecondSweepSessions) RevokeOthers(ctx context.Context, userID int, keepToken string) error {
+	f.calls++
+	if f.calls >= 2 {
+		return f.err
+	}
+	return f.Sessions.RevokeOthers(ctx, userID, keepToken)
+}
+
+func TestAdminResetPasswordPartialFailurePublishesRedisAuthInvalidation(t *testing.T) {
+	const (
+		cliInvalidationWaitWindow = 500 * time.Millisecond
+		cliRedisKeyPrefix         = "cli-reset-partial"
+	)
+
+	newFixture := func(t *testing.T) (
+		string,
+		*miniredis.Miniredis,
+		appconfig.Config,
+		*readyTrackingAuthInvalidator,
+		func() int,
+	) {
+		t.Helper()
+		ctx := context.Background()
+		dataDir := t.TempDir()
+		dbPath := filepath.Join(dataDir, "meta", "lazy-observe.db")
+
+		store, err := meta.OpenStore(ctx, dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+
+		adminUser, err := store.CreateUser(ctx, "admin", "old-admin-password", meta.RoleAdmin)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		mr := miniredis.RunT(t)
+		rc := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+		t.Cleanup(func() { _ = rc.Close() })
+
+		redisState := state.NewRedis(rc, cliRedisKeyPrefix)
+		tracker := &readyTrackingAuthInvalidator{
+			Redis:       redisState,
+			ready:       make(chan struct{}),
+			invalidated: make(chan struct{}, 8),
+		}
+		sessions := account.NewStateSessions(redisState)
+		sessionToken, err := sessions.Create(ctx, adminUser.ID, time.Now().UTC(), time.Now().UTC().Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		acct := account.New(store, sessions, account.Options{
+			Limits:            redisState,
+			LoginGate:         redisState,
+			LoginFailureDelay: func() time.Duration { return 0 },
+		})
+		gw := gateway.New(gateway.Config{
+			Store:           store,
+			Tokens:          store,
+			Account:         acct,
+			Management:      management.New(store).WithSessions(sessions),
+			AuthInvalidator: tracker,
+		})
+		t.Cleanup(func() { _ = gw.Shutdown() })
+
+		select {
+		case <-tracker.ready:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for gateway auth invalidation subscription")
+		}
+
+		callUsers := func() int {
+			t.Helper()
+			req := httptest.NewRequest(http.MethodGet, "/api/users", nil)
+			req.AddCookie(&http.Cookie{Name: "lo_session", Value: sessionToken})
+			resp, reqErr := gw.App().Test(req, fiber.TestConfig{
+				Timeout:       adminTestRequestTimeout,
+				FailOnTimeout: true,
+			})
+			if reqErr != nil {
+				t.Fatalf("GET /api/users failed: %v", reqErr)
+			}
+			_ = resp.Body.Close()
+			return resp.StatusCode
+		}
+
+		// Warm the gateway's Redis-backed userAuthCache with the live admin session.
+		if status := callUsers(); status != http.StatusOK {
+			t.Fatalf("warm GET /api/users status=%d want=200", status)
+		}
+
+		cfg := appconfig.Defaults()
+		cfg.DataDir = dataDir
+		cfg.Redis.Enabled = true
+		cfg.Redis.Addr = mr.Addr()
+		cfg.Redis.KeyPrefix = cliRedisKeyPrefix
+		return dataDir, mr, cfg, tracker, callUsers
+	}
+
+	waitRefused := func(t *testing.T, callUsers func() int) time.Duration {
+		t.Helper()
+		start := time.Now()
+		deadline := start.Add(cliInvalidationWaitWindow)
+		for {
+			if status := callUsers(); status == http.StatusUnauthorized {
+				return time.Since(start)
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("old session still accepted after %s (missed Redis invalidation)", cliInvalidationWaitWindow)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	t.Run("hash_write_failure_publishes_and_preserves_error", func(t *testing.T) {
+		_, _, cfg, _, callUsers := newFixture(t)
+		injectedErr := errors.New("injected hash write failure")
+
+		var out, errOut bytes.Buffer
+		err := runAdminResetPassword(
+			&out,
+			&errOut,
+			cfg,
+			"admin",
+			"",
+			func(
+				ctx context.Context,
+				metadata account.PasswordResetStore,
+				sessions account.Sessions,
+				username, newPassword string,
+				mustChangePassword bool,
+			) (meta.UserInfo, error) {
+				return account.ResetPassword(
+					ctx,
+					failingHashWriteStore{PasswordResetStore: metadata, err: injectedErr},
+					sessions,
+					username,
+					newPassword,
+					mustChangePassword,
+				)
+			},
+		)
+		if !errors.Is(err, injectedErr) {
+			t.Fatalf("err = %v, want wrapped %v", err, injectedErr)
+		}
+		elapsed := waitRefused(t, callUsers)
+		t.Logf("hash_write_failure: old session refused in %s", elapsed)
+	})
+
+	t.Run("second_sweep_failure_publishes_and_preserves_error", func(t *testing.T) {
+		_, _, cfg, _, callUsers := newFixture(t)
+		injectedErr := errors.New("injected second sweep failure")
+
+		var out, errOut bytes.Buffer
+		err := runAdminResetPassword(
+			&out,
+			&errOut,
+			cfg,
+			"admin",
+			"",
+			func(
+				ctx context.Context,
+				metadata account.PasswordResetStore,
+				sessions account.Sessions,
+				username, newPassword string,
+				mustChangePassword bool,
+			) (meta.UserInfo, error) {
+				return account.ResetPassword(
+					ctx,
+					metadata,
+					&failingSecondSweepSessions{Sessions: sessions, err: injectedErr},
+					username,
+					newPassword,
+					mustChangePassword,
+				)
+			},
+		)
+		if !errors.Is(err, injectedErr) {
+			t.Fatalf("err = %v, want wrapped %v", err, injectedErr)
+		}
+		elapsed := waitRefused(t, callUsers)
+		t.Logf("second_sweep_failure: old session refused in %s", elapsed)
+	})
+
+	t.Run("success_path_unchanged", func(t *testing.T) {
+		_, _, cfg, _, callUsers := newFixture(t)
+		var out, errOut bytes.Buffer
+		if err := runAdminResetPassword(&out, &errOut, cfg, "admin", "", account.ResetPassword); err != nil {
+			t.Fatalf("runAdminResetPassword: %v (stderr=%s)", err, errOut.String())
+		}
+		elapsed := waitRefused(t, callUsers)
+		t.Logf("success_path: old session refused in %s", elapsed)
+	})
+
+	t.Run("no_publish_before_reset_attempted", func(t *testing.T) {
+		_, _, cfg, tracker, callUsers := newFixture(t)
+		var out, errOut bytes.Buffer
+		err := runAdminResetPassword(&out, &errOut, cfg, "nonexistent-user", "", account.ResetPassword)
+		if err == nil {
+			t.Fatal("expected error for nonexistent user")
+		}
+		select {
+		case <-tracker.invalidated:
+			t.Fatal("unexpected Redis auth invalidation published when resetPassword was never called")
+		case <-time.After(100 * time.Millisecond):
+		}
+		if status := callUsers(); status != http.StatusOK {
+			t.Fatalf("unrelated admin session status=%d want=200", status)
+		}
+	})
+
+	t.Run("cancelled_command_context_still_publishes", func(t *testing.T) {
+		_, _, cfg, _, callUsers := newFixture(t)
+		cmdCtx, cancelCmd := context.WithCancel(context.Background())
+		defer cancelCmd()
+
+		var out, errOut bytes.Buffer
+		err := runAdminResetPasswordContext(
+			cmdCtx,
+			&out,
+			&errOut,
+			cfg,
+			"admin",
+			"",
+			func(
+				ctx context.Context,
+				metadata account.PasswordResetStore,
+				sessions account.Sessions,
+				username, newPassword string,
+				mustChangePassword bool,
+			) (meta.UserInfo, error) {
+				cancelStore := cancelingHashWriteStore{
+					PasswordResetStore: metadata,
+					onSetHash:          cancelCmd,
+				}
+				return account.ResetPassword(ctx, cancelStore, sessions, username, newPassword, mustChangePassword)
+			},
+		)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want wrapped context.Canceled", err)
+		}
+		elapsed := waitRefused(t, callUsers)
+		t.Logf("cancelled_command_context: old session refused in %s", elapsed)
+	})
+
+	t.Run("publish_failure_on_error_path_logs_warn_and_preserves_original_error", func(t *testing.T) {
+		_, mr, cfg, _, _ := newFixture(t)
+		injectedErr := errors.New("injected hash write failure with redis down")
+
+		var logBuf bytes.Buffer
+		prevLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+		var out, errOut bytes.Buffer
+		err := runAdminResetPassword(
+			&out,
+			&errOut,
+			cfg,
+			"admin",
+			"",
+			func(
+				ctx context.Context,
+				metadata account.PasswordResetStore,
+				sessions account.Sessions,
+				username, newPassword string,
+				mustChangePassword bool,
+			) (meta.UserInfo, error) {
+				return account.ResetPassword(
+					ctx,
+					callbackHashWriteStore{
+						PasswordResetStore: metadata,
+						onSetHash: func() error {
+							mr.Close()
+							return injectedErr
+						},
+					},
+					sessions,
+					username,
+					newPassword,
+					mustChangePassword,
+				)
+			},
+		)
+		if !errors.Is(err, injectedErr) {
+			t.Fatalf("err = %v, want original %v (not masked by publish failure)", err, injectedErr)
+		}
+		if !strings.Contains(logBuf.String(), "level=WARN") ||
+			!strings.Contains(logBuf.String(), "publish auth invalidation after failed admin password reset") {
+			t.Fatalf("expected slog.Warn on publish failure, got %q", logBuf.String())
+		}
+	})
+}
+
+type cancelingHashWriteStore struct {
+	account.PasswordResetStore
+	onSetHash func()
+}
+
+func (c cancelingHashWriteStore) SetPasswordHash(ctx context.Context, _ int, _ string, _ bool) error {
+	c.onSetHash()
+	return ctx.Err()
+}
+
+type callbackHashWriteStore struct {
+	account.PasswordResetStore
+	onSetHash func() error
+}
+
+func (c callbackHashWriteStore) SetPasswordHash(context.Context, int, string, bool) error {
+	return c.onSetHash()
 }

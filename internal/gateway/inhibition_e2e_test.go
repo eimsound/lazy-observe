@@ -59,14 +59,6 @@ func TestInhibitionPipelineRealStoreAndRBAC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"HostDown", "ServiceDown"} {
-		if _, err := alerts.CreateRule(
-			ctx,
-			alert.RuleInput{Project: "inhibition", Name: name, Expr: "vector(1)", ChannelIDs: []int{channel.ID}},
-		); err != nil {
-			t.Fatal(err)
-		}
-	}
 	app := newMetadataTestGateway(store, Config{Tokens: store, Store: store, Alerts: alerts}).App()
 	body := map[string]any{
 		"source_matchers": []map[string]string{{"name": "alertname", "op": "=", "value": "HostDown"}},
@@ -100,6 +92,17 @@ func TestInhibitionPipelineRealStoreAndRBAC(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
+
+	// Create alert rules only after the inhibition rule is persisted so the
+	// 5 ms evaluator loop cannot fire ServiceDown before inhibition exists.
+	for _, name := range []string{"HostDown", "ServiceDown"} {
+		if _, err := alerts.CreateRule(
+			ctx,
+			alert.RuleInput{Project: "inhibition", Name: name, Expr: "vector(1)", ChannelIDs: []int{channel.ID}},
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	select {
 	case n := <-notifications:

@@ -44,6 +44,11 @@ func TestRegistryRendersValidPrometheusTextFormat(t *testing.T) {
 	reg.ObserveScrapeEgressBlocked(ScrapeEgressBlockCapacityProject)
 	reg.ObserveScrapeEgressBlocked(ScrapeEgressBlockCapacityTarget)
 
+	reg.ObserveAuthCacheLookup(AuthCacheSession, AuthCacheHit)
+	reg.ObserveAuthCacheLookup(AuthCacheUserToken, AuthCacheMiss)
+	reg.ObserveAuthCacheLookup(AuthCacheProjectAccess, AuthCacheBypass)
+	reg.ObserveAuthCacheInvalidation()
+
 	var buf bytes.Buffer
 	if err := reg.WritePrometheus(&buf); err != nil {
 		t.Fatalf("WritePrometheus: %v", err)
@@ -62,6 +67,8 @@ func TestRegistryRendersValidPrometheusTextFormat(t *testing.T) {
 		"go_memstats_alloc_bytes",
 		"go_memstats_heap_inuse_bytes",
 		"go_memstats_sys_bytes",
+		"lazy_observe_auth_cache_invalidations_total",
+		"lazy_observe_auth_cache_lookups_total",
 		"lazy_observe_build_info",
 		"lazy_observe_http_request_duration_seconds",
 		"lazy_observe_http_requests_total",

@@ -1256,7 +1256,7 @@ func runSelfMonitoringModeE2E(t *testing.T, enabled bool) {
 	t.Log("self-monitoring disabled AC2: no self metrics, logs, or traces after >=70s")
 }
 
-func startEmbeddedPostgresE2E(t *testing.T) string {
+func startEmbeddedPostgresE2E(t testing.TB) string {
 	t.Helper()
 	root := t.TempDir()
 	// The downloaded distribution goes to LO_TEST_PG_CACHE when it is set so that repeated runs and

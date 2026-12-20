@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"time"
 
@@ -19,6 +20,11 @@ import (
 // adminResetPasswordTimeout bounds the direct metadata round trip; the CLI is
 // an operator action, not a long-running service.
 const adminResetPasswordTimeout = time.Minute
+
+// adminResetAuthInvalidationTimeout bounds the Redis auth-invalidation publish
+// after a password reset attempt, matching the 5s Redis ping timeout in
+// openServerSharedState.
+const adminResetAuthInvalidationTimeout = 5 * time.Second
 
 // cliAuditActor is the actor recorded for audit events created by CLI
 // subcommands: there is no HTTP request and no authenticated session.
@@ -57,7 +63,8 @@ func newAdminResetPasswordCommand() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("load configuration: %w", err)
 			}
-			return runAdminResetPassword(
+			return runAdminResetPasswordContext(
+				command.Context(),
 				command.OutOrStdout(),
 				command.ErrOrStderr(),
 				cfg,
@@ -108,7 +115,20 @@ func runAdminResetPassword(
 	username, passwordFile string,
 	resetPassword resetPasswordFunc,
 ) error {
-	ctx, cancel := context.WithTimeout(context.Background(), adminResetPasswordTimeout)
+	return runAdminResetPasswordContext(context.Background(), out, errOut, cfg, username, passwordFile, resetPassword)
+}
+
+func runAdminResetPasswordContext(
+	parentCtx context.Context,
+	out, errOut io.Writer,
+	cfg appconfig.Config,
+	username, passwordFile string,
+	resetPassword resetPasswordFunc,
+) error {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, adminResetPasswordTimeout)
 	defer cancel()
 
 	// Everything that can fail without touching a file happens first: opening
@@ -146,6 +166,12 @@ func runAdminResetPassword(
 	}
 	reset, err := resetPassword(ctx, store, sessions, username, password, outcome.generatedPath != "")
 	if err != nil {
+		// Once resetPassword has been invoked, the first session sweep may
+		// already have removed sessions from Redis. Publish an auth
+		// invalidation on a fresh context so running replicas flush cached
+		// sessions immediately instead of honoring them until the local TTL
+		// expires.
+		publishAdminResetInvalidation(cfg, shared, username, errOut, false)
 		reason := "reset_failed"
 		if account.Stage(err) == account.StageSessionRevokeAfterReset {
 			// The new password is stored: keep the generated file, it is the
@@ -174,11 +200,14 @@ func runAdminResetPassword(
 		return fmt.Errorf("reset password for %q: %w", username, err)
 	}
 	// A reset exists to get past failed sign-ins, so the lockout counter must
-	// go too. Only Redis keeps it where a second process can clear it.
+	// go too. Only Redis keeps it where a second process can clear it. Also
+	// publish an auth invalidation so running HA replicas flush cached user
+	// sessions immediately.
 	if cfg.Redis.Enabled {
 		if err := account.ClearLoginFailures(ctx, shared.loginGate, username); err != nil {
 			_, _ = fmt.Fprintf(errOut, "warning: clear login lockout for %s: %v\n", username, err)
 		}
+		publishAdminResetInvalidation(cfg, shared, username, errOut, true)
 	}
 	recordResetAudit(ctx, store, errOut, username, target, true, "")
 	if outcome.generatedPath != "" {
@@ -187,6 +216,31 @@ func runAdminResetPassword(
 	}
 	_, err = fmt.Fprintf(out, "password reset for %s\n", reset.Username)
 	return err
+}
+
+func publishAdminResetInvalidation(
+	cfg appconfig.Config,
+	shared *serverSharedState,
+	username string,
+	errOut io.Writer,
+	success bool,
+) {
+	if !cfg.Redis.Enabled || shared == nil || shared.authInvalidator == nil {
+		return
+	}
+	pubCtx, cancel := context.WithTimeout(context.Background(), adminResetAuthInvalidationTimeout)
+	defer cancel()
+	if err := shared.authInvalidator.Publish(pubCtx); err != nil {
+		if success {
+			_, _ = fmt.Fprintf(errOut, "warning: publish auth invalidation for %s: %v\n", username, err)
+			return
+		}
+		slog.Warn(
+			"publish auth invalidation after failed admin password reset",
+			"username", username,
+			"error", err,
+		)
+	}
 }
 
 // resetPasswordSource picks the new password. Generated passwords are limited

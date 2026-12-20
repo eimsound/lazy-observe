@@ -180,7 +180,7 @@ lazy-observe admin reset-password --username operator --password-file /run/secre
 
 命令默认重置 `admin`，通过 `--username` 可指定其他账号。只有目标为 `admin` 且未配置 `security.admin_password_file` 时，才允许使用自动生成密码模式。该模式会把新密码以 `0600` 权限写入 `<data_dir>/initial-admin-password`，终端只打印路径，并给账号打上 `must_change_password` 标记。若目标文件已存在，命令会先输出 `replacing existing <path>` 再覆盖，不显示原文件内容。
 
-其他所有账号，以及配置了 `security.admin_password_file` 的部署（涵盖全部 HA 部署），都必须传入 `--password-file`；命令会拒绝生成随机密码，避免改写部署方托管的文件。`--password-file` 遵循与 `security.admin_password_file` 相同的规则：忽略首尾空白、至少 8 个字符、不强制下次登录改密。命令直连元数据数据库，吊销目标账号的全部会话；若账号不存在则返回非零退出码。开启 `redis.enabled` 时需传入相同的 `redis.*` 配置，以便同步吊销 Redis 中的会话。命令还会写入一条 `actor` 为 `cli` 的 `auth.password_reset` 审计事件。
+其他所有账号，以及配置了 `security.admin_password_file` 的部署（涵盖全部 HA 部署），都必须传入 `--password-file`；命令会拒绝生成随机密码，避免改写部署方托管的文件。`--password-file` 遵循与 `security.admin_password_file` 相同的规则：忽略首尾空白、至少 8 个字符、不强制下次登录改密。命令直连元数据数据库，吊销目标账号的全部会话（即使未启用 Redis 也在下一次请求立即生效）；若账号不存在则返回非零退出码。开启 `redis.enabled` 时需传入相同的 `redis.*` 配置，以便同步吊销 Redis 中的会话并广播跨副本认证缓存失效。命令还会写入一条 `actor` 为 `cli` 的 `auth.password_reset` 审计事件。
 
 开启 `redis.enabled` 时，命令会同时清除该账号在 Redis 中的登录失败锁定计数，重置后即可登录。未启用 Redis 的单进程部署把锁定计数保存在网关内存中，CLI 无法触及；若账号正被锁定，请重启网关。
 
@@ -510,7 +510,7 @@ meta:
   migration_lock_timeout: 60s
 ```
 
-面对空库时，服务端会通过内置的单一 PostgreSQL 基线建表。请为 lazy-observe 分配独立数据库与账号。部署多个应用副本时，还必须配合 Redis 提供共享会话与限流。遥测摄取限流（`ingest_rate_limit` 与内置端点反滥用配额）始终在各副本进程内执行、不访问 Redis，单个项目的有效上限随副本数增长；如需严格的全局摄取配额，请在反向代理、Ingress 或负载均衡器上实施。Issue 批次在缓冲期间保留在各进程内存，落库时在 PostgreSQL 中原子合并。
+面对空库时，服务端会通过内置的单一 PostgreSQL 基线建表。请为 lazy-observe 分配独立数据库与账号。部署多个应用副本时，还必须配合 Redis 提供共享会话、跨副本认证缓存失效与限流。Redis 故障期间，各副本对正常断连立即感知、对静默 TCP 黑洞在约 5–6 秒内感知（1 秒健康检查周期叠加 Redis 客户端默认 3 秒 `ReadTimeout` / 5 秒 `DialTimeout`），随后清空本地用户认证缓存并绕过缓存：`lou_` 用户 API 令牌与项目访问校验会直查 PostgreSQL，而基于会话认证的请求会返回 HTTP `503`（HA 模式下会话保存在 Redis 中）。若仅写入副本与 Redis 失联而其他副本仍连接正常，15 秒本地缓存 TTL 仅约束存储在 PostgreSQL 中的变更（API 令牌吊销、角色与成员调整、用户或项目删除）在失效通知无法送达时的过期上界；凡必须写 Redis 的操作（登出、单条会话吊销以及修改密码中的会话吊销步骤）会在长时间阻塞后（默认客户端配置下可能超过一分钟）返回 HTTP `503` 失败，会话在其他副本上会持续有效直到自然过期或重试成功——运维人员必须重试，切勿假设 15 秒后会话就会失效。遥测摄取限流（`ingest_rate_limit` 与内置端点反滥用配额）始终在各副本进程内执行、不访问 Redis，单个项目的有效上限随副本数增长；如需严格的全局摄取配额，请在反向代理、Ingress 或负载均衡器上实施。Issue 批次在缓冲期间保留在各进程内存，落库时在 PostgreSQL 中原子合并。
 
 启动路径通过 PostgreSQL 咨询锁、有界等待、加锁后重读与带校验和的基线标记来协调建表。出现锁超时、连接中断、解锁失败、校验和漂移或建表失败时，实例会在就绪前中止启动。这套机制确保多副本首次并发启动安全，但不承担跨版本数据库升级。
 

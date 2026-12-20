@@ -184,10 +184,12 @@ func (s *Store) UpsertProjectMember(
 	if err != nil {
 		return ProjectMemberInfo{}, err
 	}
-	if err := sqlTx.Commit(); err != nil {
+	if err := s.bumpAuthRevisionTx(ctx, sqlTx); err != nil {
 		return ProjectMemberInfo{}, err
 	}
-	s.revision.Add(1)
+	if err := s.commitAuthTx(sqlTx); err != nil {
+		return ProjectMemberInfo{}, err
+	}
 	return projectMemberInfo(saved, u), nil
 }
 
@@ -196,7 +198,13 @@ func (s *Store) DeleteProjectMember(ctx context.Context, projectID, userID int) 
 	if projectID <= 0 || userID <= 0 {
 		return &NotFoundError{projectmember.Label}
 	}
-	n, err := s.client.ProjectMember.Delete().
+	sqlTx, txClient, err := s.beginAuthTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sqlTx.Rollback() }()
+
+	n, err := txClient.ProjectMember.Delete().
 		Where(projectmember.ProjectIDEQ(projectID), projectmember.UserIDEQ(userID)).
 		Exec(ctx)
 	if err != nil {
@@ -205,8 +213,10 @@ func (s *Store) DeleteProjectMember(ctx context.Context, projectID, userID int) 
 	if n == 0 {
 		return &NotFoundError{projectmember.Label}
 	}
-	s.revision.Add(1)
-	return nil
+	if err := s.bumpAuthRevisionTx(ctx, sqlTx); err != nil {
+		return err
+	}
+	return s.commitAuthTx(sqlTx)
 }
 
 // ListUserProjectMemberships returns all explicit project memberships for userID ordered by project ID.

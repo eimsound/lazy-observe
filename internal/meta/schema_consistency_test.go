@@ -223,6 +223,7 @@ func TestBaselineSQLDeclarationsMatchAcrossDialects(t *testing.T) {
 		"issue_ai_attempt_events",
 		"ai_agent_tokens",
 		"ai_agents",
+		"auth_cache_state",
 	} {
 		if !tableSet[required] {
 			t.Fatalf("baseline missing required table %q", required)

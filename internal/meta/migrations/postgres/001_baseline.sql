@@ -836,3 +836,9 @@ CREATE INDEX ai_agents_last_heartbeat_at
     ON ai_agents (last_heartbeat_at);
 CREATE INDEX ai_agents_token_id
     ON ai_agents (token_id) WHERE token_id IS NOT NULL;
+
+CREATE TABLE auth_cache_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    revision BIGINT NOT NULL DEFAULT 0 CHECK (revision >= 0)
+);
+INSERT INTO auth_cache_state(id, revision) VALUES (1, 0);

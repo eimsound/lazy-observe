@@ -72,6 +72,24 @@ type AuthInvalidator interface {
 	Subscribe(ctx context.Context, onReady func(), onInvalidate func()) error
 }
 
+// AuthInvalidationWatcher is an optional extension of AuthInvalidator for
+// distributed backends that track live subscription and revision readability.
+// Caching callers use onHealth to fail closed (bypass local caches and read
+// from the authoritative database) whenever the invalidation channel is down.
+type AuthInvalidationWatcher interface {
+	AuthInvalidator
+	// SubscribeWithHealth behaves like Subscribe and additionally reports live
+	// health transitions through onHealth. onHealth(true) is called only after
+	// subscribing and verifying the shared revision is readable; onHealth(false)
+	// is called immediately on disconnect, health-check failure, or shutdown.
+	SubscribeWithHealth(
+		ctx context.Context,
+		onReady func(),
+		onInvalidate func(),
+		onHealth func(healthy bool),
+	) error
+}
+
 type memorySessionStore struct {
 	mu       sync.Mutex
 	sessions map[string]Session

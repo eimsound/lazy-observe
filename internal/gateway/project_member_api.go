@@ -86,8 +86,12 @@ func (g *Gateway) upsertProjectMember(c fiber.Ctx) error {
 	})
 	g.auditManagementFacts(c, facts)
 	if err != nil {
+		if shouldInvalidateOnManagementError(err) {
+			g.notifyAuthInvalidation(c.Context())
+		}
 		return managementAPIError(c, err)
 	}
+	g.notifyAuthInvalidation(c.Context())
 	return c.JSON(projectMemberJSON(member))
 }
 
@@ -112,7 +116,11 @@ func (g *Gateway) removeProjectMember(c fiber.Ctx) error {
 	facts, err := g.management.RemoveProjectMember(c.Context(), proj.ID, userID)
 	g.auditManagementFacts(c, facts)
 	if err != nil {
+		if shouldInvalidateOnManagementError(err) {
+			g.notifyAuthInvalidation(c.Context())
+		}
 		return managementAPIError(c, err)
 	}
+	g.notifyAuthInvalidation(c.Context())
 	return c.SendStatus(fiber.StatusNoContent)
 }
