@@ -191,7 +191,7 @@ func TestIssueIDsForErrorEventsBulkAcrossDialects(t *testing.T) {
 			}}, errortrack.InboxCapacity{MaxItems: 20, MaxBytes: 1 << 20}); err != nil {
 				t.Fatal(err)
 			}
-			claimed, err := store.ClaimErrorEvents(ctx, "bulk-worker", 1, now.Add(time.Second), time.Minute)
+			claimed, err := store.ClaimErrorEvents(ctx, "bulk-worker", 1, time.Minute)
 			if err != nil || len(claimed) != 1 {
 				t.Fatalf("claim %s: %v", tc.eventID, err)
 			}

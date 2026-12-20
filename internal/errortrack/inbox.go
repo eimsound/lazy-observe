@@ -175,7 +175,7 @@ func (e LifecycleEvent) Change() IssueChange {
 
 type InboxStore interface {
 	AcceptErrorEvents(context.Context, []InboxEntry, InboxCapacity) error
-	ClaimErrorEvents(context.Context, string, int, time.Time, time.Duration) ([]InboxItem, error)
+	ClaimErrorEvents(context.Context, string, int, time.Duration) ([]InboxItem, error)
 	CompleteErrorEvent(
 		context.Context,
 		int64,
@@ -184,8 +184,8 @@ type InboxStore interface {
 		IssueDelta,
 		time.Time,
 	) ([]IssueChange, error)
-	RetryErrorEvent(context.Context, int64, string, int64, time.Time, time.Time, string) error
-	ReleaseErrorEvent(context.Context, int64, string, int64, time.Time) error
+	RetryErrorEvent(context.Context, int64, string, int64, time.Duration, string) error
+	ReleaseErrorEvent(context.Context, int64, string, int64) error
 	TerminalErrorEvent(context.Context, int64, string, int64, time.Time, int, string) error
 	ErrorInboxSummary(context.Context) (InboxSummary, error)
 	OldestActiveErrorAcceptedAt(context.Context) (*time.Time, error)
@@ -196,10 +196,10 @@ type InboxStore interface {
 // persist committed Issue lifecycle events in the same transaction as
 // CompleteErrorEvent (ADR 0006).
 type LifecycleStore interface {
-	ClaimIssueLifecycleEvents(context.Context, string, int, time.Time, time.Duration) ([]LifecycleEvent, error)
+	ClaimIssueLifecycleEvents(context.Context, string, int, time.Duration) ([]LifecycleEvent, error)
 	CompleteIssueLifecycleEvent(context.Context, int64, string, int64, time.Time) error
-	RetryIssueLifecycleEvent(context.Context, int64, string, int64, time.Time, time.Time, string) error
-	ReleaseIssueLifecycleEvent(context.Context, int64, string, int64, time.Time) error
+	RetryIssueLifecycleEvent(context.Context, int64, string, int64, time.Duration, string) error
+	ReleaseIssueLifecycleEvent(context.Context, int64, string, int64) error
 	FailIssueLifecycleEvent(context.Context, int64, string, int64, time.Time, string) error
 }
 
@@ -588,20 +588,40 @@ type preparedInboxItem struct {
 	delta    IssueDelta
 }
 
+// remainingLease computes the worker's conservative local remaining lease
+// duration from claimStart, which is captured immediately before the Claim*
+// call is issued (so local elapsed time is an upper bound on DB lease age).
+// In production i.now is time.Now so Sub uses the monotonic clock; in tests it
+// uses the injected fake local clock. Never comparing a database wall-clock
+// timestamp against the host clock keeps local lease checks immune to
+// host-vs-database clock skew, and always measuring against i.claimTTL avoids
+// failing open if a store omits lease metadata.
+func (i *Inbox) remainingLease(claimStart time.Time) time.Duration {
+	if claimStart.IsZero() {
+		return 0
+	}
+	elapsed := i.now().Sub(claimStart)
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	return i.claimTTL - elapsed
+}
+
 func (i *Inbox) processAvailable(workerOwner string) {
 	for i.ctx.Err() == nil {
-		items, err := i.store.ClaimErrorEvents(i.ctx, workerOwner, i.claimBatch, i.now().UTC(), i.claimTTL)
+		claimStart := i.now()
+		items, err := i.store.ClaimErrorEvents(i.ctx, workerOwner, i.claimBatch, i.claimTTL)
 		if err != nil || len(items) == 0 {
 			return
 		}
-		stats := i.processBatch(workerOwner, items)
+		stats := i.processBatch(workerOwner, claimStart, items)
 		if len(items) < i.claimBatch || (stats.attempted == 0 && stats.leaseSkipped > 0) {
 			return
 		}
 	}
 }
 
-func (i *Inbox) processBatch(workerOwner string, items []InboxItem) batchProcessStats {
+func (i *Inbox) processBatch(workerOwner string, claimStart time.Time, items []InboxItem) batchProcessStats {
 	var stats batchProcessStats
 	ready := make([]preparedInboxItem, 0, len(items))
 	for idx, item := range items {
@@ -610,7 +630,7 @@ func (i *Inbox) processBatch(workerOwner string, items []InboxItem) batchProcess
 			i.releaseRemaining(workerOwner, items[idx:])
 			return stats
 		}
-		if !item.ClaimUntil.IsZero() && !i.now().UTC().Before(item.ClaimUntil) {
+		if i.remainingLease(claimStart) <= 0 {
 			i.logger.Warn(
 				"skip error Inbox item after claim lease expired",
 				"item_id", item.ID,
@@ -637,7 +657,7 @@ func (i *Inbox) processBatch(workerOwner string, items []InboxItem) batchProcess
 			i.logFenceOrError(workerOwner, item, "terminal_budget", err)
 			continue
 		}
-		prepared, ok, leaseExpired := i.prepareItem(workerOwner, item)
+		prepared, ok, leaseExpired := i.prepareItem(workerOwner, claimStart, item)
 		if leaseExpired {
 			stats.leaseSkipped++
 			continue
@@ -657,7 +677,7 @@ func (i *Inbox) processBatch(workerOwner string, items []InboxItem) batchProcess
 
 	active := make([]preparedInboxItem, 0, len(ready))
 	for _, entry := range ready {
-		if !entry.item.ClaimUntil.IsZero() && !i.now().UTC().Before(entry.item.ClaimUntil) {
+		if i.remainingLease(claimStart) <= 0 {
 			i.logger.Warn(
 				"skip error Inbox item after claim lease expired",
 				"item_id", entry.item.ID,
@@ -692,7 +712,7 @@ func (i *Inbox) processBatch(workerOwner string, items []InboxItem) batchProcess
 				i.releasePrepared(workerOwner, active[idx:])
 				break
 			}
-			if !entry.item.ClaimUntil.IsZero() && !i.now().UTC().Before(entry.item.ClaimUntil) {
+			if i.remainingLease(claimStart) <= 0 {
 				i.logger.Warn(
 					"skip error Inbox item after claim lease expired",
 					"item_id", entry.item.ID,
@@ -732,7 +752,11 @@ func (i *Inbox) minSymbolicateLease() time.Duration {
 	return minLease
 }
 
-func (i *Inbox) prepareItem(workerOwner string, item InboxItem) (res preparedInboxItem, ok bool, leaseExpired bool) {
+func (i *Inbox) prepareItem(
+	workerOwner string,
+	claimStart time.Time,
+	item InboxItem,
+) (res preparedInboxItem, ok bool, leaseExpired bool) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			i.logger.Error(
@@ -760,48 +784,45 @@ func (i *Inbox) prepareItem(workerOwner string, item InboxItem) (res preparedInb
 	var rawStack *Stacktrace
 	if i.symbolicator != nil {
 		symTimeout := i.attemptTimeout
-		if !item.ClaimUntil.IsZero() {
-			remaining := item.ClaimUntil.Sub(i.now().UTC())
-			if remaining <= 0 {
-				i.logger.Warn(
-					"skip error Inbox symbolication after claim lease expired",
-					"item_id", item.ID,
-					"event_id", item.EventID,
-					"project_id", item.ProjectID,
-					"owner", workerOwner,
-					"claim_epoch", item.ClaimEpoch,
-					"attempts", item.Attempts,
-				)
-				return preparedInboxItem{}, false, true
-			}
-			minLease := i.minSymbolicateLease()
-			if remaining < minLease {
-				i.logger.Warn(
-					"release error Inbox item before symbolication due to insufficient remaining lease",
-					"item_id", item.ID,
-					"event_id", item.EventID,
-					"project_id", item.ProjectID,
-					"owner", workerOwner,
-					"claim_epoch", item.ClaimEpoch,
-					"attempts", item.Attempts,
-					"remaining", remaining,
-					"min_remaining", minLease,
-				)
-				releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 5*time.Second)
-				releaseErr := i.store.ReleaseErrorEvent(
-					releaseCtx,
-					item.ID,
-					workerOwner,
-					item.ClaimEpoch,
-					i.now().UTC(),
-				)
-				releaseCancel()
-				i.logFenceOrError(workerOwner, item, "release_low_lease", releaseErr)
-				return preparedInboxItem{}, false, false
-			}
-			if remaining < symTimeout {
-				symTimeout = remaining
-			}
+		remaining := i.remainingLease(claimStart)
+		if remaining <= 0 {
+			i.logger.Warn(
+				"skip error Inbox symbolication after claim lease expired",
+				"item_id", item.ID,
+				"event_id", item.EventID,
+				"project_id", item.ProjectID,
+				"owner", workerOwner,
+				"claim_epoch", item.ClaimEpoch,
+				"attempts", item.Attempts,
+			)
+			return preparedInboxItem{}, false, true
+		}
+		minLease := i.minSymbolicateLease()
+		if remaining < minLease {
+			i.logger.Warn(
+				"release error Inbox item before symbolication due to insufficient remaining lease",
+				"item_id", item.ID,
+				"event_id", item.EventID,
+				"project_id", item.ProjectID,
+				"owner", workerOwner,
+				"claim_epoch", item.ClaimEpoch,
+				"attempts", item.Attempts,
+				"remaining", remaining,
+				"min_remaining", minLease,
+			)
+			releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			releaseErr := i.store.ReleaseErrorEvent(
+				releaseCtx,
+				item.ID,
+				workerOwner,
+				item.ClaimEpoch,
+			)
+			releaseCancel()
+			i.logFenceOrError(workerOwner, item, "release_low_lease", releaseErr)
+			return preparedInboxItem{}, false, false
+		}
+		if remaining < symTimeout {
+			symTimeout = remaining
 		}
 		origStack := cloneStacktrace(event.Exception.Stacktrace)
 		rawStack = &origStack
@@ -1058,9 +1079,8 @@ func (i *Inbox) releaseRemaining(workerOwner string, items []InboxItem) {
 	}
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	now := i.now().UTC()
 	for _, item := range items {
-		err := i.store.ReleaseErrorEvent(cleanupCtx, item.ID, workerOwner, item.ClaimEpoch, now)
+		err := i.store.ReleaseErrorEvent(cleanupCtx, item.ID, workerOwner, item.ClaimEpoch)
 		i.logFenceOrError(workerOwner, item, "release_shutdown", err)
 	}
 }
@@ -1070,11 +1090,11 @@ func (i *Inbox) dispatchLifecycleEvents(workerOwner string) {
 		return
 	}
 	for i.ctx.Err() == nil {
+		claimStart := i.now()
 		events, err := i.lifecycle.ClaimIssueLifecycleEvents(
 			i.ctx,
 			workerOwner,
 			i.claimBatch,
-			i.now().UTC(),
 			i.claimTTL,
 		)
 		if err != nil || len(events) == 0 {
@@ -1085,7 +1105,7 @@ func (i *Inbox) dispatchLifecycleEvents(workerOwner string) {
 				i.releaseRemainingLifecycle(workerOwner, events[idx:])
 				return
 			}
-			if !evt.ClaimUntil.IsZero() && !i.now().UTC().Before(evt.ClaimUntil) {
+			if i.remainingLease(claimStart) <= 0 {
 				i.logger.Warn(
 					"skip issue lifecycle event after claim lease expired",
 					"lifecycle_id", evt.ID,
@@ -1112,9 +1132,8 @@ func (i *Inbox) releaseRemainingLifecycle(workerOwner string, events []Lifecycle
 	}
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	now := i.now().UTC()
 	for _, evt := range events {
-		err := i.lifecycle.ReleaseIssueLifecycleEvent(cleanupCtx, evt.ID, workerOwner, evt.ClaimEpoch, now)
+		err := i.lifecycle.ReleaseIssueLifecycleEvent(cleanupCtx, evt.ID, workerOwner, evt.ClaimEpoch)
 		i.logLifecycleFenceOrError(workerOwner, evt, "release_shutdown", err)
 	}
 }
@@ -1167,7 +1186,7 @@ func (i *Inbox) retryLifecycleEvent(workerOwner string, evt LifecycleEvent, caus
 		ctx = cleanupCtx
 	}
 	if i.ctx.Err() != nil && errors.Is(cause, context.Canceled) {
-		err := i.lifecycle.ReleaseIssueLifecycleEvent(ctx, evt.ID, workerOwner, evt.ClaimEpoch, now)
+		err := i.lifecycle.ReleaseIssueLifecycleEvent(ctx, evt.ID, workerOwner, evt.ClaimEpoch)
 		i.logLifecycleFenceOrError(workerOwner, evt, "release_canceled", err)
 		return
 	}
@@ -1207,8 +1226,7 @@ func (i *Inbox) retryLifecycleEvent(workerOwner string, evt LifecycleEvent, caus
 		evt.ID,
 		workerOwner,
 		evt.ClaimEpoch,
-		now,
-		now.Add(delay),
+		delay,
 		reason,
 	)
 	i.logLifecycleFenceOrError(workerOwner, evt, "retry", retryErr)
@@ -1229,7 +1247,7 @@ func (i *Inbox) retry(workerOwner string, item InboxItem, stage string, cause er
 		ctx = cleanupCtx
 	}
 	if i.ctx.Err() != nil && errors.Is(cause, context.Canceled) {
-		err := i.store.ReleaseErrorEvent(ctx, item.ID, workerOwner, item.ClaimEpoch, now)
+		err := i.store.ReleaseErrorEvent(ctx, item.ID, workerOwner, item.ClaimEpoch)
 		i.logFenceOrError(workerOwner, item, "release_canceled", err)
 		return
 	}
@@ -1259,7 +1277,7 @@ func (i *Inbox) retry(workerOwner string, item InboxItem, stage string, cause er
 		i.logFenceOrError(workerOwner, item, "terminal_policy", termErr)
 		return
 	}
-	retryErr := i.store.RetryErrorEvent(ctx, item.ID, workerOwner, item.ClaimEpoch, now, now.Add(delay), reason)
+	retryErr := i.store.RetryErrorEvent(ctx, item.ID, workerOwner, item.ClaimEpoch, delay, reason)
 	i.logFenceOrError(workerOwner, item, "retry_"+stage, retryErr)
 }
 

@@ -70,7 +70,7 @@ func TestReplayEndToEnd(t *testing.T) {
 	}}, errortrack.InboxCapacity{MaxItems: 10, MaxBytes: 1 << 20}); err != nil {
 		t.Fatal(err)
 	}
-	claimed, err := store.ClaimErrorEvents(ctx, "replay-worker", 1, acceptedAt.Add(time.Second), time.Minute)
+	claimed, err := store.ClaimErrorEvents(ctx, "replay-worker", 1, time.Minute)
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("claim replay error receipt=%#v err=%v", claimed, err)
 	}
@@ -690,7 +690,7 @@ func TestReplayDetailResolvesMultipleErrorMarkersInSingleBatch(t *testing.T) {
 		}}, errortrack.InboxCapacity{MaxItems: 10, MaxBytes: 1 << 20}); err != nil {
 			t.Fatal(err)
 		}
-		claimed, err := store.ClaimErrorEvents(ctx, "batch-worker", 1, fixedNow, time.Minute)
+		claimed, err := store.ClaimErrorEvents(ctx, "batch-worker", 1, time.Minute)
 		if err != nil || len(claimed) != 1 {
 			t.Fatalf("claim %s: %v", evID, err)
 		}

@@ -62,6 +62,10 @@ type Store struct {
 	// RecordPlatformErrorRates so tests can assert batch accounting stays at
 	// one transaction per inbox batch (issue #375).
 	platformErrorRateTxs atomic.Uint64
+	// dbClock overrides the database clock evaluated by alertClockSQL and
+	// alertLeaseExpiry in tests. Nil in production so queries use the real DB
+	// clock directly.
+	dbClock atomic.Pointer[func() time.Time]
 }
 
 type ProjectInfo struct {

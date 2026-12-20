@@ -6,12 +6,17 @@ status: accepted
 
 > Aligned with [P07](../DECISION-PRINCIPLES.md#p07-共享协调租约与状态时间一律以数据库权威时钟和隔离纪元为准)。
 
-SQLite 的 `CURRENT_TIMESTAMP` 和 `datetime()` 只有整秒精度：`datetime('now', '+1.000000 seconds')` 在 `hh:mm:23.9` 求值得到 `hh:mm:24`，而不是 `hh:mm:24.9`。告警引擎的成员身份和规则租约（[ADR 0001](0001-nightingale-style-alert-engine.md)）、Source Map 在途上传保护表 `source_map_upload_pins` 以及平台告警跃迁流队首租约表 `platform_alert_transitions` 用数据库时间判定过期，于是 SQLite 下每个 TTL 实际只有 `TTL - frac(获取时刻)`，短 TTL 的租约可能在一次评估、上传或排空规划中途就过期，提交被隔离纪元或过期检查拒绝（`ErrStaleRuleFence`、`ErrSourceMapUploadPinExpired`、`ErrStalePlatformTransitionClaim`）。PostgreSQL 的 `CURRENT_TIMESTAMP` 是微秒精度，没有这个问题。我们决定：凡是读写 `alert_engine_members`、`alert_rule_leases`、`source_map_upload_pins`、`platform_alert_transitions` 且用到数据库当前时间的查询，都只通过 `internal/meta/alert_engine.go` 里的两个入口取时钟：
+SQLite 的 `CURRENT_TIMESTAMP` 和 `datetime()` 只有整秒精度：`datetime('now', '+1.000000 seconds')` 在 `hh:mm:23.9` 求值得到 `hh:mm:24`，而不是 `hh:mm:24.9`。告警引擎的成员身份和规则租约（[ADR 0001](0001-nightingale-style-alert-engine.md)）、Source Map 在途上传保护表 `source_map_upload_pins`、平台告警跃迁流队首租约表 `platform_alert_transitions`，以及错误收件箱 `telemetry_inbox` 与 Issue 生命周期事件队列 `issue_lifecycle_events`（[ADR 0006](0006-bound-accepted-asynchronous-telemetry-work.md)）均用数据库时间判定可领取性与租约过期；若走整秒精度，SQLite 下每个 TTL 实际只有 `TTL - frac(获取时刻)`，短 TTL 的租约可能在一次评估、上传、排空或错误事件处理中途就过期，提交被隔离纪元或过期检查拒绝（`ErrStaleRuleFence`、`ErrSourceMapUploadPinExpired`、`ErrStalePlatformTransitionClaim`、`ErrClaimLost`）。PostgreSQL 的 `CURRENT_TIMESTAMP` 是微秒精度，没有这个问题。我们决定：凡是读写 `alert_engine_members`、`alert_rule_leases`、`source_map_upload_pins`、`platform_alert_transitions`、`telemetry_inbox`、`issue_lifecycle_events` 且涉及数据库当前时间、可领取时间（`available_at`）或租约到期（`claim_until`/`expires_at`）的查询，都只通过 `internal/meta/alert_engine.go` 里的两个入口取时钟：
 
-- `(*Store).alertLeaseExpiry(ttl)`：生成到期时间表达式和参数。SQLite 用 `strftime('%Y-%m-%d %H:%M:%f', 'now', ?)`，PostgreSQL 用 `CURRENT_TIMESTAMP + (? * INTERVAL '1 millisecond')`。
-- `(*Store).alertClockSQL(query)`：代替 `bind(s.dialect, query)`。查询里照常写 `CURRENT_TIMESTAMP`，SQLite 下它被替换成 `sqliteAlertClock`（`strftime('%Y-%m-%d %H:%M:%f', 'now')`），PostgreSQL 下原样保留。
+- `(*Store).alertLeaseExpiry(ttl)`：生成到期或退避时间表达式和参数。SQLite 用 `strftime('%Y-%m-%d %H:%M:%f', CURRENT_TIMESTAMP, ?)`（经 `alertClockSQL` 展开为毫秒时钟），PostgreSQL 用 `CURRENT_TIMESTAMP + (? * INTERVAL '1 millisecond')`。
+- `(*Store).alertClockSQL(query)`：代替 `bind(s.dialect, query)`。查询里照常写 `CURRENT_TIMESTAMP`，SQLite 下它被替换成 `sqliteAlertClock`（`strftime('%Y-%m-%d %H:%M:%f', 'now')`），PostgreSQL 下原样保留；测试可通过 `SetDatabaseClockForTest` 在两种方言上统一注入可控数据库时钟。
 
-不要在这些表的查询里手写 `datetime('now', ...)`，也不要把带 `CURRENT_TIMESTAMP` 的查询直接交给 `bind`。其它文件里校验或领取租约的查询也在此列，例如 `internal/meta/native_alert.go` 中 `CommitNativeAlertEvaluation` 的租约锁查询，以及 `internal/meta/alert_platform.go` 中 `ClaimPlatformAlertTransitions` 的跃迁队首领取查询；静态检查 `mise run alert-lease-clock-check` 持续守卫该不变量。
+不要在这些表的查询里手写 `datetime('now', ...)`，不要把宿主机时钟参数绑定到 `available_at`/`claim_until`/`expires_at`，也不要把带 `CURRENT_TIMESTAMP` 或 `alertLeaseExpiry` 片段的查询直接交给 `bind`。其它文件里校验或领取租约的查询也在此列，例如 `internal/meta/native_alert.go` 中 `CommitNativeAlertEvaluation` 的租约锁查询、`internal/meta/alert_platform.go` 中 `ClaimPlatformAlertTransitions` 的跃迁队首领取查询，以及 `internal/meta/error_inbox.go` 中错误收件箱与生命周期事件的入队、领取、重试退避与释放查询。
+
+静态检查 `mise run alert-lease-clock-check` 守卫以下规则：
+
+- 覆盖范围：`internal/meta` 非测试文件中以字符串字面量或 `+` 拼接构造、命中上述六张表名的 SQL——检查 `CURRENT_TIMESTAMP` 与 `alertLeaseExpiry` 返回片段是否经 `alertClockSQL` 包装、拦截 `datetime('now', ...)`、拦截对 `available_at`/`claim_until`/`expires_at` 绑定 `?`/`$n` 占位符（含正反向比较、常见标量函数如 `COALESCE`/`CAST`、`BETWEEN` 以及 `INSERT ... VALUES`/`SELECT` 列位）；并扫描 `internal/` 与 `cmd/` 的非测试文件，禁止定义处以外对 `SetDatabaseClockForTest` 的任何引用。
+- 已知局限：基于字面量与函数内 AST 跟踪，不覆盖运行时动态拼表名（如 `fmt.Sprintf` 注入表名）、跨函数拼装 SQL 或通过动态查询构造器绕过字面量表名的写法；此类变更仍需在代码审查中把关。
 
 ## 备选方案
 
@@ -23,4 +28,5 @@ SQLite 的 `CURRENT_TIMESTAMP` 和 `datetime()` 只有整秒精度：`datetime('
 
 - SQLite 里整秒文本和毫秒文本按字符串比较：`hh:mm:24` 排在 `hh:mm:24.000` 之前，所以旧的整秒行只会被判定为不晚于原先的时刻过期，不会被延长。
 - 这些表以外的时间列仍是整秒精度，包括 `alert_rules.updated_at`、`alert_events.updated_at`，以及 `notification_outbox` 的 `available_at`/`claim_until`（`internal/meta/notification_outbox.go` 仍用 `datetime('now', ?)`）。发件箱的 claim 时长因此在 SQLite 下最多短一秒；它靠幂等键保证至少一次投递，本 ADR 不改变它。要给别的表引入亚秒 TTL 时，先扩展这里的入口，不要各写各的 `strftime`。
+- 对 `telemetry_inbox` 与 `issue_lifecycle_events`，本 ADR 覆盖队列可领取性（`available_at`）与租约到期（`claim_until`）；`internal/meta/issues.go` 中将 `telemetry_inbox.accepted_at` 与 `issues.status_changed_at` 比较以判定 Issue 回归截断的逻辑仍读取各自副本记录的宿主机时间，不在本 ADR 范围内，另行跟踪。
 - 新增一种基于数据库时间的租约或成员表时，把它纳入同一入口（同步更新 `AGENTS.md` 与检查工具），并在本 ADR 的表清单里补上。
