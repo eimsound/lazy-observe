@@ -4,7 +4,7 @@ This document describes the current main branch after the M1–M5 implementation
 
 ## Accepted architecture transitions
 
-All architecture decisions (0001–0018) are indexed below, aligned with the cross-cutting heuristics in [DECISION-PRINCIPLES.md](DECISION-PRINCIPLES.md). Accepted decisions deliberately change or constrain choices relative to earlier [requirements.md](requirements.md) v1.1 baselines:
+All architecture decisions (0001–0019) are indexed below, aligned with the cross-cutting heuristics in [DECISION-PRINCIPLES.md](DECISION-PRINCIPLES.md). Accepted decisions deliberately change or constrain choices relative to earlier [requirements.md](requirements.md) v1.1 baselines:
 
 - [ADR 0001](adr/0001-nightingale-style-alert-engine.md): Lazy-observe owns a single-owner alert engine inside the gateway (rendezvous hashing + fenced PostgreSQL rule leases + `platform_alert_transitions` claim log + causal FIFO `notification_outbox`), replacing `vmalert`, Alertmanager, and the legacy in-memory `alert.Engine`.
 - [ADR 0002](adr/0002-pre-release-single-database-baseline.md): Merges the pre-freeze and post-freeze migration boundaries. Before the first supported release, SQLite and PostgreSQL each maintain one mutable `001_baseline.sql` with bounded PostgreSQL advisory locks (no Ent auto-migrate, no Atlas, no AGPL code); freeze introduces append-only forward SQL migrations without down-migrations.
@@ -26,7 +26,7 @@ All architecture decisions (0001–0018) are indexed below, aligned with the cro
 
 ## Accepted, deferred, or pending implementation
 
-- [ADR 0008](adr/0008-run-issue-ai-as-durable-jobs.md) (`accepted`, **deferred before public release**): Pre-release preparation strips the current Issue AI analysis flow out of `main` to `archive/issue-ai-analysis` (keeping general AI settings, natural-language assistant, and GenAI telemetry). Core boundaries (durable jobs, `claim_epoch` fencing, isolation from Error Inbox) stay accepted; when resumed, deployment topology will be re-evaluated for Standalone self-contained or HA external registered Agent processes.
+- [ADR 0008](adr/0008-run-issue-ai-as-durable-jobs.md) with [ADR 0019](adr/0019-issue-ai-agent-pulls-work.md) (`accepted`, **implementation in progress**, `#369`): Issue AI runs as durable analysis jobs with `claim_epoch` fencing, isolated from the Error Inbox. The platform (gateway replicas plus the metadata database) owns job state, context snapshots, attempts, output validation and settlement; an Agent only claims, renews, executes one fixed model request and submits the provider result through a single Agent port. `all-in-one` and `standalone` embed the Agent in process; `ha` uses an external registered `lazy-observe agent` authenticated by a dedicated `loa_` token. Leases use the database clock only (no Redis or in-memory TTL lease). The earlier plan to strip Issue AI from `main` was never carried out and is withdrawn.
 - Companion slice for [ADR 0018](adr/0018-project-scoped-access-control.md) (`#425`, **pending implementation**): The `#364` core (`#428`, `#430`, `#431`) is merged on `main`; only companion Issue `#425` remains pending to migrate notification channels to project scope and allow project `member` channel management and tests.
 
 ## Settled boundaries without standalone ADRs

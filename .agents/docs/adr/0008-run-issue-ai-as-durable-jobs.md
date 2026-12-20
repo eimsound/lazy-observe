@@ -5,7 +5,7 @@ status: accepted
 # 将 Issue AI 作为独立的持久分析任务运行
 
 > Aligned with [P07](../DECISION-PRINCIPLES.md#p07-共享协调租约与状态时间一律以数据库权威时钟和隔离纪元为准)、[P09](../DECISION-PRINCIPLES.md#p09-异步接管先有界落盘再返回成功可选下游绝不阻塞核心链路)、[P13](../DECISION-PRINCIPLES.md#p13-暂缓实施不等于决策废弃仅在明确推翻或替代时改写状态)。  
-> **状态与排期注记（暂缓非弃用）**：依据近期拍板，Issue AI 在首次公开发版准备前先从 `main` 剥离并归档至 `archive/issue-ai-analysis`（主干仅保留通用 AI 配置、自然语言查询助手与项目级 GenAI 用量/成本观测）；该决议只为聚焦核心可观测闭环发布节奏而**暂缓**，并非否定本决策的核心边界。后续重启排期时，将在「Standalone 自包含 Agent / HA 模式外部注册 Agent 进程」架构方向下重新评估并以新 ADR 演进或取代本文件中主进程内协调器的单机部署假定。
+> **状态注记（2026-12-20 重启）**：此前为聚焦发版节奏曾决定把 Issue AI 从 `main` 剥离并归档，该剥离从未执行，现已撤销；负责人决定重启并完整实现（`#369`）。本文件的持久任务、接管纪元、与错误 Inbox 隔离等核心边界继续有效；「主进程内协调器、单应用进程、缓存租约」的部署假定由 [ADR 0019](0019-issue-ai-agent-pulls-work.md) 取代：平台权威、Agent 拉取执行，单进程拓扑内嵌 Agent，`ha` 拓扑外置注册 Agent，租约只用数据库时钟。
 
 ## 背景与决策
 
@@ -22,5 +22,5 @@ Issue AI 是可选下游附加能力，不属于错误摄取、Issue 生命周�
 
 ## 后果
 
-- 发版准备阶段剥离现有实现期间，不得降低错误生命周期事件或通用 GenAI 观测能力；在重新启用前，`#369` 及相关 Issue AI 施工不得擅自按旧主进程 All-in-One 协调器假设重新引入主干。
-- 详细历史规格与方案参考保留在 [Issue AI 持久分析规格](../specs/issue-ai-analysis.md) 与 [Issue AI 持久分析计划](../plans/issue-ai-analysis.md)。
+- Issue AI 的任何失败、取消或停用都不得降低错误生命周期事件、告警分发或通用 GenAI 观测能力。
+- 详细规格与实施计划见 [Issue AI 持久分析规格](../specs/issue-ai-analysis.md) 与 [Issue AI 持久分析计划](../plans/issue-ai-analysis.md)。

@@ -17,16 +17,24 @@ _避免使用_：后端、告警引擎
 **应用副本（Application replica）**：
 一个正在运行的 lazy-observe 进程或 Pod。高可用部署中的应用副本共享一个可写的 PostgreSQL 元数据数据库。
 
-**Issue AI 协调器（Issue AI coordinator）**：
-主服务中控制持久 Issue AI 分析任务生命周期的运行时角色；一个任务的领取、执行权、上下文快照、尝试安排和最终结算都属于该角色。
-_避免使用_：Issue AI Worker、AI Provider
+**Issue AI 平台侧（Issue AI platform side）**：
+网关副本与元数据数据库中拥有 Issue AI 分析任务权威状态的部分：任务状态机、上下文快照、尝试与预算、输出契约校验、结算和读取接口都属于它。
+_避免使用_：Issue AI 协调器（旧称）、Issue AI Agent、AI Provider
 
-**Issue AI 请求 Worker（Issue AI request worker）**：
-执行一次已经确定输入和配置的模型请求并返回调用结果的运行时角色；它不拥有 Issue AI 分析任务，也不决定任务的领取、重试或终态。
-_避免使用_：Issue AI 协调器、Issue AI 分析任务、AI Provider
+**Issue AI Agent**：
+领取 Issue AI 分析任务、续租、执行一次已经固定的模型请求并提交 Provider 结果的运行时角色；它不解析输出契约，不决定重试或终态，不访问遥测存储。单进程拓扑下内嵌在应用进程里，`ha` 拓扑下是外置注册的 `lazy-observe agent` 进程。
+_避免使用_：Issue AI 请求 Worker（旧称）、Issue AI 协调器、AI Provider
+
+**Agent 端口（Agent port）**：
+平台侧向 Issue AI Agent 暴露的唯一接口：注册与心跳、领取、开始尝试、追加流事件、续租、完成尝试、释放。内嵌 Agent 在进程内调用，外置 Agent 经其 HTTP 绑定调用。
+_避免使用_：内部 API、Worker 协议
+
+**Agent Token**：
+前缀为 `loa_`、只能访问 Agent 端口的凭据，由管理员创建与吊销。
+_避免使用_：用户 API Token、项目 API Token
 
 **Issue AI 租约（Issue AI lease）**：
-一段有期限且可续期的 Issue AI Job 执行权。租约过期后 Job 可以被重新接管，但原所有者不再有权推进状态或发布结果。
+一段有期限且可续期的 Issue AI Job 执行权，期限由数据库时钟判定。租约过期后 Job 可以被重新接管，但原所有者不再有权推进状态或发布结果。
 _避免使用_：数据库锁、永久任务所有权
 
 **Issue AI 接管纪元（Issue AI claim epoch）**：

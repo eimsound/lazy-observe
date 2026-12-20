@@ -21,6 +21,7 @@ status: accepted
 | **Source Map 上传 Token** | `los_` | 接入方 CI Secret（保密） | **仅所属项目 Source Map 上传**（`POST /api/releases/:release/sourcemaps`） | 访问摄取、查询、`/mcp` 或管理 API 返回 `403 upload_only_token` |
 | **用户 API Token** | `lou_` | 本地脚本 / MCP / Grafana | **仅关联用户的有权限读取与 MCP**（配合 `X-LO-Project`，受 [ADR 0018](0018-project-scoped-access-control.md) 范围控制） | 访问摄取或 Source Map 上传返回 `403 source_map_upload_token_required` / 鉴权拒绝 |
 | **Web 登录会话** | `lss_` | HTTP-only Cookie | Web UI 读写与自观测引导（`authSessionOnly`） | 新签会话前缀故意区别于 `los_`，防混用 |
+| **Agent Token** | `loa_` | 外置 Issue AI Agent 所在主机的文件（保密） | **仅 Issue AI 的 Agent 端口**（领取、续租、提交结果；见 [ADR 0019](0019-issue-ai-agent-pulls-work.md)） | 访问其他任何路由均被拒绝；其他凭据访问 Agent 端口同样被拒绝 |
 
 - **物理分表而不靠单表 `kind` 字段**：`project_api_tokens`、`user_api_tokens` 与 `source_map_upload_tokens` 分别建表并绑定各自独立的认证器（Authenticator）。摄取路径结构上无法识别 `los_` 或 `lou_`，上传路径结构上无法识别 `lo_` 或 `lou_`，杜绝任意新查询漏写 `kind` 条件带来的提权漏洞；代价是接受 `source_map_upload_tokens` 与 `project_api_tokens` 的结构代码重复。
 - **DSN 形态兼容但能力分流**：客户端 SDK 与 Source Map 上传工具/插件均保持 `<origin>/p/<slug>@<token>` 形式，但遥测 DSN 只认 `lo_`，`los_` 专供构建期上传工具，`/mcp` 与外部仪表盘数据源只认 `lou_` + `X-LO-Project`。
