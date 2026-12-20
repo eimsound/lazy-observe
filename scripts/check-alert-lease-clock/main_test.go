@@ -3,6 +3,8 @@ package main
 import (
 	"go/parser"
 	"go/token"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -15,7 +17,8 @@ func TestCheckFile(t *testing.T) {
 	}{
 		{
 			name: "variable wrapped by clock helper",
-			body: "query := `UPDATE alert_rule_leases SET expires_at = ` + expiry + ` WHERE expires_at > CURRENT_TIMESTAMP`\n" +
+			body: "expiry, _ := s.alertLeaseExpiry(ttl)\n" +
+				"query := `UPDATE alert_rule_leases SET expires_at = ` + expiry + ` WHERE expires_at > CURRENT_TIMESTAMP`\n" +
 				"if pg { query += ` FOR UPDATE` }\n" +
 				"db.Exec(s.alertClockSQL(query))",
 		},
@@ -84,6 +87,124 @@ func TestCheckFile(t *testing.T) {
 			body: "db.Exec(s.alertClockSQL(`UPDATE platform_alert_transitions SET claim_until = datetime('now', ?) WHERE id = ?`))",
 			want: []string{"second-precision datetime('now', ...)"},
 		},
+		{
+			name: "telemetry_inbox wrapped by clock helper",
+			body: "db.Exec(s.alertClockSQL(`SELECT id FROM telemetry_inbox WHERE (status = 'pending' AND available_at <= CURRENT_TIMESTAMP) OR (status = 'processing' AND claim_until <= CURRENT_TIMESTAMP)`))",
+		},
+		{
+			name: "telemetry_inbox without clock helper",
+			body: "db.Exec(bind(d, `UPDATE telemetry_inbox SET available_at = CURRENT_TIMESTAMP WHERE id = ?`))",
+			want: []string{"reads CURRENT_TIMESTAMP without alertClockSQL"},
+		},
+		{
+			name: "telemetry_inbox second precision expiry",
+			body: "db.Exec(s.alertClockSQL(`UPDATE telemetry_inbox SET claim_until = datetime('now', ?) WHERE id = ?`))",
+			want: []string{"second-precision datetime('now', ...)"},
+		},
+		{
+			name: "telemetry_inbox bound caller timestamp on claim_until",
+			body: "db.Exec(bind(d, `SELECT id FROM telemetry_inbox WHERE status = 'processing' AND claim_until <= ?`))",
+			want: []string{"binds caller timestamp"},
+		},
+		{
+			name: "telemetry_inbox_state is not matched as telemetry_inbox",
+			body: "db.Exec(bind(d, `UPDATE telemetry_inbox_state SET retries_total = retries_total + 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1`))",
+		},
+		{
+			name: "issue_lifecycle_events wrapped by clock helper",
+			body: "db.Exec(s.alertClockSQL(`SELECT id FROM issue_lifecycle_events WHERE (status = 'pending' AND available_at <= CURRENT_TIMESTAMP) OR (status = 'processing' AND claim_until <= CURRENT_TIMESTAMP)`))",
+		},
+		{
+			name: "issue_lifecycle_events without clock helper",
+			body: "db.Exec(bind(d, `UPDATE issue_lifecycle_events SET available_at = CURRENT_TIMESTAMP WHERE id = ?`))",
+			want: []string{"reads CURRENT_TIMESTAMP without alertClockSQL"},
+		},
+		{
+			name: "issue_lifecycle_events bound caller timestamp on available_at",
+			body: "db.Exec(bind(d, `UPDATE issue_lifecycle_events SET status = 'pending', available_at = ? WHERE id = ?`))",
+			want: []string{"binds caller timestamp"},
+		},
+		{
+			name: "INSERT VALUES binding placeholder to available_at on telemetry_inbox",
+			body: "db.Exec(bind(d, `INSERT INTO telemetry_inbox(event_id, status, available_at, created_at) VALUES (?, 'pending', ?, CURRENT_TIMESTAMP)`))",
+			want: []string{
+				"INSERT binds caller timestamp to available_at",
+				"reads CURRENT_TIMESTAMP without alertClockSQL",
+			},
+		},
+		{
+			name: "INSERT VALUES binding $n placeholder to available_at on issue_lifecycle_events",
+			body: "db.Exec(s.alertClockSQL(`INSERT INTO issue_lifecycle_events(project_id, status, available_at) VALUES ($1, 'pending', $2)`))",
+			want: []string{"INSERT binds caller timestamp to available_at"},
+		},
+		{
+			name: "INSERT VALUES binding COALESCE placeholder to expires_at",
+			body: "db.Exec(s.alertClockSQL(`INSERT INTO source_map_upload_pins(token, expires_at) VALUES (?, COALESCE(?, CURRENT_TIMESTAMP))`))",
+			want: []string{"INSERT binds caller timestamp to expires_at"},
+		},
+		{
+			name: "INSERT VALUES using CURRENT_TIMESTAMP for available_at is allowed",
+			body: "db.Exec(s.alertClockSQL(`INSERT INTO telemetry_inbox(event_id, status, available_at, created_at) VALUES (?, 'pending', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`))",
+		},
+		{
+			name: "INSERT VALUES using alertLeaseExpiry wrapped in alertClockSQL is allowed",
+			body: "expiry, _ := s.alertLeaseExpiry(ttl)\n" +
+				"db.Exec(s.alertClockSQL(`INSERT INTO source_map_upload_pins(token, expires_at) VALUES (?, ` + expiry + `)`))",
+		},
+		{
+			name: "INSERT SELECT binding placeholder to expires_at",
+			body: "db.Exec(s.alertClockSQL(`INSERT INTO alert_rule_leases(rule_id, owner_id, expires_at) SELECT ?, ?, ? WHERE 1 = 1`))",
+			want: []string{"INSERT binds caller timestamp to expires_at"},
+		},
+		{
+			name: "reversed comparison placeholder >= claim_until",
+			body: "db.Exec(bind(d, `SELECT id FROM telemetry_inbox WHERE status = 'processing' AND ? >= claim_until`))",
+			want: []string{"binds caller timestamp"},
+		},
+		{
+			name: "reversed comparison $1 >= aliased claim_until",
+			body: "db.Exec(bind(d, `SELECT id FROM platform_alert_transitions AS tr WHERE $1 >= tr.claim_until`))",
+			want: []string{"binds caller timestamp"},
+		},
+		{
+			name: "dollar placeholder assignment claim_until = $1",
+			body: "db.Exec(bind(d, `UPDATE issue_lifecycle_events SET claim_until = $1 WHERE id = $2`))",
+			want: []string{"binds caller timestamp"},
+		},
+		{
+			name: "COALESCE wrapping placeholder assigned to claim_until",
+			body: "db.Exec(s.alertClockSQL(`UPDATE telemetry_inbox SET claim_until = COALESCE(?, CURRENT_TIMESTAMP) WHERE id = ?`))",
+			want: []string{"binds caller timestamp"},
+		},
+		{
+			name: "COALESCE wrapping placeholder and claim_until in WHERE",
+			body: "db.Exec(s.alertClockSQL(`SELECT id FROM telemetry_inbox WHERE COALESCE(claim_until, ?) <= CURRENT_TIMESTAMP`))",
+			want: []string{"binds caller timestamp"},
+		},
+		{
+			name: "alertLeaseExpiry fragment passed directly to bind without alertClockSQL",
+			body: "expiry, _ := s.alertLeaseExpiry(ttl)\n" +
+				"db.Exec(bind(d, `INSERT INTO source_map_upload_pins(token, expires_at) VALUES (?, ` + expiry + `)`))",
+			want: []string{"query using alertLeaseExpiry is not wrapped in alertClockSQL"},
+		},
+		{
+			name: "alertLeaseExpiry variable assigned to query then bound without alertClockSQL",
+			body: "expiry, _ := s.alertLeaseExpiry(ttl)\n" +
+				"query := `UPDATE telemetry_inbox SET claim_until = ` + expiry + ` WHERE id = ?`\n" +
+				"db.Exec(bind(d, query))",
+			want: []string{"holds a query using alertLeaseExpiry but is used without alertClockSQL"},
+		},
+		{
+			name: "alertLeaseExpiry formatted with fmt.Sprintf then bound without alertClockSQL",
+			body: "expiry, _ := s.alertLeaseExpiry(ttl)\n" +
+				"db.Exec(bind(d, fmt.Sprintf(`UPDATE telemetry_inbox SET claim_until = %s WHERE id = ?`, expiry)))",
+			want: []string{"alertLeaseExpiry result \"expiry\" formatted into query without alertClockSQL"},
+		},
+		{
+			name: "SetDatabaseClockForTest called from non-test code is rejected",
+			body: "s.SetDatabaseClockForTest(nil)",
+			want: []string{"SetDatabaseClockForTest is test-only"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -115,5 +236,52 @@ func TestPackageLevelQueryMustBeWrapped(t *testing.T) {
 	}
 	if got := checkFile(fset, file); len(got) != 1 {
 		t.Fatalf("violations = %v, want one", got)
+	}
+}
+
+func TestSetDatabaseClockForTestDefinitionAllowedButNonTestReferencesRejected(t *testing.T) {
+	root := t.TempDir()
+	metaDir := filepath.Join(root, "internal", "meta")
+	otherDir := filepath.Join(root, "internal", "errortrack")
+	if err := os.MkdirAll(metaDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(otherDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Definition in internal/meta/alert_engine.go is allowed.
+	defSrc := "package meta\nimport \"time\"\ntype Store struct{}\nfunc (s *Store) SetDatabaseClockForTest(now func() time.Time) {}\n"
+	if err := os.WriteFile(filepath.Join(metaDir, "alert_engine.go"), []byte(defSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Reference from a _test.go file is allowed.
+	testSrc := "package errortrack_test\nfunc helper(s interface{ SetDatabaseClockForTest(func()) }) { s.SetDatabaseClockForTest(nil) }\n"
+	if err := os.WriteFile(filepath.Join(otherDir, "inbox_test.go"), []byte(testSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := checkDir(metaDir); err != nil || len(got) != 0 {
+		t.Fatalf("checkDir on definition-only dir = (%v, %v), want zero violations", got, err)
+	}
+	if got, err := checkTreeTestClockHook(
+		[]string{filepath.Join(root, "internal")},
+		metaDir,
+	); err != nil ||
+		len(got) != 0 {
+		t.Fatalf("checkTreeTestClockHook with only _test.go reference = (%v, %v), want zero violations", got, err)
+	}
+
+	// Reference from a non-test file in another package is rejected.
+	prodSrc := "package errortrack\nfunc bad(s interface{ SetDatabaseClockForTest(func()) }) { s.SetDatabaseClockForTest(nil) }\n"
+	if err := os.WriteFile(filepath.Join(otherDir, "bad.go"), []byte(prodSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := checkTreeTestClockHook([]string{filepath.Join(root, "internal")}, metaDir)
+	if err != nil {
+		t.Fatalf("checkTreeTestClockHook: %v", err)
+	}
+	if len(got) == 0 || !strings.Contains(got[0].message, "SetDatabaseClockForTest is test-only") {
+		t.Fatalf("expected violation for non-test SetDatabaseClockForTest reference, got %v", got)
 	}
 }

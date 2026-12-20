@@ -116,6 +116,11 @@ func TestInboxCapacityNeverEvictsAcceptedWork(t *testing.T) {
 func TestInboxClaimExpiresAndResumes(t *testing.T) {
 	store, project := newInboxTestStore(t, "claim")
 	now := time.Now().UTC().Truncate(time.Millisecond)
+	var dbNow atomic.Int64
+	dbNow.Store(now.UnixNano())
+	store.SetDatabaseClockForTest(func() time.Time { return time.Unix(0, dbNow.Load()).UTC() })
+	t.Cleanup(func() { store.SetDatabaseClockForTest(nil) })
+
 	event := inboxEvent("claim-event")
 	payload, _ := json.Marshal(event.Event)
 	if err := store.AcceptErrorEvents(context.Background(), []errortrack.InboxEntry{{
@@ -124,21 +129,22 @@ func TestInboxClaimExpiresAndResumes(t *testing.T) {
 	}}, errortrack.InboxCapacity{MaxItems: 10, MaxBytes: 1 << 20}); err != nil {
 		t.Fatal(err)
 	}
-	first, err := store.ClaimErrorEvents(context.Background(), "worker-a", 1, now, time.Second)
+	first, err := store.ClaimErrorEvents(context.Background(), "worker-a", 1, time.Second)
 	if err != nil || len(first) != 1 || first[0].Attempts != 1 {
 		t.Fatalf("first claim=%#v err=%v", first, err)
 	}
+	dbNow.Store(now.Add(time.Second - time.Millisecond).UnixNano())
 	early, err := store.ClaimErrorEvents(
 		context.Background(),
 		"worker-b",
 		1,
-		now.Add(time.Second-time.Millisecond),
 		time.Second,
 	)
 	if err != nil || len(early) != 0 {
 		t.Fatalf("early claim=%#v err=%v", early, err)
 	}
-	recovered, err := store.ClaimErrorEvents(context.Background(), "worker-b", 1, now.Add(time.Second), time.Second)
+	dbNow.Store(now.Add(time.Second).UnixNano())
+	recovered, err := store.ClaimErrorEvents(context.Background(), "worker-b", 1, time.Second)
 	if err != nil || len(recovered) != 1 || recovered[0].ID != first[0].ID || recovered[0].Attempts != 2 {
 		t.Fatalf("recovered claim=%#v err=%v", recovered, err)
 	}
@@ -541,7 +547,7 @@ func TestInboxCloseStopsRemainingClaimedBatchAndReleasesItems(t *testing.T) {
 	}
 	// All 3 items must be released back to pending so a new worker can claim
 	// them immediately without waiting for ClaimTTL.
-	claimed, err := store.ClaimErrorEvents(context.Background(), "next-worker", 10, time.Now().UTC(), time.Minute)
+	claimed, err := store.ClaimErrorEvents(context.Background(), "next-worker", 10, time.Minute)
 	if err != nil || len(claimed) != 3 {
 		t.Fatalf("expected 3 immediately claimable items after shutdown release, got %d err=%v", len(claimed), err)
 	}
@@ -549,6 +555,11 @@ func TestInboxCloseStopsRemainingClaimedBatchAndReleasesItems(t *testing.T) {
 
 func TestInboxLogsWarningOnClaimLost(t *testing.T) {
 	store, project := newInboxTestStore(t, "claim-lost-log")
+	var dbNow atomic.Int64
+	dbNow.Store(time.Now().UTC().Truncate(time.Millisecond).UnixNano())
+	store.SetDatabaseClockForTest(func() time.Time { return time.Unix(0, dbNow.Load()).UTC() })
+	t.Cleanup(func() { store.SetDatabaseClockForTest(nil) })
+
 	var logBuf bytes.Buffer
 	var logMu sync.Mutex
 	logger := slog.New(slog.NewTextHandler(&lockedWriter{mu: &logMu, buf: &logBuf}, nil))
@@ -576,12 +587,12 @@ func TestInboxLogsWarningOnClaimLost(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("replica-a did not claim event")
 	}
-	// Replica B steals the expired lease while replica-a is blocked in writer.
+	// Advance DB clock past replica-a's lease so Replica B steals it while replica-a is blocked in writer.
+	dbNow.Add(int64(time.Second))
 	recovered, err := store.ClaimErrorEvents(
 		context.Background(),
 		"replica-b",
 		1,
-		time.Now().UTC().Add(time.Second),
 		time.Minute,
 	)
 	if err != nil || len(recovered) != 1 || recovered[0].ClaimEpoch != 2 {
@@ -753,11 +764,10 @@ func (s *batchLifecycleSpyStore) ClaimIssueLifecycleEvents(
 	ctx context.Context,
 	owner string,
 	limit int,
-	now time.Time,
 	ttl time.Duration,
 ) ([]errortrack.LifecycleEvent, error) {
 	s.claimLifecycleCalls.Add(1)
-	events, err := s.Store.ClaimIssueLifecycleEvents(ctx, owner, limit, now, ttl)
+	events, err := s.Store.ClaimIssueLifecycleEvents(ctx, owner, limit, ttl)
 	if s.claimLifecycleCh != nil {
 		select {
 		case s.claimLifecycleCh <- struct{}{}:
@@ -988,6 +998,11 @@ func TestInboxBatchPartialClaimLostLogsWarnAndCompletesValid(t *testing.T) {
 	var logMu sync.Mutex
 	logger := slog.New(slog.NewTextHandler(&lockedWriter{mu: &logMu, buf: &logBuf}, nil))
 	fixedNow := time.Date(2026, 11, 23, 2, 0, 0, 0, time.UTC)
+	var dbNow atomic.Int64
+	dbNow.Store(fixedNow.UnixNano())
+	store.SetDatabaseClockForTest(func() time.Time { return time.Unix(0, dbNow.Load()).UTC() })
+	t.Cleanup(func() { store.SetDatabaseClockForTest(nil) })
+
 	writer := &blockingBatchWriter{started: make(chan struct{}, 1), release: make(chan struct{})}
 	var onEventCalls atomic.Int64
 
@@ -1020,12 +1035,12 @@ func TestInboxBatchPartialClaimLostLogsWarnAndCompletesValid(t *testing.T) {
 		t.Fatal("batch writer was not invoked")
 	}
 
-	// Replica B steals ONLY the first item while replica-a is blocked in writer.
+	// Advance DB clock past replica-a's lease so Replica B steals ONLY the first item while replica-a is blocked in writer.
+	dbNow.Store(fixedNow.Add(2 * time.Minute).UnixNano())
 	stolen, err := store.ClaimErrorEvents(
 		context.Background(),
 		"replica-b",
 		1,
-		fixedNow.Add(2*time.Minute),
 		time.Minute,
 	)
 	if err != nil || len(stolen) != 1 || stolen[0].EventID != "partial-1" {
@@ -1145,7 +1160,6 @@ func TestInboxSkipsSymbolicationWhenRemainingLeaseIsLow(t *testing.T) {
 		context.Background(),
 		"next-worker",
 		10,
-		start.Add(58*time.Second),
 		time.Minute,
 	)
 	if err != nil || len(claimed) != 1 || claimed[0].EventID != "lease-2" || claimed[0].Attempts != 1 {
@@ -1364,4 +1378,606 @@ func TestInboxRecordsErrorOccurrencesOncePerBatchAndLogsFailure(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInboxHostClockSkewCannotStealUnexpiredClaim(t *testing.T) {
+	store, project := newInboxTestStore(t, "skew-no-steal")
+	baseNow := time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC)
+	var dbNow atomic.Int64
+	dbNow.Store(baseNow.UnixNano())
+	store.SetDatabaseClockForTest(func() time.Time { return time.Unix(0, dbNow.Load()).UTC() })
+	t.Cleanup(func() { store.SetDatabaseClockForTest(nil) })
+
+	writerA := &inboxTestWriter{started: make(chan struct{}, 1), release: make(chan struct{})}
+	writerB := &inboxTestWriter{}
+	writerC := &inboxTestWriter{}
+	var releaseAOnce sync.Once
+	releaseA := func() { releaseAOnce.Do(func() { close(writerA.release) }) }
+
+	// Replica A has a database-aligned host clock and holds an unexpired 1m lease.
+	replicaA, err := errortrack.NewInbox(store, writerA, errortrack.InboxOptions{
+		Owner:        "replica-a",
+		Now:          func() time.Time { return baseNow },
+		ClaimTTL:     time.Minute,
+		PollInterval: 5 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		releaseA()
+		_ = replicaA.Close(context.Background())
+	}()
+
+	if err := replicaA.Accept(
+		context.Background(),
+		project,
+		[]errortrack.AcceptedEvent{inboxEvent("skew-ev-1")},
+	); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-writerA.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("replica-a failed to claim/write its event")
+	}
+
+	// Replica B's host clock is 10 minutes ahead; Replica C's host clock is 10 minutes behind.
+	// Neither replica may steal replica-a's unexpired 1-minute claim.
+	replicaB, err := errortrack.NewInbox(store, writerB, errortrack.InboxOptions{
+		Owner:        "replica-b-ahead",
+		Now:          func() time.Time { return baseNow.Add(10 * time.Minute) },
+		ClaimTTL:     time.Minute,
+		PollInterval: 5 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = replicaB.Close(context.Background()) }()
+
+	replicaC, err := errortrack.NewInbox(store, writerC, errortrack.InboxOptions{
+		Owner:        "replica-c-behind",
+		Now:          func() time.Time { return baseNow.Add(-10 * time.Minute) },
+		ClaimTTL:     time.Minute,
+		PollInterval: 5 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = replicaC.Close(context.Background()) }()
+
+	// Advance DB clock to 1ms before lease expiry: still no takeover.
+	dbNow.Store(baseNow.Add(time.Minute - time.Millisecond).UnixNano())
+	time.Sleep(50 * time.Millisecond)
+	if calls := writerB.calls.Load(); calls != 0 {
+		t.Fatalf("replica-b with +10m host clock skew stole unexpired claim (writer calls=%d)", calls)
+	}
+	if calls := writerC.calls.Load(); calls != 0 {
+		t.Fatalf("replica-c with -10m host clock skew stole unexpired claim (writer calls=%d)", calls)
+	}
+
+	// Advance DB clock past lease expiry: one of the other replicas now takes over and completes the item.
+	dbNow.Store(baseNow.Add(time.Minute).UnixNano())
+	waitInbox(t, replicaB, func(d errortrack.InboxDiagnostics) bool { return d.ActiveItems == 0 })
+	if writerB.calls.Load()+writerC.calls.Load() != 1 {
+		t.Fatalf("expected exactly 1 takeover write after DB lease expiry, got b=%d c=%d",
+			writerB.calls.Load(), writerC.calls.Load())
+	}
+}
+
+type retryLifecycleNotifyStore struct {
+	*meta.Store
+	retried chan struct{}
+}
+
+func (s *retryLifecycleNotifyStore) RetryIssueLifecycleEvent(
+	ctx context.Context,
+	id int64,
+	owner string,
+	claimEpoch int64,
+	retryAfter time.Duration,
+	reason string,
+) error {
+	err := s.Store.RetryIssueLifecycleEvent(ctx, id, owner, claimEpoch, retryAfter, reason)
+	select {
+	case s.retried <- struct{}{}:
+	default:
+	}
+	return err
+}
+
+func TestInboxLifecycleHostClockSkewAndRetryBackoffUseDatabaseClock(t *testing.T) {
+	store, project := newInboxTestStore(t, "skew-lifecycle")
+	baseNow := time.Date(2026, 11, 24, 11, 0, 0, 0, time.UTC)
+	var dbNow atomic.Int64
+	dbNow.Store(baseNow.UnixNano())
+	store.SetDatabaseClockForTest(func() time.Time { return time.Unix(0, dbNow.Load()).UTC() })
+	t.Cleanup(func() { store.SetDatabaseClockForTest(nil) })
+
+	// Seed a durable issue_lifecycle_events row using a DB-aligned host clock
+	// and no OnChange callback.
+	seeder, err := errortrack.NewInbox(store, &inboxTestWriter{}, errortrack.InboxOptions{
+		Owner:        "seeder",
+		Now:          func() time.Time { return baseNow },
+		ClaimTTL:     time.Minute,
+		PollInterval: 5 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := seeder.Accept(
+		context.Background(),
+		project,
+		[]errortrack.AcceptedEvent{inboxEvent("lc-skew-1")},
+	); err != nil {
+		t.Fatal(err)
+	}
+	waitInbox(t, seeder, func(d errortrack.InboxDiagnostics) bool { return d.ActiveItems == 0 })
+	if err := seeder.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Replica A (DB-aligned host clock) claims the lifecycle event and blocks in OnChange.
+	startedA := make(chan struct{}, 1)
+	releaseA := make(chan struct{})
+	retriedB := make(chan struct{}, 1)
+	var releaseAOnce sync.Once
+	closeA := func() { releaseAOnce.Do(func() { close(releaseA) }) }
+	var callsB, callsC atomic.Int64
+
+	dispatcherA, err := errortrack.NewInbox(store, &inboxTestWriter{}, errortrack.InboxOptions{
+		Owner:        "lc-a",
+		Now:          func() time.Time { return baseNow },
+		ClaimTTL:     time.Minute,
+		PollInterval: time.Hour,
+		OnChange: func(ctx context.Context, _ errortrack.IssueChange) error {
+			select {
+			case startedA <- struct{}{}:
+			default:
+			}
+			select {
+			case <-releaseA:
+				return errors.New("transient alert failure")
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		closeA()
+		_ = dispatcherA.Close(context.Background())
+	}()
+
+	select {
+	case <-startedA:
+	case <-time.After(2 * time.Second):
+		t.Fatal("dispatcher-a did not claim its lifecycle event")
+	}
+
+	// Competing skewed replicas (+10m ahead and -10m behind) cannot steal the unexpired lease.
+	dispatcherB, err := errortrack.NewInbox(
+		&retryLifecycleNotifyStore{Store: store, retried: retriedB},
+		&inboxTestWriter{},
+		errortrack.InboxOptions{
+			Owner:        "lc-b-ahead",
+			Now:          func() time.Time { return baseNow.Add(10 * time.Minute) },
+			ClaimTTL:     time.Minute,
+			RetryInitial: 30 * time.Second,
+			RetryCap:     30 * time.Second,
+			PollInterval: 5 * time.Millisecond,
+			OnChange: func(_ context.Context, _ errortrack.IssueChange) error {
+				callsB.Add(1)
+				return errors.New("transient alert failure")
+			},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dispatcherB.Close(context.Background()) }()
+
+	dispatcherC, err := errortrack.NewInbox(store, &inboxTestWriter{}, errortrack.InboxOptions{
+		Owner:        "lc-c-behind",
+		Now:          func() time.Time { return baseNow.Add(-10 * time.Minute) },
+		ClaimTTL:     time.Minute,
+		PollInterval: 5 * time.Millisecond,
+		OnChange: func(_ context.Context, _ errortrack.IssueChange) error {
+			callsC.Add(1)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dispatcherC.Close(context.Background()) }()
+
+	dbNow.Store(baseNow.Add(time.Minute - time.Millisecond).UnixNano())
+	time.Sleep(50 * time.Millisecond)
+	if callsB.Load() != 0 || callsC.Load() != 0 {
+		t.Fatalf("skewed lifecycle dispatchers stole unexpired claim: b=%d c=%d", callsB.Load(), callsC.Load())
+	}
+
+	// Stop C so B (+10m host clock) deterministically takes over once the DB clock
+	// reaches lease expiry, fails with a transient error, and persists a 30s retry
+	// backoff that must be measured from the DB clock (baseNow+1m), not B's +10m host clock.
+	_ = dispatcherC.Close(context.Background())
+	dbNow.Store(baseNow.Add(time.Minute).UnixNano())
+	select {
+	case <-retriedB:
+	case <-time.After(2 * time.Second):
+		t.Fatal("dispatcher-b did not take over and persist lifecycle retry after DB lease expiry")
+	}
+	if callsB.Load() != 1 {
+		t.Fatalf("expected exactly 1 takeover dispatch by lc-b-ahead, got %d", callsB.Load())
+	}
+	if err := dispatcherB.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	closeA()
+	if err := dispatcherA.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	dbNow.Store(baseNow.Add(time.Minute + 30*time.Second - time.Millisecond).UnixNano())
+	early, err := store.ClaimIssueLifecycleEvents(context.Background(), "probe", 10, time.Minute)
+	if err != nil || len(early) != 0 {
+		t.Fatalf("lifecycle retry became claimable before DB backoff elapsed: %#v err=%v", early, err)
+	}
+	dbNow.Store(baseNow.Add(time.Minute + 30*time.Second).UnixNano())
+	due, err := store.ClaimIssueLifecycleEvents(context.Background(), "probe", 10, time.Minute)
+	if err != nil || len(due) != 1 {
+		t.Fatalf("lifecycle retry not claimable at DB clock + 30s: %#v err=%v", due, err)
+	}
+}
+
+type zeroClaimUntilStore struct {
+	*meta.Store
+}
+
+func (s *zeroClaimUntilStore) ClaimErrorEvents(
+	ctx context.Context,
+	owner string,
+	limit int,
+	ttl time.Duration,
+) ([]errortrack.InboxItem, error) {
+	items, err := s.Store.ClaimErrorEvents(ctx, owner, limit, ttl)
+	for idx := range items {
+		items[idx].ClaimUntil = time.Time{}
+	}
+	return items, err
+}
+
+func (s *zeroClaimUntilStore) ClaimIssueLifecycleEvents(
+	ctx context.Context,
+	owner string,
+	limit int,
+	ttl time.Duration,
+) ([]errortrack.LifecycleEvent, error) {
+	events, err := s.Store.ClaimIssueLifecycleEvents(ctx, owner, limit, ttl)
+	for idx := range events {
+		events[idx].ClaimUntil = time.Time{}
+	}
+	return events, err
+}
+
+func TestInboxRetryBackoffAndLocalExpiryIgnoreHostDBSkew(t *testing.T) {
+	t.Run("holder with +10m host clock ahead does not drop its own claim", func(t *testing.T) {
+		store, project := newInboxTestStore(t, "skew-holder-ahead")
+		baseNow := time.Date(2026, 11, 24, 12, 30, 0, 0, time.UTC)
+		store.SetDatabaseClockForTest(func() time.Time { return baseNow })
+		t.Cleanup(func() { store.SetDatabaseClockForTest(nil) })
+
+		var logBuf bytes.Buffer
+		var logMu sync.Mutex
+		logger := slog.New(slog.NewTextHandler(&lockedWriter{mu: &logMu, buf: &logBuf}, nil))
+		var hostNanos atomic.Int64
+		hostNanos.Store(baseNow.Add(10 * time.Minute).UnixNano())
+		sym := &clockAdvancingSymbolicator{now: &hostNanos, step: 0}
+		writer := &inboxTestWriter{}
+		dispatched := make(chan errortrack.IssueChange, 1)
+
+		inbox, err := errortrack.NewInbox(store, writer, errortrack.InboxOptions{
+			Owner:        "replica-ahead",
+			Logger:       logger,
+			Now:          func() time.Time { return time.Unix(0, hostNanos.Load()).UTC() },
+			Symbolicator: sym,
+			ClaimTTL:     time.Minute,
+			PollInterval: 5 * time.Millisecond,
+			OnChange: func(_ context.Context, change errortrack.IssueChange) error {
+				select {
+				case dispatched <- change:
+				default:
+				}
+				return nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = inbox.Close(context.Background()) }()
+
+		if err := inbox.Accept(
+			context.Background(),
+			project,
+			[]errortrack.AcceptedEvent{inboxEvent("ahead-holder-1")},
+		); err != nil {
+			t.Fatal(err)
+		}
+		waitInbox(t, inbox, func(d errortrack.InboxDiagnostics) bool { return d.ActiveItems == 0 })
+		select {
+		case <-dispatched:
+		case <-time.After(2 * time.Second):
+			t.Fatal("replica with +10m host clock dropped its own lifecycle claim")
+		}
+		if err := inbox.Close(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if sym.calls.Load() != 1 || writer.calls.Load() != 1 {
+			t.Fatalf("expected 1 symbolication and 1 write, got sym=%d writer=%d",
+				sym.calls.Load(), writer.calls.Load())
+		}
+		logMu.Lock()
+		logged := logBuf.String()
+		logMu.Unlock()
+		if strings.Contains(logged, "claim lease expired") || strings.Contains(logged, "insufficient remaining lease") {
+			t.Fatalf("ahead holder unexpectedly treated its fresh claim as expired:\n%s", logged)
+		}
+	})
+
+	t.Run("error inbox retry backoff uses database clock despite +10m host skew", func(t *testing.T) {
+		store, project := newInboxTestStore(t, "skew-retry-backoff")
+		baseNow := time.Date(2026, 11, 24, 13, 0, 0, 0, time.UTC)
+		var dbNow atomic.Int64
+		dbNow.Store(baseNow.UnixNano())
+		store.SetDatabaseClockForTest(func() time.Time { return time.Unix(0, dbNow.Load()).UTC() })
+		t.Cleanup(func() { store.SetDatabaseClockForTest(nil) })
+
+		writer := &inboxTestWriter{fail: true}
+		inbox, err := errortrack.NewInbox(store, writer, errortrack.InboxOptions{
+			Owner:        "replica-retry-ahead",
+			Now:          func() time.Time { return baseNow.Add(10 * time.Minute) },
+			ClaimTTL:     time.Minute,
+			MaxAttempts:  5,
+			RetryInitial: 30 * time.Second,
+			RetryCap:     30 * time.Second,
+			PollInterval: time.Hour,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := inbox.Accept(
+			context.Background(),
+			project,
+			[]errortrack.AcceptedEvent{inboxEvent("retry-skew-1")},
+		); err != nil {
+			t.Fatal(err)
+		}
+		waitInbox(t, inbox, func(d errortrack.InboxDiagnostics) bool { return d.RetriesTotal == 1 })
+		if err := inbox.Close(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+
+		// Backoff must be measured from baseNow (DB clock), not baseNow+10m (host clock).
+		dbNow.Store(baseNow.Add(30*time.Second - time.Millisecond).UnixNano())
+		early, err := store.ClaimErrorEvents(context.Background(), "probe", 10, time.Minute)
+		if err != nil || len(early) != 0 {
+			t.Fatalf("early claim at DB delay-1ms=%#v err=%v", early, err)
+		}
+		dbNow.Store(baseNow.Add(30 * time.Second).UnixNano())
+		due, err := store.ClaimErrorEvents(context.Background(), "probe", 10, time.Minute)
+		if err != nil || len(due) != 1 || due[0].EventID != "retry-skew-1" {
+			t.Fatalf("due claim at DB delay=%#v err=%v", due, err)
+		}
+	})
+
+	t.Run("local lease expiry still fires when host clock lags DB clock by 10m", func(t *testing.T) {
+		store, project := newInboxTestStore(t, "skew-local-expiry")
+		dbTime := time.Date(2026, 11, 24, 14, 0, 0, 0, time.UTC)
+		store.SetDatabaseClockForTest(func() time.Time { return dbTime })
+		t.Cleanup(func() { store.SetDatabaseClockForTest(nil) })
+
+		var logBuf bytes.Buffer
+		var logMu sync.Mutex
+		logger := slog.New(slog.NewTextHandler(&lockedWriter{mu: &logMu, buf: &logBuf}, nil))
+
+		// Host clock is 10 minutes behind DB clock; item 1 symbolication consumes
+		// the full 1-minute ClaimTTL locally. Item 2 must be skipped locally even
+		// though hostNow (dbTime - 9m) is still well before db ClaimUntil (dbTime + 1m).
+		var hostNanos atomic.Int64
+		hostNanos.Store(dbTime.Add(-10 * time.Minute).UnixNano())
+		sym := &clockAdvancingSymbolicator{now: &hostNanos, step: time.Minute}
+		writer := &inboxTestWriter{}
+
+		inbox, err := errortrack.NewInbox(store, writer, errortrack.InboxOptions{
+			Owner:        "replica-behind",
+			Logger:       logger,
+			Now:          func() time.Time { return time.Unix(0, hostNanos.Load()).UTC() },
+			Symbolicator: sym,
+			ClaimTTL:     time.Minute,
+			PollInterval: time.Hour,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = inbox.Close(context.Background()) }()
+
+		if err := inbox.Accept(context.Background(), project, []errortrack.AcceptedEvent{
+			inboxEvent("local-exp-1"),
+			inboxEvent("local-exp-2"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			logMu.Lock()
+			logged := logBuf.String()
+			logMu.Unlock()
+			if strings.Contains(logged, "skip error Inbox item after claim lease expired") {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if err := inbox.Close(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if sym.calls.Load() != 1 || writer.calls.Load() != 0 {
+			t.Fatalf("expected item 1 symbolicated and both skipped after full lease elapsed, got sym=%d writer=%d",
+				sym.calls.Load(), writer.calls.Load())
+		}
+		logMu.Lock()
+		logged := logBuf.String()
+		logMu.Unlock()
+		if !strings.Contains(logged, "skip error Inbox item after claim lease expired") {
+			t.Fatalf("expected local lease expiry warning log, got: %s", logged)
+		}
+	})
+
+	t.Run("store omitting claim metadata cannot disable local lease expiry check", func(t *testing.T) {
+		baseStore, project := newInboxTestStore(t, "zero-claim-meta-local-expiry")
+		wrapped := &zeroClaimUntilStore{Store: baseStore}
+		dbTime := time.Date(2026, 11, 24, 15, 0, 0, 0, time.UTC)
+		baseStore.SetDatabaseClockForTest(func() time.Time { return dbTime })
+		t.Cleanup(func() { baseStore.SetDatabaseClockForTest(nil) })
+
+		var logBuf bytes.Buffer
+		var logMu sync.Mutex
+		logger := slog.New(slog.NewTextHandler(&lockedWriter{mu: &logMu, buf: &logBuf}, nil))
+
+		var hostNanos atomic.Int64
+		hostNanos.Store(dbTime.UnixNano())
+		sym := &clockAdvancingSymbolicator{now: &hostNanos, step: time.Minute}
+		writer := &inboxTestWriter{}
+
+		inbox, err := errortrack.NewInbox(wrapped, writer, errortrack.InboxOptions{
+			Owner:        "replica-zero-meta",
+			Logger:       logger,
+			Now:          func() time.Time { return time.Unix(0, hostNanos.Load()).UTC() },
+			Symbolicator: sym,
+			ClaimTTL:     time.Minute,
+			PollInterval: time.Hour,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = inbox.Close(context.Background()) }()
+
+		if err := inbox.Accept(context.Background(), project, []errortrack.AcceptedEvent{
+			inboxEvent("zero-meta-1"),
+			inboxEvent("zero-meta-2"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			logMu.Lock()
+			logged := logBuf.String()
+			logMu.Unlock()
+			if strings.Contains(logged, "skip error Inbox item after claim lease expired") {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if err := inbox.Close(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if sym.calls.Load() != 1 || writer.calls.Load() != 0 {
+			t.Fatalf("expected local expiry enforced from worker ClaimTTL, got sym=%d writer=%d",
+				sym.calls.Load(), writer.calls.Load())
+		}
+		logMu.Lock()
+		logged := logBuf.String()
+		logMu.Unlock()
+		if !strings.Contains(logged, "skip error Inbox item after claim lease expired") {
+			t.Fatalf("expected local lease expiry warning log, got: %s", logged)
+		}
+
+		// Also verify lifecycle dispatch enforces worker ClaimTTL when ClaimUntil is zeroed.
+		seeder, err := errortrack.NewInbox(baseStore, &inboxTestWriter{}, errortrack.InboxOptions{
+			Owner:        "lc-zero-meta-seeder",
+			Now:          func() time.Time { return dbTime },
+			ClaimTTL:     time.Minute,
+			PollInterval: 5 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Use distinct event types so two separate Issues (and two lifecycle events) are created.
+		ev1 := inboxEvent("lc-zero-meta-1")
+		ev1.Event.Exception.Type = "ZeroMetaErrorA"
+		ev1.Raw, _ = json.Marshal(ev1.Event)
+		ev2 := inboxEvent("lc-zero-meta-2")
+		ev2.Event.Exception.Type = "ZeroMetaErrorB"
+		ev2.Raw, _ = json.Marshal(ev2.Event)
+		if err := seeder.Accept(context.Background(), project, []errortrack.AcceptedEvent{ev1, ev2}); err != nil {
+			t.Fatal(err)
+		}
+		// Advance DB clock so the previous two unprocessed items are not blocking seeder; just wait for our 2 events.
+		deadline = time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			issues, err := baseStore.ListIssues(context.Background(), project.ID, meta.IssueListOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(issues) >= 2 {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if err := seeder.Close(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+
+		var lcLogBuf bytes.Buffer
+		var lcLogMu sync.Mutex
+		lcLogger := slog.New(slog.NewTextHandler(&lockedWriter{mu: &lcLogMu, buf: &lcLogBuf}, nil))
+		var lcHostNanos atomic.Int64
+		lcHostNanos.Store(dbTime.UnixNano())
+		var lcCalls atomic.Int64
+
+		lcInbox, err := errortrack.NewInbox(wrapped, &inboxTestWriter{}, errortrack.InboxOptions{
+			Owner:        "lc-replica-zero-meta",
+			Logger:       lcLogger,
+			Now:          func() time.Time { return time.Unix(0, lcHostNanos.Load()).UTC() },
+			ClaimTTL:     time.Minute,
+			PollInterval: time.Hour,
+			OnChange: func(_ context.Context, _ errortrack.IssueChange) error {
+				if lcCalls.Add(1) == 1 {
+					lcHostNanos.Add(int64(time.Minute))
+				}
+				return nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = lcInbox.Close(context.Background()) }()
+
+		deadline = time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			lcLogMu.Lock()
+			logged := lcLogBuf.String()
+			lcLogMu.Unlock()
+			if strings.Contains(logged, "skip issue lifecycle event after claim lease expired") {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if err := lcInbox.Close(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if lcCalls.Load() != 1 {
+			t.Fatalf("expected 1 lifecycle dispatch before local expiry skipped the 2nd, got %d", lcCalls.Load())
+		}
+		lcLogMu.Lock()
+		lcLogged := lcLogBuf.String()
+		lcLogMu.Unlock()
+		if !strings.Contains(lcLogged, "skip issue lifecycle event after claim lease expired") {
+			t.Fatalf("expected lifecycle local lease expiry warning log, got: %s", lcLogged)
+		}
+	})
 }

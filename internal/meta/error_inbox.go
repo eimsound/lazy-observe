@@ -205,10 +205,10 @@ func (s *Store) AcceptErrorEvents(
 	snapshots := make(map[string]string)
 	var insertedCount int
 	var insertedBytes int64
-	insertQuery := bind(s.dialect, `INSERT INTO telemetry_inbox(
+	insertQuery := s.alertClockSQL(`INSERT INTO telemetry_inbox(
 		event_id, canonical_digest, payload, payload_bytes, occurred_at, accepted_at, source_map_snapshot,
 		status, available_at, claim_owner, claim_epoch, attempts, last_error, outcome, created_at, updated_at, project_id
-	) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, '', 0, 0, '', '', ?, ?, ?)
+	) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', CURRENT_TIMESTAMP, '', 0, 0, '', '', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?)
 	ON CONFLICT(project_id, event_id) DO NOTHING
 	RETURNING id`)
 	digestQuery := bind(
@@ -237,9 +237,6 @@ func (s *Store) AcceptErrorEvents(
 			entry.OccurredAt.UTC(),
 			entry.AcceptedAt.UTC(),
 			snapshot,
-			entry.AcceptedAt.UTC(),
-			entry.AcceptedAt.UTC(),
-			entry.AcceptedAt.UTC(),
 			entry.ProjectID,
 		).Scan(&insertedID)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -338,37 +335,35 @@ func (s *Store) ClaimErrorEvents(
 	ctx context.Context,
 	owner string,
 	limit int,
-	now time.Time,
 	ttl time.Duration,
 ) ([]errortrack.InboxItem, error) {
-	if owner == "" || limit <= 0 || now.IsZero() || ttl <= 0 {
-		return nil, fmt.Errorf("%w: owner, limit, current time, and TTL are required", errortrack.ErrInvalid)
+	if owner == "" || limit <= 0 || ttl <= 0 {
+		return nil, fmt.Errorf("%w: owner, limit, and TTL are required", errortrack.ErrInvalid)
 	}
 	if limit > 100 {
 		limit = 100
 	}
 	if s.dialect == dialect.Postgres {
-		return s.claimPostgresErrorEvents(ctx, owner, limit, now.UTC(), ttl)
+		return s.claimPostgresErrorEvents(ctx, owner, limit, ttl)
 	}
-	return s.claimSQLiteErrorEvents(ctx, owner, limit, now.UTC(), ttl)
+	return s.claimSQLiteErrorEvents(ctx, owner, limit, ttl)
 }
 
 func (s *Store) claimPostgresErrorEvents(
 	ctx context.Context,
 	owner string,
 	limit int,
-	now time.Time,
 	ttl time.Duration,
 ) ([]errortrack.InboxItem, error) {
-	claimUntil := now.Add(ttl)
+	expiry, expiryArg := s.alertLeaseExpiry(ttl)
 	query := `WITH picked AS (
 		SELECT id FROM telemetry_inbox
-		WHERE (status = 'pending' AND available_at <= ?)
-		   OR (status = 'processing' AND claim_until <= ?)
+		WHERE (status = 'pending' AND available_at <= CURRENT_TIMESTAMP)
+		   OR (status = 'processing' AND claim_until <= CURRENT_TIMESTAMP)
 		ORDER BY available_at, id FOR UPDATE SKIP LOCKED LIMIT ?
 	), claimed AS (
 		UPDATE telemetry_inbox AS item SET status = 'processing', claim_owner = ?,
-			claim_until = ?, claim_epoch = claim_epoch + 1, attempts = attempts + 1, updated_at = ?
+			claim_until = ` + expiry + `, claim_epoch = claim_epoch + 1, attempts = attempts + 1, updated_at = CURRENT_TIMESTAMP
 		FROM picked WHERE item.id = picked.id
 		RETURNING item.id, item.project_id, item.event_id, item.payload, item.occurred_at, item.accepted_at,
 			item.source_map_snapshot, item.claim_epoch, item.claim_until, item.attempts
@@ -377,7 +372,7 @@ func (s *Store) claimPostgresErrorEvents(
 		claimed.occurred_at, claimed.accepted_at, claimed.source_map_snapshot,
 		claimed.claim_epoch, claimed.claim_until, claimed.attempts
 	FROM claimed JOIN projects ON projects.id = claimed.project_id ORDER BY claimed.id`
-	rows, err := s.db.QueryContext(ctx, bind(s.dialect, query), now, now, limit, owner, claimUntil, now)
+	rows, err := s.db.QueryContext(ctx, s.alertClockSQL(query), limit, owner, expiryArg)
 	if err != nil {
 		return nil, fmt.Errorf("claim PostgreSQL error Inbox: %w", err)
 	}
@@ -389,31 +384,30 @@ func (s *Store) claimSQLiteErrorEvents(
 	ctx context.Context,
 	owner string,
 	limit int,
-	now time.Time,
 	ttl time.Duration,
 ) ([]errortrack.InboxItem, error) {
-	claimUntil := now.Add(ttl)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("begin SQLite error Inbox claim: %w", err)
 	}
 	defer tx.Rollback()
-	ids, err := selectClaimableSQLiteErrorEventIDsTx(ctx, tx, now, limit)
+	ids, err := s.selectClaimableSQLiteErrorEventIDsTx(ctx, tx, limit)
 	if err != nil {
 		return nil, err
 	}
 	items := make([]errortrack.InboxItem, 0, len(ids))
 	slugs := make(map[int]string)
+	expiry, expiryArg := s.alertLeaseExpiry(ttl)
+	updateQuery := s.alertClockSQL(`UPDATE telemetry_inbox SET status = 'processing', claim_owner = ?,
+		claim_until = ` + expiry + `, claim_epoch = claim_epoch + 1, attempts = attempts + 1, updated_at = CURRENT_TIMESTAMP
+		WHERE id = ? AND ((status = 'pending' AND available_at <= CURRENT_TIMESTAMP)
+			OR (status = 'processing' AND claim_until <= CURRENT_TIMESTAMP))
+		RETURNING id, project_id, event_id, payload, occurred_at, accepted_at,
+			source_map_snapshot, claim_epoch, claim_until, attempts`)
 	for _, id := range ids {
-		query := `UPDATE telemetry_inbox SET status = 'processing', claim_owner = ?,
-			claim_until = ?, claim_epoch = claim_epoch + 1, attempts = attempts + 1, updated_at = ?
-			WHERE id = ? AND ((status = 'pending' AND available_at <= ?)
-				OR (status = 'processing' AND claim_until <= ?))
-			RETURNING id, project_id, event_id, payload, occurred_at, accepted_at,
-				source_map_snapshot, claim_epoch, claim_until, attempts`
 		var item errortrack.InboxItem
 		var snapshot string
-		if err := tx.QueryRowContext(ctx, query, owner, claimUntil, now, id, now, now).
+		if err := tx.QueryRowContext(ctx, updateQuery, owner, expiryArg, id).
 			Scan(
 				&item.ID,
 				&item.ProjectID,
@@ -668,10 +662,10 @@ func (s *Store) completeErrorEvents(
 	}
 	changeByItemID := make(map[int64]*errortrack.IssueChange, len(changes))
 	if len(changes) > 0 {
-		insertLifecycleQuery := bind(s.dialect, `INSERT INTO issue_lifecycle_events(
+		insertLifecycleQuery := s.alertClockSQL(`INSERT INTO issue_lifecycle_events(
 			project_id, issue_id, inbox_item_id, kind, title, level, seen_at,
 			status, available_at, claim_owner, claim_epoch, attempts, last_error, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, '', 0, 0, '', ?, ?)`)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', CURRENT_TIMESTAMP, '', 0, 0, '', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
 		for idx := range changes {
 			change := changes[idx]
 			key := issueIDToKey[change.IssueID]
@@ -686,9 +680,6 @@ func (s *Store) completeErrorEvents(
 				change.Title,
 				change.Level,
 				change.SeenAt.UTC(),
-				batchUpdatedAt,
-				batchUpdatedAt,
-				batchUpdatedAt,
 			); err != nil {
 				return errortrack.BatchCompletionResult{}, fmt.Errorf(
 					"persist issue lifecycle event for item %d: %w",
@@ -809,18 +800,15 @@ func (s *Store) RetryErrorEvent(
 	id int64,
 	owner string,
 	claimEpoch int64,
-	retriedAt time.Time,
-	availableAt time.Time,
+	retryAfter time.Duration,
 	reason string,
 ) error {
-	if id <= 0 || owner == "" || claimEpoch <= 0 {
+	if id <= 0 || owner == "" || claimEpoch <= 0 || retryAfter < 0 {
 		return fmt.Errorf("%w: incomplete retry input", errortrack.ErrInvalid)
 	}
 	if len(reason) > 2048 {
 		reason = reason[:2048]
 	}
-	retriedAt = retriedAt.UTC()
-	availableAt = availableAt.UTC()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin error Inbox retry: %w", err)
@@ -832,10 +820,12 @@ func (s *Store) RetryErrorEvent(
 	if _, err := s.lockErrorInboxStateTx(ctx, tx); err != nil {
 		return fmt.Errorf("lock error Inbox retry state: %w", err)
 	}
-	result, err := tx.ExecContext(ctx, bind(s.dialect, `UPDATE telemetry_inbox SET
-		status = 'pending', available_at = ?, claim_owner = '', claim_until = NULL, last_error = ?, updated_at = ?
+	availableAtExpr, availableAtArg := s.alertLeaseExpiry(retryAfter)
+	result, err := tx.ExecContext(ctx, s.alertClockSQL(`UPDATE telemetry_inbox SET
+		status = 'pending', available_at = `+availableAtExpr+`, claim_owner = '', claim_until = NULL,
+		last_error = ?, updated_at = CURRENT_TIMESTAMP
 		WHERE id = ? AND status = 'processing' AND claim_owner = ? AND claim_epoch = ?`),
-		availableAt, reason, retriedAt, id, owner, claimEpoch)
+		availableAtArg, reason, id, owner, claimEpoch)
 	if err != nil {
 		return fmt.Errorf("retry error Inbox item %d: %w", id, err)
 	}
@@ -847,7 +837,7 @@ func (s *Store) RetryErrorEvent(
 		return errortrack.ErrClaimLost
 	}
 	if _, err := tx.ExecContext(ctx, bind(s.dialect, `UPDATE telemetry_inbox_state SET
-		retries_total = retries_total + 1, updated_at = ? WHERE id = 1`), retriedAt); err != nil {
+		retries_total = retries_total + 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1`)); err != nil {
 		return fmt.Errorf("record error Inbox retry %d: %w", id, err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -861,18 +851,16 @@ func (s *Store) ReleaseErrorEvent(
 	id int64,
 	owner string,
 	claimEpoch int64,
-	releasedAt time.Time,
 ) error {
 	if id <= 0 || owner == "" || claimEpoch <= 0 {
 		return fmt.Errorf("%w: incomplete release input", errortrack.ErrInvalid)
 	}
-	releasedAt = releasedAt.UTC()
-	result, err := s.db.ExecContext(ctx, bind(s.dialect, `UPDATE telemetry_inbox SET
-		status = 'pending', available_at = ?, claim_owner = '', claim_until = NULL,
+	result, err := s.db.ExecContext(ctx, s.alertClockSQL(`UPDATE telemetry_inbox SET
+		status = 'pending', available_at = CURRENT_TIMESTAMP, claim_owner = '', claim_until = NULL,
 		attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END,
-		last_error = 'worker_shutdown: released', updated_at = ?
+		last_error = 'worker_shutdown: released', updated_at = CURRENT_TIMESTAMP
 		WHERE id = ? AND status = 'processing' AND claim_owner = ? AND claim_epoch = ?`),
-		releasedAt, releasedAt, id, owner, claimEpoch)
+		id, owner, claimEpoch)
 	if err != nil {
 		return fmt.Errorf("release error Inbox item %d: %w", id, err)
 	}
@@ -1058,30 +1046,28 @@ func (s *Store) ClaimIssueLifecycleEvents(
 	ctx context.Context,
 	owner string,
 	limit int,
-	now time.Time,
 	ttl time.Duration,
 ) ([]errortrack.LifecycleEvent, error) {
-	if owner == "" || limit <= 0 || now.IsZero() || ttl <= 0 {
-		return nil, fmt.Errorf("%w: owner, limit, current time, and TTL are required", errortrack.ErrInvalid)
+	if owner == "" || limit <= 0 || ttl <= 0 {
+		return nil, fmt.Errorf("%w: owner, limit, and TTL are required", errortrack.ErrInvalid)
 	}
 	if limit > 100 {
 		limit = 100
 	}
-	now = now.UTC()
-	claimUntil := now.Add(ttl)
+	expiry, expiryArg := s.alertLeaseExpiry(ttl)
 	if s.dialect == dialect.Postgres {
 		query := `WITH picked AS (
 			SELECT id FROM issue_lifecycle_events
-			WHERE (status = 'pending' AND available_at <= ?)
-			   OR (status = 'processing' AND claim_until <= ?)
+			WHERE (status = 'pending' AND available_at <= CURRENT_TIMESTAMP)
+			   OR (status = 'processing' AND claim_until <= CURRENT_TIMESTAMP)
 			ORDER BY available_at, id FOR UPDATE SKIP LOCKED LIMIT ?
 		)
 		UPDATE issue_lifecycle_events AS item SET status = 'processing', claim_owner = ?,
-			claim_until = ?, claim_epoch = claim_epoch + 1, attempts = attempts + 1, updated_at = ?
+			claim_until = ` + expiry + `, claim_epoch = claim_epoch + 1, attempts = attempts + 1, updated_at = CURRENT_TIMESTAMP
 		FROM picked WHERE item.id = picked.id
 		RETURNING item.id, item.project_id, item.issue_id, item.inbox_item_id, item.kind,
 			item.title, item.level, item.seen_at, item.claim_epoch, item.claim_until, item.attempts`
-		rows, err := s.db.QueryContext(ctx, bind(s.dialect, query), now, now, limit, owner, claimUntil, now)
+		rows, err := s.db.QueryContext(ctx, s.alertClockSQL(query), limit, owner, expiryArg)
 		if err != nil {
 			return nil, fmt.Errorf("claim PostgreSQL issue lifecycle events: %w", err)
 		}
@@ -1093,20 +1079,20 @@ func (s *Store) ClaimIssueLifecycleEvents(
 		return nil, fmt.Errorf("begin SQLite issue lifecycle claim: %w", err)
 	}
 	defer tx.Rollback()
-	ids, err := selectClaimableSQLiteLifecycleEventIDsTx(ctx, tx, now, limit)
+	ids, err := s.selectClaimableSQLiteLifecycleEventIDsTx(ctx, tx, limit)
 	if err != nil {
 		return nil, err
 	}
 	events := make([]errortrack.LifecycleEvent, 0, len(ids))
+	updateQuery := s.alertClockSQL(`UPDATE issue_lifecycle_events SET status = 'processing', claim_owner = ?,
+		claim_until = ` + expiry + `, claim_epoch = claim_epoch + 1, attempts = attempts + 1, updated_at = CURRENT_TIMESTAMP
+		WHERE id = ? AND ((status = 'pending' AND available_at <= CURRENT_TIMESTAMP)
+			OR (status = 'processing' AND claim_until <= CURRENT_TIMESTAMP))
+		RETURNING id, project_id, issue_id, inbox_item_id, kind, title, level, seen_at,
+			claim_epoch, claim_until, attempts`)
 	for _, id := range ids {
 		var evt errortrack.LifecycleEvent
-		err := tx.QueryRowContext(ctx, `UPDATE issue_lifecycle_events SET status = 'processing', claim_owner = ?,
-			claim_until = ?, claim_epoch = claim_epoch + 1, attempts = attempts + 1, updated_at = ?
-			WHERE id = ? AND ((status = 'pending' AND available_at <= ?)
-				OR (status = 'processing' AND claim_until <= ?))
-			RETURNING id, project_id, issue_id, inbox_item_id, kind, title, level, seen_at,
-				claim_epoch, claim_until, attempts`,
-			owner, claimUntil, now, id, now, now).Scan(
+		err := tx.QueryRowContext(ctx, updateQuery, owner, expiryArg, id).Scan(
 			&evt.ID,
 			&evt.ProjectID,
 			&evt.IssueID,
@@ -1163,17 +1149,21 @@ func (s *Store) RetryIssueLifecycleEvent(
 	id int64,
 	owner string,
 	claimEpoch int64,
-	retriedAt time.Time,
-	availableAt time.Time,
+	retryAfter time.Duration,
 	reason string,
 ) error {
+	if id <= 0 || owner == "" || claimEpoch <= 0 || retryAfter < 0 {
+		return fmt.Errorf("%w: incomplete retry input", errortrack.ErrInvalid)
+	}
 	if len(reason) > 2048 {
 		reason = reason[:2048]
 	}
-	result, err := s.db.ExecContext(ctx, bind(s.dialect, `UPDATE issue_lifecycle_events SET
-		status = 'pending', available_at = ?, claim_owner = '', claim_until = NULL, last_error = ?, updated_at = ?
+	availableAtExpr, availableAtArg := s.alertLeaseExpiry(retryAfter)
+	result, err := s.db.ExecContext(ctx, s.alertClockSQL(`UPDATE issue_lifecycle_events SET
+		status = 'pending', available_at = `+availableAtExpr+`, claim_owner = '', claim_until = NULL,
+		last_error = ?, updated_at = CURRENT_TIMESTAMP
 		WHERE id = ? AND status = 'processing' AND claim_owner = ? AND claim_epoch = ?`),
-		availableAt.UTC(), reason, retriedAt.UTC(), id, owner, claimEpoch)
+		availableAtArg, reason, id, owner, claimEpoch)
 	if err != nil {
 		return fmt.Errorf("retry issue lifecycle event %d: %w", id, err)
 	}
@@ -1192,15 +1182,16 @@ func (s *Store) ReleaseIssueLifecycleEvent(
 	id int64,
 	owner string,
 	claimEpoch int64,
-	releasedAt time.Time,
 ) error {
-	releasedAt = releasedAt.UTC()
-	result, err := s.db.ExecContext(ctx, bind(s.dialect, `UPDATE issue_lifecycle_events SET
-		status = 'pending', available_at = ?, claim_owner = '', claim_until = NULL,
+	if id <= 0 || owner == "" || claimEpoch <= 0 {
+		return fmt.Errorf("%w: incomplete release input", errortrack.ErrInvalid)
+	}
+	result, err := s.db.ExecContext(ctx, s.alertClockSQL(`UPDATE issue_lifecycle_events SET
+		status = 'pending', available_at = CURRENT_TIMESTAMP, claim_owner = '', claim_until = NULL,
 		attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END,
-		last_error = 'worker_shutdown: released', updated_at = ?
+		last_error = 'worker_shutdown: released', updated_at = CURRENT_TIMESTAMP
 		WHERE id = ? AND status = 'processing' AND claim_owner = ? AND claim_epoch = ?`),
-		releasedAt, releasedAt, id, owner, claimEpoch)
+		id, owner, claimEpoch)
 	if err != nil {
 		return fmt.Errorf("release issue lifecycle event %d: %w", id, err)
 	}
@@ -1273,16 +1264,15 @@ func (s *Store) DeleteCompletedErrorReceipts(ctx context.Context, cutoff time.Ti
 	return deleted, nil
 }
 
-func selectClaimableSQLiteErrorEventIDsTx(
+func (s *Store) selectClaimableSQLiteErrorEventIDsTx(
 	ctx context.Context,
 	tx *sql.Tx,
-	now time.Time,
 	limit int,
 ) ([]int64, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM telemetry_inbox
-		WHERE (status = 'pending' AND available_at <= ?)
-		   OR (status = 'processing' AND claim_until <= ?)
-		ORDER BY available_at, id LIMIT ?`, now, now, limit)
+	rows, err := tx.QueryContext(ctx, s.alertClockSQL(`SELECT id FROM telemetry_inbox
+		WHERE (status = 'pending' AND available_at <= CURRENT_TIMESTAMP)
+		   OR (status = 'processing' AND claim_until <= CURRENT_TIMESTAMP)
+		ORDER BY available_at, id LIMIT ?`), limit)
 	if err != nil {
 		return nil, fmt.Errorf("select SQLite error Inbox: %w", err)
 	}
@@ -1301,16 +1291,15 @@ func selectClaimableSQLiteErrorEventIDsTx(
 	return ids, nil
 }
 
-func selectClaimableSQLiteLifecycleEventIDsTx(
+func (s *Store) selectClaimableSQLiteLifecycleEventIDsTx(
 	ctx context.Context,
 	tx *sql.Tx,
-	now time.Time,
 	limit int,
 ) ([]int64, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM issue_lifecycle_events
-		WHERE (status = 'pending' AND available_at <= ?)
-		   OR (status = 'processing' AND claim_until <= ?)
-		ORDER BY available_at, id LIMIT ?`, now, now, limit)
+	rows, err := tx.QueryContext(ctx, s.alertClockSQL(`SELECT id FROM issue_lifecycle_events
+		WHERE (status = 'pending' AND available_at <= CURRENT_TIMESTAMP)
+		   OR (status = 'processing' AND claim_until <= CURRENT_TIMESTAMP)
+		ORDER BY available_at, id LIMIT ?`), limit)
 	if err != nil {
 		return nil, fmt.Errorf("select SQLite issue lifecycle events: %w", err)
 	}

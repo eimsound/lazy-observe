@@ -495,11 +495,23 @@ func scanAlertRuleStates(rows *sql.Rows) ([]AlertRuleState, error) {
 // a second: a 1s lease acquired at hh:mm:23.9 expired at hh:mm:24.
 const sqliteAlertClock = `strftime('%Y-%m-%d %H:%M:%f', 'now')`
 
+// SetDatabaseClockForTest overrides the database clock used by alertClockSQL
+// and alertLeaseExpiry on this Store so tests can control DB time across both
+// SQLite and PostgreSQL without sleeps. Passing nil restores the real DB clock.
+func (s *Store) SetDatabaseClockForTest(now func() time.Time) {
+	if now == nil {
+		s.dbClock.Store(nil)
+		return
+	}
+	fn := now
+	s.dbClock.Store(&fn)
+}
+
 func (s *Store) alertLeaseExpiry(ttl time.Duration) (string, any) {
 	if s.dialect == dialect.Postgres {
 		return `CURRENT_TIMESTAMP + (? * INTERVAL '1 millisecond')`, ttl.Milliseconds()
 	}
-	return `strftime('%Y-%m-%d %H:%M:%f', 'now', ?)`, fmt.Sprintf("+%.6f seconds", ttl.Seconds())
+	return `strftime('%Y-%m-%d %H:%M:%f', CURRENT_TIMESTAMP, ?)`, fmt.Sprintf("%+.6f seconds", ttl.Seconds())
 }
 
 // alertClockSQL binds a lease or membership query and, on SQLite, swaps CURRENT_TIMESTAMP for
@@ -507,6 +519,17 @@ func (s *Store) alertLeaseExpiry(ttl time.Duration) (string, any) {
 // Rows written at whole-second precision still compare correctly: "hh:mm:24" sorts before
 // "hh:mm:24.000", so they read as expired no later than they did before.
 func (s *Store) alertClockSQL(query string) string {
+	if clockPtr := s.dbClock.Load(); clockPtr != nil && *clockPtr != nil {
+		now := (*clockPtr)().UTC().Truncate(time.Millisecond)
+		if s.dialect == dialect.Postgres {
+			expr := fmt.Sprintf("TIMESTAMPTZ '%s+00'", now.Format("2006-01-02 15:04:05.000"))
+			query = strings.ReplaceAll(query, "CURRENT_TIMESTAMP", expr)
+		} else {
+			expr := fmt.Sprintf("'%s'", now.Format("2006-01-02 15:04:05.000"))
+			query = strings.ReplaceAll(query, "CURRENT_TIMESTAMP", expr)
+		}
+		return bind(s.dialect, query)
+	}
 	if s.dialect != dialect.Postgres {
 		query = strings.ReplaceAll(query, "CURRENT_TIMESTAMP", sqliteAlertClock)
 	}

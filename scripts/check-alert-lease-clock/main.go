@@ -1,9 +1,11 @@
-// Command check-alert-lease-clock fails when a query on the alert lease or membership tables
-// reads the database clock without going through the shared millisecond clock helpers.
+// Command check-alert-lease-clock fails when a query on the guarded lease,
+// membership, or durable queue tables reads or writes the clock without going
+// through the shared millisecond clock helpers, or when non-test code
+// references SetDatabaseClockForTest.
 //
-// SQLite's CURRENT_TIMESTAMP and datetime() only have whole-second precision, so a lease query
-// bound with plain bind() silently shortens every TTL by up to a second (see the alertClockSQL
-// comment in internal/meta/alert_engine.go).
+// SQLite's CURRENT_TIMESTAMP and datetime() only have whole-second precision,
+// so a lease query bound with plain bind() silently shortens every TTL by up to
+// a second (see the alertClockSQL comment in internal/meta/alert_engine.go).
 package main
 
 import (
@@ -11,6 +13,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -20,20 +23,63 @@ import (
 )
 
 const (
-	clockHelper = "alertClockSQL"
-	hint        = "wrap the query in s.alertClockSQL(...) and build expiries with s.alertLeaseExpiry(ttl)"
+	clockHelper   = "alertClockSQL"
+	expiryHelper  = "alertLeaseExpiry"
+	testClockHook = "SetDatabaseClockForTest"
+	hint          = "wrap the query in s.alertClockSQL(...) and build expiries with s.alertLeaseExpiry(ttl)"
 )
 
 var (
 	leaseTable = regexp.MustCompile(
-		`\b(alert_(engine_members|rule_leases)|source_map_upload_pins|platform_alert_transitions)\b`,
+		`\b(alert_(engine_members|rule_leases)|source_map_upload_pins|platform_alert_transitions|telemetry_inbox|issue_lifecycle_events)\b`,
 	)
-	secondOnlyTime = regexp.MustCompile(`(?i)\bdatetime\(\s*'now'`)
+	insertGuardedTable = regexp.MustCompile(
+		`(?i)\bINSERT\s+INTO\s+(?:[a-z_][a-z0-9_]*\.)?(alert_(?:engine_members|rule_leases)|source_map_upload_pins|platform_alert_transitions|telemetry_inbox|issue_lifecycle_events)\b`,
+	)
+	secondOnlyTime     = regexp.MustCompile(`(?i)\bdatetime\(\s*'now'`)
+	secondOnlyTimeCall = regexp.MustCompile(`(?i)\bdatetime\(\s*'now'(?:\s*,\s*[^)]*)?\)`)
+	// Matches bound placeholders (? or $n) assigned to or compared against
+	// available_at / claim_until / expires_at in forward, reversed, scalar-function
+	// (such as COALESCE(?, ...), CAST(? AS ...)), or BETWEEN forms.
+	boundLeaseClockPatterns = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)\b(available_at|claim_until|expires_at)\s*(?:=|<=|>=|<|>|<>|!=)\s*(?:\?|\$[0-9]+)`),
+		regexp.MustCompile(
+			`(?i)\b(available_at|claim_until|expires_at)\s*(?:=|<=|>=|<|>|<>|!=)\s*(?:coalesce|ifnull|nullif|greatest|least|datetime|strftime|julianday|to_timestamp|timestamp|cast)\s*\([^)]*(?:\?|\$[0-9]+)`,
+		),
+		regexp.MustCompile(
+			`(?i)(?:\?|\$[0-9]+)\s*(?:=|<=|>=|<|>|<>|!=)\s*(?:[a-z_][a-z0-9_]*\.)?(available_at|claim_until|expires_at)\b`,
+		),
+		regexp.MustCompile(
+			`(?i)\b(?:coalesce|ifnull|nullif|greatest|least|datetime|strftime|julianday|to_timestamp|timestamp|cast)\s*\([^)]*(?:\?|\$[0-9]+)[^)]*\)\s*(?:=|<=|>=|<|>|<>|!=)\s*(?:[a-z_][a-z0-9_]*\.)?(available_at|claim_until|expires_at)\b`,
+		),
+		regexp.MustCompile(
+			`(?i)\b(?:coalesce|ifnull|nullif|greatest|least)\s*\([^)]*(?:\?|\$[0-9]+)[^)]*\b(available_at|claim_until|expires_at)\b`,
+		),
+		regexp.MustCompile(
+			`(?i)\b(?:coalesce|ifnull|nullif|greatest|least)\s*\([^)]*\b(available_at|claim_until|expires_at)\b[^)]*(?:\?|\$[0-9]+)`,
+		),
+		regexp.MustCompile(
+			`(?i)\b(available_at|claim_until|expires_at)\s+between\s+(?:(?:\?|\$[0-9]+)|[^\s;]+\s+and\s+(?:\?|\$[0-9]+))`,
+		),
+		regexp.MustCompile(
+			`(?i)(?:\?|\$[0-9]+)\s+between\s+(?:[a-z_][a-z0-9_]*\.)?(available_at|claim_until|expires_at)\b`,
+		),
+	}
+	guardedClockColumns = map[string]bool{
+		"available_at": true,
+		"claim_until":  true,
+		"expires_at":   true,
+	}
 )
 
 type violation struct {
 	pos     token.Position
 	message string
+}
+
+type queryVarInfo struct {
+	pos        token.Pos
+	fromExpiry bool
 }
 
 func main() {
@@ -45,6 +91,16 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "check-alert-lease-clock:", err)
 		os.Exit(2)
+	}
+	if filepath.Clean(dir) == filepath.Clean("internal/meta") {
+		if _, statErr := os.Stat("go.mod"); statErr == nil {
+			treeViolations, treeErr := checkTreeTestClockHook([]string{"internal", "cmd"}, dir)
+			if treeErr != nil {
+				fmt.Fprintln(os.Stderr, "check-alert-lease-clock:", treeErr)
+				os.Exit(2)
+			}
+			violations = append(violations, treeViolations...)
+		}
 	}
 	if len(violations) == 0 {
 		fmt.Printf("check-alert-lease-clock: %s lease and membership queries use the shared alert clock\n", dir)
@@ -83,13 +139,66 @@ func checkDir(dir string) ([]violation, error) {
 	return violations, nil
 }
 
-// checkFile inspects every function on its own: a clock-reading lease query must either be passed
-// straight to alertClockSQL or live in a local variable that only ever reaches alertClockSQL.
+// checkTreeTestClockHook scans production Go files across the given root
+// directories for any reference to SetDatabaseClockForTest outside its
+// definition, skipping skipDir (already scanned by checkDir), generated ent
+// code, testdata, and *_test.go files.
+func checkTreeTestClockHook(roots []string, skipDir string) ([]violation, error) {
+	cleanSkip := filepath.Clean(skipDir)
+	fset := token.NewFileSet()
+	var paths []string
+	for _, root := range roots {
+		if _, err := os.Stat(root); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, err
+		}
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			clean := filepath.Clean(path)
+			if d.IsDir() {
+				name := d.Name()
+				if clean == cleanSkip || clean == filepath.Clean("internal/db/ent") || name == "testdata" ||
+					(strings.HasPrefix(name, ".") && name != ".") {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			paths = append(paths, path)
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	sort.Strings(paths)
+	var violations []violation
+	for _, path := range paths {
+		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, err
+		}
+		violations = append(violations, checkTestClockHook(fset, file)...)
+	}
+	return violations, nil
+}
+
+// checkFile inspects every function on its own: a clock-reading lease query or
+// alertLeaseExpiry fragment must either be passed straight to alertClockSQL or
+// live in a local variable that only ever reaches alertClockSQL. Non-test files
+// may not reference SetDatabaseClockForTest other than defining it.
 func checkFile(fset *token.FileSet, file *ast.File) []violation {
 	var violations []violation
 	report := func(pos token.Pos, format string, args ...any) {
 		violations = append(violations, violation{pos: fset.Position(pos), message: fmt.Sprintf(format, args...)})
 	}
+	violations = append(violations, checkTestClockHook(fset, file)...)
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Body == nil {
@@ -101,22 +210,57 @@ func checkFile(fset *token.FileSet, file *ast.File) []violation {
 	return violations
 }
 
+func checkTestClockHook(fset *token.FileSet, file *ast.File) []violation {
+	var violations []violation
+	walk(file, func(node ast.Node, stack []ast.Node) {
+		ident, ok := node.(*ast.Ident)
+		if !ok || ident.Name != testClockHook {
+			return
+		}
+		if fn, ok := parentOf(stack).(*ast.FuncDecl); ok && fn.Name == ident {
+			return
+		}
+		violations = append(violations, violation{
+			pos:     fset.Position(ident.Pos()),
+			message: fmt.Sprintf("%s is test-only and must not be referenced from non-test code", testClockHook),
+		})
+	})
+	return violations
+}
+
 func checkScope(scope ast.Node, report func(token.Pos, string, ...any)) {
-	// Local variables holding a clock-reading lease query, keyed by name.
-	queryVars := map[string]token.Pos{}
+	// Local variables holding the SQL expression returned by alertLeaseExpiry.
+	expiryVars := collectExpiryVars(scope)
+	// Local variables holding a clock-reading lease query or alertLeaseExpiry query, keyed by name.
+	queryVars := map[string]queryVarInfo{}
 	walk(scope, func(node ast.Node, stack []ast.Node) {
 		expr, ok := node.(ast.Expr)
 		if !ok || !isStringRoot(expr, stack) {
 			return
 		}
 		text := literalText(expr)
-		if !leaseTable.MatchString(text) {
-			return
+		onLeaseTable := leaseTable.MatchString(text)
+		usesExpiry := exprReferencesAny(expr, expiryVars)
+		if onLeaseTable {
+			if secondOnlyTime.MatchString(text) {
+				report(expr.Pos(), "lease/membership query uses second-precision datetime('now', ...)")
+			}
+			if matchesBoundLeaseClock(text) {
+				report(
+					expr.Pos(),
+					"lease/membership query binds caller timestamp to available_at/claim_until/expires_at instead of database clock",
+				)
+			}
+			if col, ok := insertBindsGuardedClock(text); ok {
+				report(
+					expr.Pos(),
+					"lease/membership INSERT binds caller timestamp to %s instead of database clock",
+					col,
+				)
+			}
 		}
-		if secondOnlyTime.MatchString(text) {
-			report(expr.Pos(), "lease/membership query uses second-precision datetime('now', ...)")
-		}
-		if !strings.Contains(text, "CURRENT_TIMESTAMP") {
+		readsClock := (onLeaseTable && strings.Contains(text, "CURRENT_TIMESTAMP")) || usesExpiry
+		if !readsClock {
 			return
 		}
 		parent := parentOf(stack)
@@ -124,11 +268,66 @@ func checkScope(scope ast.Node, report func(token.Pos, string, ...any)) {
 			return
 		}
 		if name, ok := assignedName(parent, expr); ok {
-			queryVars[name] = expr.Pos()
+			prev := queryVars[name]
+			if prev.pos == token.NoPos {
+				prev.pos = expr.Pos()
+			}
+			prev.fromExpiry = prev.fromExpiry || usesExpiry
+			queryVars[name] = prev
+			return
+		}
+		if usesExpiry {
+			report(expr.Pos(), "query using %s is not wrapped in %s", expiryHelper, clockHelper)
 			return
 		}
 		report(expr.Pos(), "lease/membership query reads CURRENT_TIMESTAMP without %s", clockHelper)
 	})
+
+	// Also catch alertLeaseExpiry variables that bypass string concatenation
+	// (e.g. passed to fmt.Sprintf or directly to bind without alertClockSQL).
+	if len(expiryVars) > 0 {
+		walk(scope, func(node ast.Node, stack []ast.Node) {
+			ident, ok := node.(*ast.Ident)
+			if !ok || !expiryVars[ident.Name] {
+				return
+			}
+			if isSelectorField(parentOf(stack), ident) || isAssignTarget(parentOf(stack), ident) {
+				return
+			}
+			if insideStringConcat(stack) {
+				return
+			}
+			parent := parentOf(stack)
+			if isClockHelperCall(parent) {
+				return
+			}
+			if call, ok := parent.(*ast.CallExpr); ok && isStringFormatCall(call) {
+				callParent := parentOf(stack[:len(stack)-1])
+				if isClockHelperCall(callParent) {
+					return
+				}
+				if name, ok := assignedName(callParent, call); ok {
+					prev := queryVars[name]
+					if prev.pos == token.NoPos {
+						prev.pos = call.Pos()
+					}
+					prev.fromExpiry = true
+					queryVars[name] = prev
+					return
+				}
+				report(
+					call.Pos(),
+					"%s result %q formatted into query without %s",
+					expiryHelper,
+					ident.Name,
+					clockHelper,
+				)
+				return
+			}
+			report(ident.Pos(), "%s result %q is used without %s", expiryHelper, ident.Name, clockHelper)
+		})
+	}
+
 	if len(queryVars) == 0 {
 		return
 	}
@@ -138,7 +337,8 @@ func checkScope(scope ast.Node, report func(token.Pos, string, ...any)) {
 		if !ok {
 			return
 		}
-		if _, tracked := queryVars[ident.Name]; !tracked {
+		info, tracked := queryVars[ident.Name]
+		if !tracked || isSelectorField(parentOf(stack), ident) {
 			return
 		}
 		parent := parentOf(stack)
@@ -148,6 +348,16 @@ func checkScope(scope ast.Node, report func(token.Pos, string, ...any)) {
 		case isAssignTarget(parent, ident):
 		default:
 			misused[ident.Name] = true
+			if info.fromExpiry {
+				report(
+					ident.Pos(),
+					"%q holds a query using %s but is used without %s",
+					ident.Name,
+					expiryHelper,
+					clockHelper,
+				)
+				return
+			}
 			report(
 				ident.Pos(),
 				"%q holds a lease/membership query reading CURRENT_TIMESTAMP but is used without %s",
@@ -156,12 +366,268 @@ func checkScope(scope ast.Node, report func(token.Pos, string, ...any)) {
 			)
 		}
 	})
-	for name, pos := range queryVars {
+	for name, info := range queryVars {
 		if !wrapped[name] && !misused[name] {
-			report(pos, "%q holds a lease/membership query reading CURRENT_TIMESTAMP but never reaches %s",
+			if info.fromExpiry {
+				report(info.pos, "%q holds a query using %s but never reaches %s", name, expiryHelper, clockHelper)
+				continue
+			}
+			report(info.pos, "%q holds a lease/membership query reading CURRENT_TIMESTAMP but never reaches %s",
 				name, clockHelper)
 		}
 	}
+}
+
+func collectExpiryVars(scope ast.Node) map[string]bool {
+	vars := map[string]bool{}
+	walk(scope, func(node ast.Node, _ []ast.Node) {
+		switch stmt := node.(type) {
+		case *ast.AssignStmt:
+			if len(stmt.Rhs) == 1 && len(stmt.Lhs) >= 1 && isExpiryHelperCall(unparen(stmt.Rhs[0])) {
+				if ident, ok := stmt.Lhs[0].(*ast.Ident); ok && ident.Name != "_" {
+					vars[ident.Name] = true
+				}
+			}
+		case *ast.ValueSpec:
+			if len(stmt.Values) == 1 && len(stmt.Names) >= 1 && isExpiryHelperCall(unparen(stmt.Values[0])) {
+				if stmt.Names[0].Name != "_" {
+					vars[stmt.Names[0].Name] = true
+				}
+			}
+		}
+	})
+	return vars
+}
+
+func matchesBoundLeaseClock(text string) bool {
+	cleaned := secondOnlyTimeCall.ReplaceAllString(text, "CURRENT_TIMESTAMP")
+	for _, re := range boundLeaseClockPatterns {
+		if re.MatchString(cleaned) {
+			return true
+		}
+	}
+	return false
+}
+
+// insertBindsGuardedClock detects INSERT INTO <guarded_table> (<cols>) VALUES (...)
+// or SELECT ... where a guarded time column (available_at, claim_until, expires_at)
+// receives a SQL placeholder (? or $n) instead of CURRENT_TIMESTAMP / alertLeaseExpiry.
+func insertBindsGuardedClock(query string) (string, bool) {
+	matches := insertGuardedTable.FindAllStringIndex(query, -1)
+	for _, m := range matches {
+		rest := strings.TrimSpace(query[m[1]:])
+		if !strings.HasPrefix(rest, "(") {
+			continue
+		}
+		colBody, afterCols, ok := extractParenGroup(rest)
+		if !ok {
+			continue
+		}
+		cols := splitTopLevelComma(colBody)
+		guardedCols := map[int]string{}
+		for idx, rawCol := range cols {
+			name := strings.ToLower(strings.Trim(strings.TrimSpace(rawCol), "\"`"))
+			if guardedClockColumns[name] {
+				guardedCols[idx] = name
+			}
+		}
+		if len(guardedCols) == 0 {
+			continue
+		}
+		afterCols = strings.TrimSpace(afterCols)
+		upper := strings.ToUpper(afterCols)
+		switch {
+		case hasKeywordPrefix(upper, "VALUES"):
+			tuples := strings.TrimSpace(afterCols[len("VALUES"):])
+			for strings.HasPrefix(tuples, "(") {
+				valBody, next, ok := extractParenGroup(tuples)
+				if !ok {
+					break
+				}
+				vals := splitTopLevelComma(valBody)
+				for idx, colName := range guardedCols {
+					if idx < len(vals) && containsSQLPlaceholder(vals[idx]) {
+						return colName, true
+					}
+				}
+				next = strings.TrimSpace(next)
+				if !strings.HasPrefix(next, ",") {
+					break
+				}
+				tuples = strings.TrimSpace(next[1:])
+			}
+		case hasKeywordPrefix(upper, "SELECT"):
+			selectExprs := sliceBeforeTopLevelKeyword(strings.TrimSpace(afterCols[len("SELECT"):]))
+			vals := splitTopLevelComma(selectExprs)
+			for idx, colName := range guardedCols {
+				if idx < len(vals) && containsSQLPlaceholder(vals[idx]) {
+					return colName, true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+func hasKeywordPrefix(upper, kw string) bool {
+	if !strings.HasPrefix(upper, kw) {
+		return false
+	}
+	if len(upper) == len(kw) {
+		return true
+	}
+	next := upper[len(kw)]
+	return !(next >= 'A' && next <= 'Z' || next >= '0' && next <= '9' || next == '_')
+}
+
+// extractParenGroup splits a string starting with '(' into the content inside
+// the matching ')' and the remainder after it, ignoring parens inside SQL
+// single-quoted strings.
+func extractParenGroup(s string) (inside, rest string, ok bool) {
+	if !strings.HasPrefix(s, "(") {
+		return "", "", false
+	}
+	depth := 0
+	inQuote := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if inQuote {
+			if ch == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					i++
+					continue
+				}
+				inQuote = false
+			}
+			continue
+		}
+		switch ch {
+		case '\'':
+			inQuote = true
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return s[1:i], s[i+1:], true
+			}
+		}
+	}
+	return "", "", false
+}
+
+// splitTopLevelComma splits a SQL list on commas outside nested parentheses
+// and single-quoted strings.
+func splitTopLevelComma(s string) []string {
+	var parts []string
+	depth := 0
+	inQuote := false
+	start := 0
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if inQuote {
+			if ch == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					i++
+					continue
+				}
+				inQuote = false
+			}
+			continue
+		}
+		switch ch {
+		case '\'':
+			inQuote = true
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				parts = append(parts, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	parts = append(parts, s[start:])
+	return parts
+}
+
+func sliceBeforeTopLevelKeyword(s string) string {
+	depth := 0
+	inQuote := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if inQuote {
+			if ch == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					i++
+					continue
+				}
+				inQuote = false
+			}
+			continue
+		}
+		switch ch {
+		case '\'':
+			inQuote = true
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case ';':
+			if depth == 0 {
+				return s[:i]
+			}
+		}
+		if depth == 0 && (i == 0 || !isIdentChar(s[i-1])) {
+			upper := strings.ToUpper(s[i:])
+			for _, kw := range []string{"FROM", "WHERE", "ON", "UNION", "RETURNING"} {
+				if hasKeywordPrefix(upper, kw) {
+					return s[:i]
+				}
+			}
+		}
+	}
+	return s
+}
+
+func isIdentChar(ch byte) bool {
+	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_'
+}
+
+// containsSQLPlaceholder reports whether expr contains a SQL bind placeholder
+// (? or $n) outside single-quoted string literals.
+func containsSQLPlaceholder(expr string) bool {
+	inQuote := false
+	for i := 0; i < len(expr); i++ {
+		ch := expr[i]
+		if inQuote {
+			if ch == '\'' {
+				if i+1 < len(expr) && expr[i+1] == '\'' {
+					i++
+					continue
+				}
+				inQuote = false
+			}
+			continue
+		}
+		switch ch {
+		case '\'':
+			inQuote = true
+		case '?':
+			return true
+		case '$':
+			if i+1 < len(expr) && expr[i+1] >= '0' && expr[i+1] <= '9' {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // walk visits nodes depth-first and hands each one its ancestors, skipping parentheses.
@@ -206,6 +672,18 @@ func isStringRoot(expr ast.Expr, stack []ast.Node) bool {
 	return !ok || parent.Op != token.ADD
 }
 
+func insideStringConcat(stack []ast.Node) bool {
+	for i := len(stack) - 1; i >= 0; i-- {
+		if bin, ok := stack[i].(*ast.BinaryExpr); ok && bin.Op == token.ADD {
+			return true
+		}
+		if _, paren := stack[i].(*ast.ParenExpr); !paren {
+			return false
+		}
+	}
+	return false
+}
+
 // literalText joins the string literals of a concatenation; non-literal operands become a space.
 func literalText(expr ast.Expr) string {
 	switch e := expr.(type) {
@@ -225,16 +703,55 @@ func literalText(expr ast.Expr) string {
 	return " "
 }
 
+func exprReferencesAny(expr ast.Expr, names map[string]bool) bool {
+	if len(names) == 0 {
+		return false
+	}
+	found := false
+	walk(expr, func(node ast.Node, stack []ast.Node) {
+		if found {
+			return
+		}
+		ident, ok := node.(*ast.Ident)
+		if !ok || !names[ident.Name] {
+			return
+		}
+		if isSelectorField(parentOf(stack), ident) {
+			return
+		}
+		found = true
+	})
+	return found
+}
+
+func isSelectorField(parent ast.Node, ident *ast.Ident) bool {
+	sel, ok := parent.(*ast.SelectorExpr)
+	return ok && sel.Sel == ident
+}
+
 func isClockHelperCall(node ast.Node) bool {
+	return isNamedCall(node, clockHelper)
+}
+
+func isExpiryHelperCall(node ast.Node) bool {
+	return isNamedCall(node, expiryHelper)
+}
+
+func isStringFormatCall(call *ast.CallExpr) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	return ok && sel.Sel.Name == "Sprintf"
+}
+
+func isNamedCall(node ast.Node, name string) bool {
 	call, ok := node.(*ast.CallExpr)
 	if !ok {
 		return false
 	}
 	switch fun := call.Fun.(type) {
 	case *ast.SelectorExpr:
-		return fun.Sel.Name == clockHelper
+		return fun.Sel.Name == name
 	case *ast.Ident:
-		return fun.Name == clockHelper
+		return fun.Name == name
 	}
 	return false
 }

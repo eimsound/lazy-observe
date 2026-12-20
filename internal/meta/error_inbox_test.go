@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -106,7 +107,7 @@ func testErrorInboxCompletionReceiptIsAtomicAndDurable(t *testing.T, store *Stor
 	if err := store.AcceptErrorEvents(ctx, []errortrack.InboxEntry{entry}, capacity); err != nil {
 		t.Fatal(err)
 	}
-	claimed, err := store.ClaimErrorEvents(ctx, "receipt-worker", 1, acceptedAt, time.Minute)
+	claimed, err := store.ClaimErrorEvents(ctx, "receipt-worker", 1, time.Minute)
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("claimed=%#v err=%v", claimed, err)
 	}
@@ -216,6 +217,10 @@ func TestErrorInboxFencingRejectsStaleOwnerAndEpochAcrossDialects(t *testing.T) 
 			t.Fatal(err)
 		}
 		now := time.Now().UTC().Truncate(time.Millisecond)
+		dbNow := now
+		store.SetDatabaseClockForTest(func() time.Time { return dbNow })
+		t.Cleanup(func() { store.SetDatabaseClockForTest(nil) })
+
 		payload := []byte(`{"event_id":"fence-1"}`)
 		capacity := errortrack.InboxCapacity{MaxItems: 10, MaxBytes: 1 << 20}
 		if err := store.AcceptErrorEvents(ctx, []errortrack.InboxEntry{{
@@ -224,12 +229,13 @@ func TestErrorInboxFencingRejectsStaleOwnerAndEpochAcrossDialects(t *testing.T) 
 		}}, capacity); err != nil {
 			t.Fatal(err)
 		}
-		first, err := store.ClaimErrorEvents(ctx, "owner-a", 1, now, time.Second)
+		first, err := store.ClaimErrorEvents(ctx, "owner-a", 1, time.Second)
 		if err != nil || len(first) != 1 || first[0].ClaimEpoch != 1 {
 			t.Fatalf("first claim=%#v err=%v", first, err)
 		}
-		// Lease expires; owner-a itself (or another owner) re-claims with epoch 2.
-		second, err := store.ClaimErrorEvents(ctx, "owner-a", 1, now.Add(2*time.Second), time.Second)
+		// Lease expires on the DB clock; owner-a itself (or another owner) re-claims with epoch 2.
+		dbNow = now.Add(2 * time.Second)
+		second, err := store.ClaimErrorEvents(ctx, "owner-a", 1, time.Second)
 		if err != nil || len(second) != 1 || second[0].ClaimEpoch != 2 {
 			t.Fatalf("second claim=%#v err=%v", second, err)
 		}
@@ -255,8 +261,7 @@ func TestErrorInboxFencingRejectsStaleOwnerAndEpochAcrossDialects(t *testing.T) 
 			first[0].ID,
 			"owner-a",
 			first[0].ClaimEpoch,
-			now.Add(3*time.Second),
-			now.Add(4*time.Second),
+			time.Second,
 			"stale",
 		); !errors.Is(
 			err,
@@ -269,7 +274,6 @@ func TestErrorInboxFencingRejectsStaleOwnerAndEpochAcrossDialects(t *testing.T) 
 			first[0].ID,
 			"owner-a",
 			first[0].ClaimEpoch,
-			now.Add(3*time.Second),
 		); !errors.Is(
 			err,
 			errortrack.ErrClaimLost,
@@ -302,7 +306,7 @@ func TestErrorInboxFencingRejectsStaleOwnerAndEpochAcrossDialects(t *testing.T) 
 		if err != nil || len(changes) != 1 || changes[0].Kind != "new_issue" {
 			t.Fatalf("valid epoch CompleteErrorEvent changes=%#v err=%v", changes, err)
 		}
-		lifecycles, err := store.ClaimIssueLifecycleEvents(ctx, "owner-a", 10, now.Add(3*time.Second), time.Minute)
+		lifecycles, err := store.ClaimIssueLifecycleEvents(ctx, "owner-a", 10, time.Minute)
 		if err != nil || len(lifecycles) != 1 || lifecycles[0].Kind != "new_issue" ||
 			lifecycles[0].IssueID != changes[0].IssueID {
 			t.Fatalf("persisted lifecycle events=%#v err=%v", lifecycles, err)
@@ -341,7 +345,7 @@ func TestErrorInboxConcurrentRetryAndCompleteAvoidDeadlockAcrossDialects(t *test
 		if err := store.AcceptErrorEvents(ctx, entries, capacity); err != nil {
 			t.Fatal(err)
 		}
-		claimed, err := store.ClaimErrorEvents(ctx, "lock-worker", n, now, time.Minute)
+		claimed, err := store.ClaimErrorEvents(ctx, "lock-worker", n, time.Minute)
 		if err != nil || len(claimed) != n {
 			t.Fatalf("claimed=%d err=%v", len(claimed), err)
 		}
@@ -352,7 +356,7 @@ func TestErrorInboxConcurrentRetryAndCompleteAvoidDeadlockAcrossDialects(t *test
 			go func(idx int, item errortrack.InboxItem) {
 				defer wg.Done()
 				if idx%2 == 0 {
-					errs <- store.RetryErrorEvent(ctx, item.ID, "lock-worker", item.ClaimEpoch, now.Add(time.Second), now.Add(2*time.Second), "retry")
+					errs <- store.RetryErrorEvent(ctx, item.ID, "lock-worker", item.ClaimEpoch, time.Second, "retry")
 					return
 				}
 				_, err := store.CompleteErrorEvent(ctx, item.ID, "lock-worker", item.ClaimEpoch, errortrack.IssueDelta{
@@ -462,6 +466,9 @@ func TestIssueLifecycleEventsPersistNewIssueAndRegressionAtomicallyAcrossDialect
 			t.Fatal(err)
 		}
 		base := time.Now().UTC().Truncate(time.Millisecond)
+		dbNow := base
+		store.SetDatabaseClockForTest(func() time.Time { return dbNow })
+		t.Cleanup(func() { store.SetDatabaseClockForTest(nil) })
 		capacity := errortrack.InboxCapacity{MaxItems: 10, MaxBytes: 1 << 20}
 		acceptAndComplete := func(eventID string, at time.Time) []errortrack.IssueChange {
 			t.Helper()
@@ -472,7 +479,7 @@ func TestIssueLifecycleEventsPersistNewIssueAndRegressionAtomicallyAcrossDialect
 			}}, capacity); err != nil {
 				t.Fatal(err)
 			}
-			claimed, err := store.ClaimErrorEvents(ctx, "worker-life", 1, at, time.Minute)
+			claimed, err := store.ClaimErrorEvents(ctx, "worker-life", 1, time.Minute)
 			if err != nil || len(claimed) != 1 {
 				t.Fatalf("claim %s=%#v err=%v", eventID, claimed, err)
 			}
@@ -513,7 +520,8 @@ func TestIssueLifecycleEventsPersistNewIssueAndRegressionAtomicallyAcrossDialect
 			t.Fatalf("regChanges=%#v", regChanges)
 		}
 
-		events, err := store.ClaimIssueLifecycleEvents(ctx, "dispatcher-1", 10, base.Add(15*time.Second), time.Minute)
+		dbNow = base.Add(15 * time.Second)
+		events, err := store.ClaimIssueLifecycleEvents(ctx, "dispatcher-1", 10, time.Minute)
 		if err != nil || len(events) != 2 {
 			t.Fatalf("claimed lifecycle events=%#v err=%v", events, err)
 		}
@@ -522,9 +530,10 @@ func TestIssueLifecycleEventsPersistNewIssueAndRegressionAtomicallyAcrossDialect
 			t.Fatalf("unexpected lifecycle sequence=%#v", events)
 		}
 		// Verify fencing & retry/complete semantics on lifecycle events.
+		dbNow = base.Add(16 * time.Second)
 		if err := store.RetryIssueLifecycleEvent(
 			ctx, events[0].ID, "dispatcher-1", events[0].ClaimEpoch,
-			base.Add(16*time.Second), base.Add(17*time.Second), "transient",
+			time.Second, "transient",
 		); err != nil {
 			t.Fatalf("retry lifecycle event: %v", err)
 		}
@@ -533,11 +542,16 @@ func TestIssueLifecycleEventsPersistNewIssueAndRegressionAtomicallyAcrossDialect
 		); !errors.Is(err, errortrack.ErrClaimLost) {
 			t.Fatalf("stale complete after retry err=%v want ErrClaimLost", err)
 		}
+		dbNow = base.Add(17*time.Second - time.Millisecond)
+		earlyReclaim, err := store.ClaimIssueLifecycleEvents(ctx, "dispatcher-2", 10, time.Minute)
+		if err != nil || len(earlyReclaim) != 0 {
+			t.Fatalf("early reclaim before retry backoff=%#v err=%v", earlyReclaim, err)
+		}
+		dbNow = base.Add(17 * time.Second)
 		reclaimed, err := store.ClaimIssueLifecycleEvents(
 			ctx,
 			"dispatcher-2",
 			10,
-			base.Add(18*time.Second),
 			time.Minute,
 		)
 		if err != nil || len(reclaimed) != 1 || reclaimed[0].ID != events[0].ID || reclaimed[0].ClaimEpoch != 2 {
@@ -579,7 +593,7 @@ func TestCompleteErrorEventsBatchMergesDeltasAndReceiptsAcrossDialects(t *testin
 		}, capacity); err != nil {
 			t.Fatal(err)
 		}
-		claimed, err := store.ClaimErrorEvents(ctx, "batch-worker", 10, t0.Add(6*time.Second), time.Minute)
+		claimed, err := store.ClaimErrorEvents(ctx, "batch-worker", 10, time.Minute)
 		if err != nil || len(claimed) != 4 {
 			t.Fatalf("claimed=%d err=%v", len(claimed), err)
 		}
@@ -656,7 +670,7 @@ func TestCompleteErrorEventsBatchMergesDeltasAndReceiptsAcrossDialects(t *testin
 		}, capacity); err != nil {
 			t.Fatal(err)
 		}
-		regClaimed, err := store.ClaimErrorEvents(ctx, "batch-worker", 10, resolvedAt.Add(2*time.Second), time.Minute)
+		regClaimed, err := store.ClaimErrorEvents(ctx, "batch-worker", 10, time.Minute)
 		if err != nil || len(regClaimed) != 2 {
 			t.Fatalf("regClaimed=%d err=%v", len(regClaimed), err)
 		}
@@ -696,6 +710,10 @@ func TestCompleteErrorEventsPartialClaimLostLogsWarnAndCommitsValidAcrossDialect
 			t.Fatal(err)
 		}
 		now := time.Now().UTC().Truncate(time.Millisecond)
+		dbNow := now
+		store.SetDatabaseClockForTest(func() time.Time { return dbNow })
+		t.Cleanup(func() { store.SetDatabaseClockForTest(nil) })
+
 		capacity := errortrack.InboxCapacity{MaxItems: 20, MaxBytes: 1 << 20}
 		entries := make([]errortrack.InboxEntry, 3)
 		for i := range entries {
@@ -709,12 +727,13 @@ func TestCompleteErrorEventsPartialClaimLostLogsWarnAndCommitsValidAcrossDialect
 		if err := store.AcceptErrorEvents(ctx, entries, capacity); err != nil {
 			t.Fatal(err)
 		}
-		claimed, err := store.ClaimErrorEvents(ctx, "worker-a", 10, now, time.Minute)
+		claimed, err := store.ClaimErrorEvents(ctx, "worker-a", 10, time.Minute)
 		if err != nil || len(claimed) != 3 {
 			t.Fatalf("claimed=%d err=%v", len(claimed), err)
 		}
-		// Steal only the first claimed item by worker-b.
-		stolen, err := store.ClaimErrorEvents(ctx, "worker-b", 1, now.Add(2*time.Minute), time.Minute)
+		// Advance DB clock past lease and steal only the first claimed item by worker-b.
+		dbNow = now.Add(2 * time.Minute)
+		stolen, err := store.ClaimErrorEvents(ctx, "worker-b", 1, time.Minute)
 		if err != nil || len(stolen) != 1 || stolen[0].ID != claimed[0].ID {
 			t.Fatalf("stolen=%#v err=%v", stolen, err)
 		}
@@ -787,15 +806,15 @@ func TestCompleteErrorEventsConcurrentLockOrderAvoidsDeadlockAcrossDialects(t *t
 		if err := store.AcceptErrorEvents(ctx, entries, capacity); err != nil {
 			t.Fatal(err)
 		}
-		claimA, err := store.ClaimErrorEvents(ctx, "w-a", 8, now, time.Minute)
+		claimA, err := store.ClaimErrorEvents(ctx, "w-a", 8, time.Minute)
 		if err != nil || len(claimA) != 8 {
 			t.Fatalf("claimA=%d err=%v", len(claimA), err)
 		}
-		claimB, err := store.ClaimErrorEvents(ctx, "w-b", 8, now, time.Minute)
+		claimB, err := store.ClaimErrorEvents(ctx, "w-b", 8, time.Minute)
 		if err != nil || len(claimB) != 8 {
 			t.Fatalf("claimB=%d err=%v", len(claimB), err)
 		}
-		claimC, err := store.ClaimErrorEvents(ctx, "w-c", 8, now, time.Minute)
+		claimC, err := store.ClaimErrorEvents(ctx, "w-c", 8, time.Minute)
 		if err != nil || len(claimC) != 8 {
 			t.Fatalf("claimC=%d err=%v", len(claimC), err)
 		}
@@ -840,8 +859,7 @@ func TestCompleteErrorEventsConcurrentLockOrderAvoidsDeadlockAcrossDialects(t *t
 					item.ID,
 					"w-c",
 					item.ClaimEpoch,
-					now.Add(time.Second),
-					now.Add(2*time.Second),
+					time.Second,
 					"retry",
 				); err != nil {
 					errs <- err
@@ -904,7 +922,7 @@ func TestClaimErrorEventsSQLiteDeduplicatesProjectSlugsAcrossDialects(t *testing
 		); err != nil {
 			t.Fatal(err)
 		}
-		claimed, err := store.ClaimErrorEvents(ctx, "slug-worker", 16, now, time.Minute)
+		claimed, err := store.ClaimErrorEvents(ctx, "slug-worker", 16, time.Minute)
 		if err != nil || len(claimed) != 16 {
 			t.Fatalf("claimed=%d err=%v", len(claimed), err)
 		}
@@ -916,6 +934,486 @@ func TestClaimErrorEventsSQLiteDeduplicatesProjectSlugsAcrossDialects(t *testing
 			if item.ProjectSlug != want {
 				t.Fatalf("item %q projectSlug=%q want %q", item.EventID, item.ProjectSlug, want)
 			}
+		}
+	})
+}
+
+func TestErrorInboxAndLifecycleClaimsUseDatabaseClockAcrossDialects(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, store *Store) {
+		ctx := context.Background()
+		project, err := store.CreateProject(ctx, "DBClock", "db-clock")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		dbNow := time.Date(2026, 11, 24, 12, 0, 0, 600*int(time.Millisecond), time.UTC)
+		store.SetDatabaseClockForTest(func() time.Time { return dbNow })
+		t.Cleanup(func() { store.SetDatabaseClockForTest(nil) })
+
+		// Host AcceptedAt timestamps are intentionally skewed far ahead (+10m)
+		// and far behind (-10m) of the DB clock; both items must be immediately
+		// eligible according to the DB clock.
+		capacity := errortrack.InboxCapacity{MaxItems: 10, MaxBytes: 1 << 20}
+		mkEntry := func(eventID string, hostAcceptedAt time.Time) errortrack.InboxEntry {
+			payload := []byte(fmt.Sprintf(`{"event_id":%q}`, eventID))
+			return errortrack.InboxEntry{
+				ProjectID: project.ID, EventID: eventID, CanonicalDigest: "digest-" + eventID,
+				Payload: payload, PayloadBytes: int64(len(payload)),
+				OccurredAt: hostAcceptedAt, AcceptedAt: hostAcceptedAt,
+			}
+		}
+		if err := store.AcceptErrorEvents(ctx, []errortrack.InboxEntry{
+			mkEntry("skew-ahead", dbNow.Add(10*time.Minute)),
+			mkEntry("skew-behind", dbNow.Add(-10*time.Minute)),
+		}, capacity); err != nil {
+			t.Fatal(err)
+		}
+
+		// Claim both items with a 1-minute lease measured on the DB clock.
+		claimed, err := store.ClaimErrorEvents(ctx, "owner-a", 10, time.Minute)
+		if err != nil || len(claimed) != 2 {
+			t.Fatalf("initial claim=%#v err=%v", claimed, err)
+		}
+		for _, item := range claimed {
+			if item.ClaimUntil.IsZero() {
+				t.Fatalf("item %q missing ClaimUntil", item.EventID)
+			}
+		}
+
+		// 1ms before lease expiry on the DB clock: no takeover allowed.
+		dbNow = dbNow.Add(time.Minute - time.Millisecond)
+		early, err := store.ClaimErrorEvents(ctx, "owner-b", 10, time.Minute)
+		if err != nil || len(early) != 0 {
+			t.Fatalf("early claim at TTL-1ms=%#v err=%v", early, err)
+		}
+
+		// At exact lease expiry on the DB clock: takeover succeeds with incremented epoch.
+		dbNow = dbNow.Add(time.Millisecond)
+		taken, err := store.ClaimErrorEvents(ctx, "owner-b", 10, time.Minute)
+		if err != nil || len(taken) != 2 || taken[0].ClaimEpoch != 2 || taken[1].ClaimEpoch != 2 {
+			t.Fatalf("takeover at TTL=%#v err=%v", taken, err)
+		}
+
+		// Retry item 0 with a 30s backoff computed from the DB clock; release item 1 immediately.
+		if err := store.RetryErrorEvent(
+			ctx,
+			taken[0].ID,
+			"owner-b",
+			taken[0].ClaimEpoch,
+			30*time.Second,
+			"transient",
+		); err != nil {
+			t.Fatalf("RetryErrorEvent: %v", err)
+		}
+		if err := store.ReleaseErrorEvent(ctx, taken[1].ID, "owner-b", taken[1].ClaimEpoch); err != nil {
+			t.Fatalf("ReleaseErrorEvent: %v", err)
+		}
+
+		// Released item 1 is immediately claimable; retried item 0 is not due yet.
+		released, err := store.ClaimErrorEvents(ctx, "owner-c", 10, time.Minute)
+		if err != nil || len(released) != 1 || released[0].ID != taken[1].ID || released[0].Attempts != 2 {
+			t.Fatalf("claim released item=%#v err=%v", released, err)
+		}
+		dbNow = dbNow.Add(30*time.Second - time.Millisecond)
+		earlyRetry, err := store.ClaimErrorEvents(ctx, "owner-c", 10, time.Minute)
+		if err != nil || len(earlyRetry) != 0 {
+			t.Fatalf("early retry claim at delay-1ms=%#v err=%v", earlyRetry, err)
+		}
+		dbNow = dbNow.Add(time.Millisecond)
+		dueRetry, err := store.ClaimErrorEvents(ctx, "owner-c", 10, time.Minute)
+		if err != nil || len(dueRetry) != 1 || dueRetry[0].ID != taken[0].ID || dueRetry[0].ClaimEpoch != 3 {
+			t.Fatalf("due retry claim at delay=%#v err=%v", dueRetry, err)
+		}
+
+		// Complete item 1 with a skewed host ProcessedAt (+20m) so a durable
+		// issue_lifecycle_events row is created; it must still be immediately
+		// claimable on the DB clock.
+		changes, err := store.CompleteErrorEvent(
+			ctx,
+			released[0].ID,
+			"owner-c",
+			released[0].ClaimEpoch,
+			errortrack.IssueDelta{
+				ProjectID: project.ID, Fingerprint: "fp-db-clock", Title: "ClockErr", Level: "error",
+				Count: 1, FirstSeen: dbNow, LastSeen: dbNow, LastEventID: released[0].EventID,
+			},
+			dbNow.Add(20*time.Minute),
+		)
+		if err != nil || len(changes) != 1 {
+			t.Fatalf("CompleteErrorEvent changes=%#v err=%v", changes, err)
+		}
+
+		lcFirst, err := store.ClaimIssueLifecycleEvents(ctx, "lc-a", 10, 45*time.Second)
+		if err != nil || len(lcFirst) != 1 || lcFirst[0].ClaimUntil.IsZero() {
+			t.Fatalf("initial lifecycle claim=%#v err=%v", lcFirst, err)
+		}
+		dbNow = dbNow.Add(45*time.Second - time.Millisecond)
+		if earlyLC, err := store.ClaimIssueLifecycleEvents(ctx, "lc-b", 10, time.Minute); err != nil ||
+			len(earlyLC) != 0 {
+			t.Fatalf("early lifecycle takeover at TTL-1ms=%#v err=%v", earlyLC, err)
+		}
+		dbNow = dbNow.Add(time.Millisecond)
+		lcTaken, err := store.ClaimIssueLifecycleEvents(ctx, "lc-b", 10, time.Minute)
+		if err != nil || len(lcTaken) != 1 || lcTaken[0].ClaimEpoch != 2 {
+			t.Fatalf("lifecycle takeover at TTL=%#v err=%v", lcTaken, err)
+		}
+
+		// Retry lifecycle event with 20s backoff from DB clock.
+		if err := store.RetryIssueLifecycleEvent(
+			ctx,
+			lcTaken[0].ID,
+			"lc-b",
+			lcTaken[0].ClaimEpoch,
+			20*time.Second,
+			"webhook down",
+		); err != nil {
+			t.Fatalf("RetryIssueLifecycleEvent: %v", err)
+		}
+		dbNow = dbNow.Add(20*time.Second - time.Millisecond)
+		if earlyLCRetry, err := store.ClaimIssueLifecycleEvents(ctx, "lc-c", 10, time.Minute); err != nil ||
+			len(earlyLCRetry) != 0 {
+			t.Fatalf("early lifecycle retry at delay-1ms=%#v err=%v", earlyLCRetry, err)
+		}
+		dbNow = dbNow.Add(time.Millisecond)
+		lcDue, err := store.ClaimIssueLifecycleEvents(ctx, "lc-c", 10, time.Minute)
+		if err != nil || len(lcDue) != 1 || lcDue[0].ClaimEpoch != 3 {
+			t.Fatalf("due lifecycle retry at delay=%#v err=%v", lcDue, err)
+		}
+		if err := store.ReleaseIssueLifecycleEvent(ctx, lcDue[0].ID, "lc-c", lcDue[0].ClaimEpoch); err != nil {
+			t.Fatalf("ReleaseIssueLifecycleEvent: %v", err)
+		}
+		lcReleased, err := store.ClaimIssueLifecycleEvents(ctx, "lc-d", 10, time.Minute)
+		if err != nil || len(lcReleased) != 1 || lcReleased[0].Attempts != 3 {
+			t.Fatalf("reclaim released lifecycle event=%#v err=%v", lcReleased, err)
+		}
+	})
+}
+
+// Verify SQLite preserves millisecond precision across a second boundary (ADR 0010)
+// for both telemetry_inbox and issue_lifecycle_events using the real database clock.
+func TestErrorInboxAndLifecycleLeaseKeepsFullTTLAcrossSecondBoundary(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, store *Store) {
+		ctx := context.Background()
+		project, err := store.CreateProject(ctx, "SubsecondInbox", "subsecond-inbox")
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		capacity := errortrack.InboxCapacity{MaxItems: 10, MaxBytes: 1 << 20}
+		mkEntry := func(eventID string) errortrack.InboxEntry {
+			p := []byte(fmt.Sprintf(`{"event_id":%q}`, eventID))
+			return errortrack.InboxEntry{
+				ProjectID: project.ID, EventID: eventID, CanonicalDigest: "digest-" + eventID,
+				Payload: p, PayloadBytes: int64(len(p)), OccurredAt: now, AcceptedAt: now,
+			}
+		}
+		if err := store.AcceptErrorEvents(ctx, []errortrack.InboxEntry{
+			mkEntry("subsec-seed-lc"),
+			mkEntry("subsec-hold"),
+		}, capacity); err != nil {
+			t.Fatal(err)
+		}
+		// Complete the first item to seed a pending issue_lifecycle_events row.
+		seed, err := store.ClaimErrorEvents(ctx, "seed-worker", 1, time.Minute)
+		if err != nil || len(seed) != 1 {
+			t.Fatalf("seed claim=%#v err=%v", seed, err)
+		}
+		if _, err := store.CompleteErrorEvent(
+			ctx,
+			seed[0].ID,
+			"seed-worker",
+			seed[0].ClaimEpoch,
+			errortrack.IssueDelta{
+				ProjectID: project.ID, Fingerprint: "fp-subsec", Title: "SubsecErr", Level: "error",
+				Count: 1, FirstSeen: now, LastSeen: now, LastEventID: seed[0].EventID,
+			},
+			now,
+		); err != nil {
+			t.Fatal(err)
+		}
+
+		const ttl = time.Second
+		sleepUntilSubsecond(600 * time.Millisecond)
+		before := time.Now()
+		inboxClaimed, err := store.ClaimErrorEvents(ctx, "owner-precise", 1, ttl)
+		if err != nil || len(inboxClaimed) != 1 {
+			t.Fatalf("inbox claim=%#v err=%v", inboxClaimed, err)
+		}
+		lcClaimed, err := store.ClaimIssueLifecycleEvents(ctx, "owner-precise", 1, ttl)
+		if err != nil || len(lcClaimed) != 1 {
+			t.Fatalf("lifecycle claim=%#v err=%v", lcClaimed, err)
+		}
+
+		// Right after the next whole-second boundary (~450ms elapsed, well inside 1s TTL),
+		// neither lease may be stolen.
+		sleepUntilSubsecond(50 * time.Millisecond)
+		if stolen, err := store.ClaimErrorEvents(ctx, "owner-thief", 1, ttl); err != nil || len(stolen) != 0 {
+			t.Fatalf(
+				"inbox lease stolen %s after claim (claim_until=%s): %#v err=%v",
+				time.Since(before).Round(time.Millisecond),
+				inboxClaimed[0].ClaimUntil.UTC().Format(time.StampMilli),
+				stolen,
+				err,
+			)
+		}
+		if stolenLC, err := store.ClaimIssueLifecycleEvents(ctx, "owner-thief", 1, ttl); err != nil ||
+			len(stolenLC) != 0 {
+			t.Fatalf(
+				"lifecycle lease stolen %s after claim (claim_until=%s): %#v err=%v",
+				time.Since(before).Round(time.Millisecond),
+				lcClaimed[0].ClaimUntil.UTC().Format(time.StampMilli),
+				stolenLC,
+				err,
+			)
+		}
+	})
+}
+
+type blockingTestEventWriter struct {
+	started chan struct{}
+	release chan struct{}
+	calls   atomic.Int64
+}
+
+func (w *blockingTestEventWriter) WriteErrorEvent(
+	ctx context.Context,
+	_ errortrack.Project,
+	_ json.RawMessage,
+	_ errortrack.Event,
+) error {
+	w.calls.Add(1)
+	if w.started != nil {
+		select {
+		case w.started <- struct{}{}:
+		default:
+		}
+	}
+	if w.release != nil {
+		select {
+		case <-w.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func TestInboxAndLifecycleHostClockSkewCannotStealAcrossDialects(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, store *Store) {
+		ctx := context.Background()
+		project, err := store.CreateProject(ctx, "SkewInbox", "skew-inbox")
+		if err != nil {
+			t.Fatal(err)
+		}
+		errProject := errortrack.Project{ID: project.ID, Slug: project.Slug}
+
+		baseNow := time.Date(2026, 11, 24, 16, 0, 0, 0, time.UTC)
+		var dbNow atomic.Int64
+		dbNow.Store(baseNow.UnixNano())
+		store.SetDatabaseClockForTest(func() time.Time { return time.Unix(0, dbNow.Load()).UTC() })
+		t.Cleanup(func() { store.SetDatabaseClockForTest(nil) })
+
+		makeEvent := func(id string) errortrack.AcceptedEvent {
+			ev := errortrack.Event{
+				EventID: id, Timestamp: baseNow, Platform: "go", Level: "error",
+				Exception: errortrack.Exception{
+					Type: "SkewErr", Value: "boom",
+					Stacktrace: errortrack.Stacktrace{Frames: []errortrack.Frame{{
+						Function: "main.run", Filename: "main.go", InApp: true,
+					}}},
+				},
+			}
+			raw, _ := json.Marshal(ev)
+			return errortrack.AcceptedEvent{Raw: raw, Event: ev}
+		}
+
+		// 1. Error inbox: DB-aligned holder vs +10m ahead and -10m behind replicas.
+		writerA := &blockingTestEventWriter{started: make(chan struct{}, 1), release: make(chan struct{})}
+		writerB := &blockingTestEventWriter{}
+		writerC := &blockingTestEventWriter{}
+		var releaseAOnce sync.Once
+		releaseA := func() { releaseAOnce.Do(func() { close(writerA.release) }) }
+
+		replicaA, err := errortrack.NewInbox(store, writerA, errortrack.InboxOptions{
+			Owner:        "x-replica-a",
+			Now:          func() time.Time { return baseNow },
+			ClaimTTL:     time.Minute,
+			Workers:      1,
+			PollInterval: 5 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			releaseA()
+			_ = replicaA.Close(context.Background())
+		}()
+
+		if err := replicaA.Accept(ctx, errProject, []errortrack.AcceptedEvent{makeEvent("xd-ev-1")}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-writerA.started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("replica-a did not claim its error event")
+		}
+
+		replicaB, err := errortrack.NewInbox(store, writerB, errortrack.InboxOptions{
+			Owner:        "x-replica-b-ahead",
+			Now:          func() time.Time { return baseNow.Add(10 * time.Minute) },
+			ClaimTTL:     time.Minute,
+			Workers:      1,
+			PollInterval: 5 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = replicaB.Close(context.Background()) }()
+
+		replicaC, err := errortrack.NewInbox(store, writerC, errortrack.InboxOptions{
+			Owner:        "x-replica-c-behind",
+			Now:          func() time.Time { return baseNow.Add(-10 * time.Minute) },
+			ClaimTTL:     time.Minute,
+			Workers:      1,
+			PollInterval: 5 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = replicaC.Close(context.Background()) }()
+
+		dbNow.Store(baseNow.Add(time.Minute - time.Millisecond).UnixNano())
+		time.Sleep(50 * time.Millisecond)
+		if writerB.calls.Load() != 0 || writerC.calls.Load() != 0 {
+			t.Fatalf("skewed inbox replicas stole unexpired claim: b=%d c=%d",
+				writerB.calls.Load(), writerC.calls.Load())
+		}
+
+		// Advance DB clock past lease expiry so a competing replica takes over and completes the item,
+		// which also seeds a pending issue_lifecycle_events row.
+		dbNow.Store(baseNow.Add(time.Minute).UnixNano())
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			diag, err := store.ErrorInboxDiagnostics(ctx, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diag.ActiveItems == 0 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for takeover completion: %#v", diag)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if writerB.calls.Load()+writerC.calls.Load() != 1 {
+			t.Fatalf("expected 1 takeover write after DB expiry, got b=%d c=%d",
+				writerB.calls.Load(), writerC.calls.Load())
+		}
+		releaseA()
+		_ = replicaA.Close(context.Background())
+		_ = replicaB.Close(context.Background())
+		_ = replicaC.Close(context.Background())
+
+		// 2. Issue lifecycle queue: DB-aligned holder vs +10m ahead and -10m behind dispatchers.
+		lcBase := baseNow.Add(time.Minute)
+		dbNow.Store(lcBase.UnixNano())
+		startedLC := make(chan struct{}, 1)
+		releaseLC := make(chan struct{})
+		var releaseLCOnce sync.Once
+		closeLC := func() { releaseLCOnce.Do(func() { close(releaseLC) }) }
+		var lcCallsB, lcCallsC atomic.Int64
+		doneLC := make(chan struct{}, 1)
+
+		dispA, err := errortrack.NewInbox(store, &blockingTestEventWriter{}, errortrack.InboxOptions{
+			Owner:        "x-lc-a",
+			Now:          func() time.Time { return lcBase },
+			ClaimTTL:     time.Minute,
+			Workers:      1,
+			PollInterval: time.Hour,
+			OnChange: func(ctx context.Context, _ errortrack.IssueChange) error {
+				select {
+				case startedLC <- struct{}{}:
+				default:
+				}
+				select {
+				case <-releaseLC:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			closeLC()
+			_ = dispA.Close(context.Background())
+		}()
+
+		select {
+		case <-startedLC:
+		case <-time.After(2 * time.Second):
+			t.Fatal("dispA did not claim lifecycle event")
+		}
+
+		dispB, err := errortrack.NewInbox(store, &blockingTestEventWriter{}, errortrack.InboxOptions{
+			Owner:        "x-lc-b-ahead",
+			Now:          func() time.Time { return lcBase.Add(10 * time.Minute) },
+			ClaimTTL:     time.Minute,
+			Workers:      1,
+			PollInterval: 5 * time.Millisecond,
+			OnChange: func(_ context.Context, _ errortrack.IssueChange) error {
+				lcCallsB.Add(1)
+				select {
+				case doneLC <- struct{}{}:
+				default:
+				}
+				return nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = dispB.Close(context.Background()) }()
+
+		dispC, err := errortrack.NewInbox(store, &blockingTestEventWriter{}, errortrack.InboxOptions{
+			Owner:        "x-lc-c-behind",
+			Now:          func() time.Time { return lcBase.Add(-10 * time.Minute) },
+			ClaimTTL:     time.Minute,
+			Workers:      1,
+			PollInterval: 5 * time.Millisecond,
+			OnChange: func(_ context.Context, _ errortrack.IssueChange) error {
+				lcCallsC.Add(1)
+				select {
+				case doneLC <- struct{}{}:
+				default:
+				}
+				return nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = dispC.Close(context.Background()) }()
+
+		dbNow.Store(lcBase.Add(time.Minute - time.Millisecond).UnixNano())
+		time.Sleep(50 * time.Millisecond)
+		if lcCallsB.Load() != 0 || lcCallsC.Load() != 0 {
+			t.Fatalf("skewed lifecycle dispatchers stole unexpired claim: b=%d c=%d",
+				lcCallsB.Load(), lcCallsC.Load())
+		}
+
+		dbNow.Store(lcBase.Add(time.Minute).UnixNano())
+		select {
+		case <-doneLC:
+		case <-time.After(2 * time.Second):
+			t.Fatal("no lifecycle takeover after DB lease expiry")
+		}
+		if lcCallsB.Load()+lcCallsC.Load() != 1 {
+			t.Fatalf("expected 1 lifecycle takeover dispatch after DB expiry, got b=%d c=%d",
+				lcCallsB.Load(), lcCallsC.Load())
 		}
 	})
 }
