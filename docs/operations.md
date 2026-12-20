@@ -97,7 +97,7 @@ When downtime is not acceptable, back up each layer online:
 
 4. Back up embedded signal storage online:
 
-   - Embedded VictoriaMetrics (`127.0.0.1:18428`), VictoriaLogs (`127.0.0.1:19428`), VictoriaTraces (`127.0.0.1:20428`), and `vmagent` (`127.0.0.1:22428`) bind only to loopback and must never be exposed externally.
+   - Embedded VictoriaMetrics (`127.0.0.1:18428`), VictoriaLogs (`127.0.0.1:19428`), VictoriaTraces (`127.0.0.1:20428`), `vmagent` (`127.0.0.1:22428`), and the authenticated scrape egress proxy (`127.0.0.1:<ephemeral>`, when `vmagent` is enabled) bind only to loopback and must never be exposed externally. `<data_dir>/scrape/scrape.yml` is written with mode `0600` because it holds the per-process proxy credential.
    - To back up metrics without downtime, invoke VictoriaMetrics' local snapshot endpoint (`POST http://127.0.0.1:18428/snapshot/create`) together with `vmbackup`, or take an underlying filesystem snapshot (LVM or ZFS). Otherwise schedule a maintenance window for Option A.
 
 ### 2.2 HA mode (PostgreSQL, S3, external Victoria clusters, and Redis)

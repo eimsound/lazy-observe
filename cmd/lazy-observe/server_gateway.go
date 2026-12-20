@@ -184,6 +184,7 @@ func startGateway(
 	loopback *internalLoopback,
 	publicListener *managedPublicListener,
 	otlpGRPCListener *managedOTLPGRPCListener,
+	selfMetrics *selfmetrics.Registry,
 	cleanups *cleanupStack,
 ) (*runningServerGateway, error) {
 	readiness := serverReadiness(cfg, shared, metadata, signals)
@@ -207,10 +208,12 @@ func startGateway(
 		BytesPerSecond:     cfg.IngestRateLimit.BytesPerSecond,
 		MaxTrackedProjects: cfg.IngestRateLimit.MaxTrackedProjects,
 	})
-	selfMetrics := selfmetrics.New(selfmetrics.Config{
-		Version: Version,
-		Commit:  Commit,
-	})
+	if selfMetrics == nil {
+		selfMetrics = selfmetrics.New(selfmetrics.Config{
+			Version: Version,
+			Commit:  Commit,
+		})
+	}
 	gw := gateway.New(
 		gateway.Config{
 			Tokens:                  metadata.store,

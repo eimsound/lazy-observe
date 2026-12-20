@@ -12,11 +12,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/eimsound/lazy-observe/internal/meta"
+	"github.com/eimsound/lazy-observe/internal/outbound"
 )
 
 // TestScrapeManagementE2E is opt-in because it starts all embedded release binaries.
@@ -45,6 +48,17 @@ node_filesystem_size_bytes{mountpoint="/",fstype="ext4"} 1000
 `)
 	}))
 	defer exporter.Close()
+	exporterURL, err := url.Parse(exporter.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var blockedExporterHits atomic.Int32
+	blockedExporter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		blockedExporterHits.Add(1)
+		fmt.Fprint(w, "blocked_internal_metric 1\n")
+	}))
+	defer blockedExporter.Close()
 
 	dataDir := t.TempDir()
 	ctx := context.Background()
@@ -54,6 +68,18 @@ node_filesystem_size_bytes{mountpoint="/",fstype="ext4"} 1000
 	}
 	defaultProject, _ := store.CreateProject(ctx, "Default", "default")
 	p2, _ := store.CreateProject(ctx, "P2", "p2")
+	// Pre-seed a target that is NOT in outbound_allowlist (simulating DNS rebinding
+	// or a target saved before policy tightened) so vmagent must be blocked at dial
+	// time by the in-process scrape egress proxy.
+	blockedTarget, err := store.CreateScrapeTarget(ctx, meta.ScrapeTargetCreate{
+		ProjectSlug: p2.Slug,
+		Name:        "blocked-internal",
+		URL:         blockedExporter.URL + "/metrics",
+		Interval:    "1s",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, _ = store.CreateUser(ctx, "admin", "admin-password", meta.RoleAdmin)
 	viewerUser, err := store.CreateUser(ctx, "viewer", "viewer-password", meta.RoleUser)
 	if err != nil {
@@ -91,7 +117,8 @@ node_filesystem_size_bytes{mountpoint="/",fstype="ext4"} 1000
 		"--storage-startup-timeout",
 		"30s",
 	)
-	cmd.Env = append(os.Environ(), "LO_SECURITY_OUTBOUND_ALLOWLIST=127.0.0.1/32")
+	// Allowlist only the allowed exporter's exact host:port so blockedExporter remains denied.
+	cmd.Env = append(os.Environ(), "LO_SECURITY_OUTBOUND_ALLOWLIST="+exporterURL.Host)
 	cmd.Stdout, cmd.Stderr = &output, &output
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -173,6 +200,7 @@ node_filesystem_size_bytes{mountpoint="/",fstype="ext4"} 1000
 	var health struct {
 		Status       string     `json:"status"`
 		LastScrapeAt *time.Time `json:"last_scrape_at"`
+		LastError    string     `json:"last_error"`
 	}
 	jsonProjectAPI(
 		t,
@@ -185,8 +213,76 @@ node_filesystem_size_bytes{mountpoint="/",fstype="ext4"} 1000
 		&health,
 		http.StatusOK,
 	)
-	if health.Status != "up" || health.LastScrapeAt == nil {
+	if health.Status != "up" || health.LastScrapeAt == nil || health.LastError != "" {
 		t.Fatalf("health=%#v", health)
+	}
+
+	// Verify the non-allowlisted target is blocked at dial time by the scrape egress proxy:
+	// it must never be contacted and must surface as down with the policy reason.
+	blockedJob := fmt.Sprintf("scrape-%d", blockedTarget.ID)
+	waitFor(
+		t,
+		30*time.Second,
+		func() bool {
+			return metricValuesAre(query(p2Token, `up{scrape_job="`+blockedJob+`",project_id="p2"}`), "0")
+		},
+	)
+	if blockedExporterHits.Load() != 0 {
+		t.Fatalf(
+			"non-allowlisted target was contacted %d times despite scrape egress proxy",
+			blockedExporterHits.Load(),
+		)
+	}
+	var blockedHealth struct {
+		Status       string     `json:"status"`
+		LastScrapeAt *time.Time `json:"last_scrape_at"`
+		LastError    string     `json:"last_error"`
+	}
+	jsonProjectAPI(
+		t,
+		client,
+		http.MethodGet,
+		fmt.Sprintf("%s/api/scrape-targets/%d/health", base, blockedTarget.ID),
+		admin,
+		"p2",
+		nil,
+		&blockedHealth,
+		http.StatusOK,
+	)
+	if blockedHealth.Status != "down" || blockedHealth.LastScrapeAt == nil ||
+		blockedHealth.LastError != outbound.ErrBlockedAddress.Error() {
+		t.Fatalf(
+			"blocked target health=%#v want status=down last_error=%q",
+			blockedHealth,
+			outbound.ErrBlockedAddress.Error(),
+		)
+	}
+
+	// Verify rendered scrape.yml has 0600 permissions, proxy_url + proxy_basic_auth on
+	// every job, and the proxy password never appears in server logs.
+	scrapeCfgPath := filepath.Join(dataDir, "scrape", "scrape.yml")
+	scrapeInfo, err := os.Stat(scrapeCfgPath)
+	if err != nil {
+		t.Fatalf("stat scrape.yml: %v", err)
+	}
+	if scrapeInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("scrape.yml mode=%#o want 0600", scrapeInfo.Mode().Perm())
+	}
+	scrapeCfgBytes, err := os.ReadFile(scrapeCfgPath)
+	if err != nil {
+		t.Fatalf("read scrape.yml: %v", err)
+	}
+	scrapeCfgText := string(scrapeCfgBytes)
+	if strings.Count(scrapeCfgText, "proxy_url: http://127.0.0.1:") != 2 ||
+		strings.Count(scrapeCfgText, "proxy_basic_auth:") != 2 {
+		t.Fatalf("expected proxy_url and proxy_basic_auth on both scrape jobs:\n%s", scrapeCfgText)
+	}
+	for _, line := range strings.Split(scrapeCfgText, "\n") {
+		if pw, ok := strings.CutPrefix(strings.TrimSpace(line), "password: "); ok && pw != "" {
+			if strings.Contains(output.String(), pw) {
+				t.Fatal("scrape egress proxy password leaked into server logs")
+			}
+		}
 	}
 	var hosts []hostDTO
 	jsonProjectAPI(t, client, http.MethodGet, base+"/api/hosts", admin, "p2", nil, &hosts, http.StatusOK)

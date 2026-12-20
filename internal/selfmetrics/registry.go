@@ -131,6 +131,28 @@ var outcomeLabels = [outcomeCount]string{
 	OutcomeUpstreamError: "upstream_error",
 }
 
+// ScrapeEgressBlockReason is the bounded label enum for scrape egress proxy blocks.
+type ScrapeEgressBlockReason uint8
+
+const (
+	ScrapeEgressBlockCapacityGlobal ScrapeEgressBlockReason = iota
+	ScrapeEgressBlockCapacityProject
+	ScrapeEgressBlockCapacityTarget
+	ScrapeEgressBlockInvalidTarget
+	ScrapeEgressBlockPolicy
+	ScrapeEgressBlockUnauthorized
+	scrapeEgressBlockReasonCount
+)
+
+var scrapeEgressBlockReasonLabels = [scrapeEgressBlockReasonCount]string{
+	ScrapeEgressBlockCapacityGlobal:  "capacity_global",
+	ScrapeEgressBlockCapacityProject: "capacity_project",
+	ScrapeEgressBlockCapacityTarget:  "capacity_target",
+	ScrapeEgressBlockInvalidTarget:   "invalid_target",
+	ScrapeEgressBlockPolicy:          "policy",
+	ScrapeEgressBlockUnauthorized:    "unauthorized",
+}
+
 var validProtocolSignals = [protocolCount][]Signal{
 	ProtocolGRPC: {SignalLogs, SignalMetrics, SignalTraces},
 	ProtocolHTTP: {
@@ -190,11 +212,12 @@ type Registry struct {
 	startedAt time.Time
 	now       func() time.Time
 
-	httpRequests     [surfaceCount][statusClassCount]atomic.Uint64
-	httpDurations    [surfaceCount]atomicHistogram
-	ingestRequests   [protocolCount][signalCount][outcomeCount]atomic.Uint64
-	ingestRateLimits [protocolCount][signalCount]atomic.Uint64
-	grpcInFlight     atomic.Int64
+	httpRequests        [surfaceCount][statusClassCount]atomic.Uint64
+	httpDurations       [surfaceCount]atomicHistogram
+	ingestRequests      [protocolCount][signalCount][outcomeCount]atomic.Uint64
+	ingestRateLimits    [protocolCount][signalCount]atomic.Uint64
+	grpcInFlight        atomic.Int64
+	scrapeEgressBlocked [scrapeEgressBlockReasonCount]atomic.Uint64
 }
 
 // New constructs a Registry with static build metadata and clock settings.
@@ -262,6 +285,14 @@ func (r *Registry) DecGRPCInFlight() {
 		return
 	}
 	r.grpcInFlight.Add(-1)
+}
+
+// ObserveScrapeEgressBlocked records one request refused by the local scrape egress proxy.
+func (r *Registry) ObserveScrapeEgressBlocked(reason ScrapeEgressBlockReason) {
+	if r == nil || reason >= scrapeEgressBlockReasonCount {
+		return
+	}
+	r.scrapeEgressBlocked[reason].Add(1)
 }
 
 // WritePrometheus writes all registered metrics in deterministic, sorted
@@ -446,6 +477,21 @@ func (r *Registry) WritePrometheus(w io.Writer) error {
 	b.WriteString("lazy_observe_process_uptime_seconds ")
 	b.WriteString(strconv.FormatFloat(uptime, 'g', -1, 64))
 	b.WriteByte('\n')
+
+	// lazy_observe_scrape_egress_blocked_total
+	writeMetricHeader(
+		&b,
+		"lazy_observe_scrape_egress_blocked_total",
+		"Total number of scrape egress proxy requests refused by reason.",
+		"counter",
+	)
+	for reason := ScrapeEgressBlockReason(0); reason < scrapeEgressBlockReasonCount; reason++ {
+		b.WriteString(`lazy_observe_scrape_egress_blocked_total{reason="`)
+		b.WriteString(scrapeEgressBlockReasonLabels[reason])
+		b.WriteString(`"} `)
+		b.WriteString(strconv.FormatUint(r.scrapeEgressBlocked[reason].Load(), 10))
+		b.WriteByte('\n')
+	}
 
 	_, err := io.WriteString(w, b.String())
 	return err

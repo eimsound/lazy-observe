@@ -16,6 +16,13 @@ import (
 	"github.com/eimsound/lazy-observe/internal/outbound"
 )
 
+func testProxySettings() ProxySettings {
+	return ProxySettings{
+		URL:      "http://127.0.0.1:43210",
+		Password: "unit-test-proxy-secret",
+	}
+}
+
 func openTestStore(t *testing.T) *meta.Store {
 	t.Helper()
 	store, err := meta.OpenStore(context.Background(), filepath.Join(t.TempDir(), "meta.db"))
@@ -49,7 +56,7 @@ func TestWriteConfigMultipleProjectsAndLabels(t *testing.T) {
 		ProjectSlug: "p2", Name: "off", URL: "http://example.test:9100/metrics", Interval: "30s", Enabled: &disabled,
 	})
 	path := filepath.Join(t.TempDir(), "scrape.yml")
-	if err := WriteConfig(ctx, store, path); err != nil {
+	if err := WriteConfigWithProxy(ctx, store, path, testProxySettings(), nil); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
@@ -169,8 +176,8 @@ func TestWriteConfigSetsFollowRedirectsFalseLimitsAndSkipsCorruptRow(t *testing.
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "scrape.yml")
-	if err := WriteConfig(ctx, store, path); err != nil {
-		t.Fatalf("corrupt row must not block WriteConfig: %v", err)
+	if err := WriteConfigWithProxy(ctx, store, path, testProxySettings(), nil); err != nil {
+		t.Fatalf("corrupt row must not block WriteConfigWithProxy: %v", err)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -220,6 +227,7 @@ func TestServiceQuotaRollbackConcurrentPatchAndDNSBlocking(t *testing.T) {
 		MaxTargetsPerProject: 2,
 		Resolver:             resolver,
 		OutboundPolicy:       outbound.Policy{},
+		ProxySettings:        testProxySettings(),
 		Reload: func() error {
 			if failReload {
 				return errors.New("reload failed")
@@ -303,8 +311,9 @@ func TestServiceConcurrentSyncIsSerializedAndLeavesNoTempFiles(t *testing.T) {
 	path := filepath.Join(dir, "scrape.yml")
 	var reloads atomic.Int32
 	svc := NewService(Config{
-		Store:      store,
-		ConfigPath: path,
+		Store:         store,
+		ConfigPath:    path,
+		ProxySettings: testProxySettings(),
 		Reload: func() error {
 			reloads.Add(1)
 			return nil
@@ -384,17 +393,20 @@ func TestRenderPureFunctionDeterministicAndFiltersDisabledOrCorrupt(t *testing.T
 		},
 	}
 
-	first, err := Render(input)
+	first, err := RenderWithProxy(input, testProxySettings())
 	if err != nil {
-		t.Fatalf("Render: %v", err)
+		t.Fatalf("RenderWithProxy: %v", err)
 	}
 	// Verify caller slice was not mutated and output is deterministic.
 	if input[0].ID != 20 {
-		t.Fatalf("Render mutated input slice order: first ID=%d want=20", input[0].ID)
+		t.Fatalf("RenderWithProxy mutated input slice order: first ID=%d want=20", input[0].ID)
 	}
-	second, err := Render([]meta.ScrapeTargetView{input[1], input[0], input[2], input[3], input[4]})
+	second, err := RenderWithProxy(
+		[]meta.ScrapeTargetView{input[1], input[0], input[2], input[3], input[4]},
+		testProxySettings(),
+	)
 	if err != nil {
-		t.Fatalf("second Render: %v", err)
+		t.Fatalf("second RenderWithProxy: %v", err)
 	}
 	if string(first) != string(second) {
 		t.Fatalf("Render is non-deterministic:\nfirst:\n%s\nsecond:\n%s", first, second)
@@ -407,27 +419,33 @@ func TestRenderPureFunctionDeterministicAndFiltersDisabledOrCorrupt(t *testing.T
 	}
 	for _, want := range []string{
 		"follow_redirects: false",
+		"disable_keepalive: true",
+		"username: p1-t10",
+		"username: p2-t20",
 		"project_id: alpha",
 		"project_id: beta",
 		"env: staging",
 		"role: db",
 	} {
 		if !strings.Contains(rendered, want) {
-			t.Fatalf("Render output missing %q:\n%s", want, rendered)
+			t.Fatalf("RenderWithProxy output missing %q:\n%s", want, rendered)
 		}
+	}
+	if strings.Count(rendered, "disable_keepalive: true") != 2 {
+		t.Fatalf("expected disable_keepalive: true on every proxied job:\n%s", rendered)
 	}
 	for _, forbidden := range []string{"disabled.example.com", "orphan.example.com", "__address__", "spoof"} {
 		if strings.Contains(rendered, forbidden) {
-			t.Fatalf("Render output leaked %q:\n%s", forbidden, rendered)
+			t.Fatalf("RenderWithProxy output leaked %q:\n%s", forbidden, rendered)
 		}
 	}
 
-	empty, err := Render(nil)
+	empty, err := RenderWithProxy(nil, ProxySettings{})
 	if err != nil {
-		t.Fatalf("Render(nil): %v", err)
+		t.Fatalf("RenderWithProxy(nil, ProxySettings{}): %v", err)
 	}
 	if string(empty) != emptyScrapeConfigYAML {
-		t.Fatalf("Render(nil)=%q want=%q", empty, emptyScrapeConfigYAML)
+		t.Fatalf("RenderWithProxy(nil, ProxySettings{})=%q want=%q", empty, emptyScrapeConfigYAML)
 	}
 }
 
@@ -454,6 +472,7 @@ func TestReconcilerEventDrivenWakeupBackoffRetryAndClosedLoopStatus(t *testing.T
 	svc := NewService(Config{
 		Store:          store,
 		ConfigPath:     cfgPath,
+		ProxySettings:  testProxySettings(),
 		RetryBaseDelay: 10 * time.Millisecond,
 		RetryMaxDelay:  40 * time.Millisecond,
 		Now:            func() time.Time { return fixedNow },
@@ -572,6 +591,7 @@ func TestReconcilerRecoversFromPanicAndRetries(t *testing.T) {
 	svc := NewService(Config{
 		Store:          store,
 		ConfigPath:     cfgPath,
+		ProxySettings:  testProxySettings(),
 		RetryBaseDelay: 15 * time.Millisecond,
 		RetryMaxDelay:  50 * time.Millisecond,
 		Reload: func() error {
@@ -639,9 +659,10 @@ func TestUpdateWithoutURLChangeSkipsDNSAndURLChangeResolvesOutsideDBTx(t *testin
 	}
 	res := &blockingTestResolver{}
 	svc := NewService(Config{
-		Store:      store,
-		ConfigPath: filepath.Join(t.TempDir(), "scrape.yml"),
-		Resolver:   res,
+		Store:         store,
+		ConfigPath:    filepath.Join(t.TempDir(), "scrape.yml"),
+		ProxySettings: testProxySettings(),
+		Resolver:      res,
 	})
 	created, err := svc.Create(ctx, "dns-proj", Input{
 		Name: "app", URL: "http://metrics.example.com:9100/metrics", Interval: "15s",

@@ -65,7 +65,11 @@ func TestUnassignedUserProjectIsolationAndReadOnlyEndpoints(t *testing.T) {
 		RepeatInterval: time.Hour,
 	})
 	t.Cleanup(alerts.Close)
-	scrapes := scrape.NewService(scrape.Config{Store: store, ConfigPath: filepath.Join(t.TempDir(), "scrape.yml")})
+	scrapes := scrape.NewService(scrape.Config{
+		Store:         store,
+		ConfigPath:    filepath.Join(t.TempDir(), "scrape.yml"),
+		ProxySettings: testScrapeProxySettings,
+	})
 	fakeAI := &assistantFakeAI{responses: []string{`{"signal":"metrics","query":"up","explanation":"ok"}`}}
 
 	gw := newMetadataTestGateway(store, Config{

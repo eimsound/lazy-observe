@@ -1,27 +1,38 @@
 package gateway
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	alertpkg "github.com/eimsound/lazy-observe/internal/alert"
 	"github.com/eimsound/lazy-observe/internal/management"
 	"github.com/eimsound/lazy-observe/internal/meta"
+	"github.com/eimsound/lazy-observe/internal/outbound"
 	"github.com/eimsound/lazy-observe/internal/scrape"
 	storagepkg "github.com/eimsound/lazy-observe/internal/storage"
 )
+
+var testScrapeProxySettings = scrape.ProxySettings{
+	URL:      "http://127.0.0.1:43210",
+	Password: "gateway-test-proxy-secret",
+}
 
 func TestScrapeTargetViewerForbidden(t *testing.T) {
 	store := testStore(t)
@@ -30,7 +41,11 @@ func TestScrapeTargetViewerForbidden(t *testing.T) {
 		t.Fatal(err)
 	}
 	viewer := projectSessionCookie(t, store, proj.ID, "scrape-viewer", "password", meta.ProjectRoleViewer)
-	service := scrape.NewService(scrape.Config{Store: store, ConfigPath: filepath.Join(t.TempDir(), "scrape.yml")})
+	service := scrape.NewService(scrape.Config{
+		Store:         store,
+		ConfigPath:    filepath.Join(t.TempDir(), "scrape.yml"),
+		ProxySettings: testScrapeProxySettings,
+	})
 	app := newMetadataTestGateway(store, Config{Tokens: store, Store: store, Scrapes: service}).App()
 	req := httptest.NewRequest(
 		http.MethodPost,
@@ -171,7 +186,11 @@ func TestHostsAndScrapeTargetsRequireValidSessionProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	admin := sessionCookie(t, store, "infra-admin", "password", "admin")
-	service := scrape.NewService(scrape.Config{Store: store, ConfigPath: filepath.Join(t.TempDir(), "scrape.yml")})
+	service := scrape.NewService(scrape.Config{
+		Store:         store,
+		ConfigPath:    filepath.Join(t.TempDir(), "scrape.yml"),
+		ProxySettings: testScrapeProxySettings,
+	})
 	metrics := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"status":"success","data":{"resultType":"vector","result":[]}}`)
 	}))
@@ -214,8 +233,9 @@ func TestDeleteProjectSyncsScrapeTargets(t *testing.T) {
 	var reloads atomic.Int32
 	cfgPath := filepath.Join(t.TempDir(), "scrape.yml")
 	service := scrape.NewService(scrape.Config{
-		Store:      store,
-		ConfigPath: cfgPath,
+		Store:         store,
+		ConfigPath:    cfgPath,
+		ProxySettings: testScrapeProxySettings,
 		Reload: func() error {
 			reloads.Add(1)
 			return nil
@@ -262,7 +282,11 @@ func TestScrapeTargetHealthUsesTimestampAndLatestSeries(t *testing.T) {
 		t.Fatal(err)
 	}
 	admin := sessionCookie(t, store, "health-admin", "password", "admin")
-	service := scrape.NewService(scrape.Config{Store: store, ConfigPath: filepath.Join(t.TempDir(), "scrape.yml")})
+	service := scrape.NewService(scrape.Config{
+		Store:         store,
+		ConfigPath:    filepath.Join(t.TempDir(), "scrape.yml"),
+		ProxySettings: testScrapeProxySettings,
+	})
 	created, err := service.Create(context.Background(), "default", scrape.Input{
 		Name: "multi", URL: "http://exporter.example.com:9100/metrics", Interval: "15s",
 	})
@@ -316,8 +340,9 @@ func TestHostsAndScrapeHealthIsolationAndSanitizedErrors(t *testing.T) {
 	}
 	admin := sessionCookie(t, store, "dual-admin", "password", "admin")
 	service := scrape.NewService(scrape.Config{
-		Store:      store,
-		ConfigPath: filepath.Join(t.TempDir(), "scrape.yml"),
+		Store:         store,
+		ConfigPath:    filepath.Join(t.TempDir(), "scrape.yml"),
+		ProxySettings: testScrapeProxySettings,
 	})
 	created, err := service.Create(context.Background(), "alpha", scrape.Input{
 		Name: "node-a", URL: "http://exporter.example.com:9100/metrics", Interval: "15s",
@@ -503,5 +528,274 @@ func TestProjectScopedAlertAndMetricsRoutesRequireResolvedProject(t *testing.T) 
 			t.Fatalf("%s %s unknown project status=%d body=%s want 404 project_not_found",
 				rt.method, rt.path, resp.StatusCode, body)
 		}
+	}
+}
+
+type staticScrapeResolver map[string][]netip.Addr
+
+func (r staticScrapeResolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
+	if addrs, ok := r[host]; ok {
+		return addrs, nil
+	}
+	return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+}
+
+func TestScrapeTargetHealthReportsEgressPolicyBlockReason(t *testing.T) {
+	store := testStore(t)
+	if _, err := store.CreateProject(context.Background(), "Default", "default"); err != nil {
+		t.Fatal(err)
+	}
+	admin := sessionCookie(t, store, "health-block-admin", "password", "admin")
+
+	proxy, err := scrape.StartEgressProxy(scrape.EgressProxyConfig{
+		Resolver: staticScrapeResolver{"rebound.example": {netip.MustParseAddr("169.254.169.254")}},
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = proxy.Shutdown(context.Background()) }()
+
+	service := scrape.NewService(scrape.Config{
+		Store:      store,
+		ConfigPath: filepath.Join(t.TempDir(), "scrape.yml"),
+		Proxy:      proxy,
+	})
+	created, err := service.Create(context.Background(), "default", scrape.Input{
+		Name:     "rebound",
+		URL:      "http://rebound.example:9100/metrics",
+		Interval: "15s",
+	})
+	if err != nil {
+		t.Fatalf("create target: %v", err)
+	}
+
+	// Trigger a blocked scrape through the egress proxy so it records the coarse policy reason.
+	settings := proxy.Settings()
+	proxyURL, _ := url.Parse(settings.URL)
+	proxyClient := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
+	req, _ := http.NewRequest(http.MethodGet, "http://rebound.example:9100/metrics", nil)
+	req.Header.Set(
+		"Proxy-Authorization",
+		"Basic "+base64.StdEncoding.EncodeToString(
+			[]byte(scrape.FormatProxyUsername(created.Project.ID, created.ID)+":"+settings.Password),
+		),
+	)
+	proxyResp, err := proxyClient.Do(req)
+	if err != nil {
+		t.Fatalf("proxy request: %v", err)
+	}
+	proxyResp.Body.Close()
+	if proxyResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("proxy status=%d want 403", proxyResp.StatusCode)
+	}
+
+	var upValue atomic.Value
+	upValue.Store("0")
+	metrics := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Query().Get("query"), "timestamp(") {
+			fmt.Fprint(
+				w,
+				`{"status":"success","data":{"resultType":"vector","result":[{"metric":{"instance":"rebound.example:9100"},"value":[1700000100,"1700000100"]}]}}`,
+			)
+			return
+		}
+		fmt.Fprintf(
+			w,
+			`{"status":"success","data":{"resultType":"vector","result":[{"metric":{"instance":"rebound.example:9100"},"value":[1700000100,%q]}]}}`,
+			upValue.Load().(string),
+		)
+	}))
+	defer metrics.Close()
+
+	app := newMetadataTestGateway(store, Config{
+		Tokens:  store,
+		Store:   store,
+		Scrapes: service,
+		Metrics: metrics.URL,
+	}).App()
+
+	getHealth := func() map[string]any {
+		t.Helper()
+		hReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/scrape-targets/%d/health", created.ID), nil)
+		hReq.AddCookie(admin)
+		hResp, hErr := app.Test(hReq)
+		if hErr != nil || hResp.StatusCode != http.StatusOK {
+			t.Fatalf("health status=%d err=%v", hResp.StatusCode, hErr)
+		}
+		defer hResp.Body.Close()
+		var out map[string]any
+		if err := json.NewDecoder(hResp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	downHealth := getHealth()
+	if downHealth["status"] != "down" || downHealth["last_error"] != outbound.ErrBlockedAddress.Error() {
+		t.Fatalf("down health=%#v want status=down last_error=%q", downHealth, outbound.ErrBlockedAddress.Error())
+	}
+
+	// Once up=1, last_error is omitted from the health response.
+	upValue.Store("1")
+	upHealth := getHealth()
+	if upHealth["status"] != "up" {
+		t.Fatalf("up health=%#v want status=up", upHealth)
+	}
+	if _, exists := upHealth["last_error"]; exists {
+		t.Fatalf("healthy target must not report last_error: %#v", upHealth)
+	}
+
+	// If the scrape egress proxy stops serving and the target goes down, health
+	// surfaces a sanitized reason so operators know why scrapes are failing closed.
+	if err := proxy.Shutdown(context.Background()); err != nil {
+		t.Fatalf("proxy.Shutdown: %v", err)
+	}
+	upValue.Store("0")
+	proxyDownHealth := getHealth()
+	if proxyDownHealth["status"] != "down" || proxyDownHealth["last_error"] != "scrape egress proxy is not serving" {
+		t.Fatalf(
+			"proxy-down health=%#v want status=down last_error=%q",
+			proxyDownHealth,
+			"scrape egress proxy is not serving",
+		)
+	}
+}
+
+func TestScrapeTargetHealthSurfacesCapacityRefusalReason(t *testing.T) {
+	store := testStore(t)
+	if _, err := store.CreateProject(context.Background(), "Default", "default"); err != nil {
+		t.Fatal(err)
+	}
+	admin := sessionCookie(t, store, "health-cap-admin", "password", "admin")
+
+	silentLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silentLn.Close()
+	go func() {
+		for {
+			c, acceptErr := silentLn.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_, _ = io.Copy(io.Discard, conn)
+			}(c)
+		}
+	}()
+
+	policy, err := outbound.ParseAllowlist([]string{silentLn.Addr().String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy, err := scrape.StartEgressProxy(scrape.EgressProxyConfig{
+		Policy:               policy,
+		MaxConcurrent:        10,
+		MaxConcurrentPerProj: 4,
+		MaxConcurrentPerTgt:  1,
+		IdleTimeout:          2 * time.Second,
+		MaxLifetime:          4 * time.Second,
+		Logger:               slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = proxy.Shutdown(context.Background()) }()
+
+	service := scrape.NewService(scrape.Config{
+		Store:          store,
+		ConfigPath:     filepath.Join(t.TempDir(), "scrape.yml"),
+		OutboundPolicy: policy,
+		Proxy:          proxy,
+	})
+	created, err := service.Create(context.Background(), "default", scrape.Input{
+		Name:     "cap-target",
+		URL:      "https://" + silentLn.Addr().String() + "/metrics",
+		Interval: "15s",
+	})
+	if err != nil {
+		t.Fatalf("create target: %v", err)
+	}
+
+	settings := proxy.Settings()
+	auth := "Basic " + base64.StdEncoding.EncodeToString(
+		[]byte(scrape.FormatProxyUsername(created.Project.ID, created.ID)+":"+settings.Password),
+	)
+
+	// Hold the single per-target slot open, then trigger a 503 capacity refusal.
+	c1, err := net.DialTimeout("tcp", proxy.Addr(), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c1.Close()
+	_, _ = fmt.Fprintf(
+		c1,
+		"CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: %s\r\n\r\n",
+		silentLn.Addr().String(),
+		proxy.Addr(),
+		auth,
+	)
+	r1, err := http.ReadResponse(bufio.NewReader(c1), &http.Request{Method: http.MethodConnect})
+	if err != nil || r1.StatusCode != http.StatusOK {
+		t.Fatalf("slot 1 CONNECT err=%v resp=%v", err, r1)
+	}
+	r1.Body.Close()
+
+	c2, err := net.DialTimeout("tcp", proxy.Addr(), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fmt.Fprintf(
+		c2,
+		"CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: %s\r\n\r\n",
+		silentLn.Addr().String(),
+		proxy.Addr(),
+		auth,
+	)
+	r2, err := http.ReadResponse(bufio.NewReader(c2), &http.Request{Method: http.MethodConnect})
+	c2.Close()
+	if err != nil || r2.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("slot 2 CONNECT err=%v resp=%v want 503", err, r2)
+	}
+	r2.Body.Close()
+
+	metrics := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Query().Get("query"), "timestamp(") {
+			fmt.Fprint(
+				w,
+				`{"status":"success","data":{"resultType":"vector","result":[{"metric":{"instance":"cap"},"value":[1700000100,"1700000100"]}]}}`,
+			)
+			return
+		}
+		fmt.Fprint(
+			w,
+			`{"status":"success","data":{"resultType":"vector","result":[{"metric":{"instance":"cap"},"value":[1700000100,"0"]}]}}`,
+		)
+	}))
+	defer metrics.Close()
+
+	app := newMetadataTestGateway(store, Config{
+		Tokens:  store,
+		Store:   store,
+		Scrapes: service,
+		Metrics: metrics.URL,
+	}).App()
+
+	hReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/scrape-targets/%d/health", created.ID), nil)
+	hReq.AddCookie(admin)
+	hResp, err := app.Test(hReq)
+	if err != nil || hResp.StatusCode != http.StatusOK {
+		t.Fatalf("health status=%d err=%v", hResp.StatusCode, err)
+	}
+	defer hResp.Body.Close()
+	var out map[string]any
+	if err := json.NewDecoder(hResp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if out["status"] != "down" || out["last_error"] != "scrape egress proxy per-target concurrency limit reached" {
+		t.Fatalf("capacity health=%#v want per-target concurrency limit reason", out)
 	}
 }

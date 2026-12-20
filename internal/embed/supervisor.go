@@ -215,12 +215,12 @@ func Start(ctx context.Context, cfg Config) (*Supervisor, error) {
 		if cfg.ScrapeConfigPath == "" {
 			cfg.ScrapeConfigPath = filepath.Join(dataDir, "scrape", "scrape.yml")
 		}
-		if err := os.MkdirAll(filepath.Dir(cfg.ScrapeConfigPath), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(cfg.ScrapeConfigPath), 0o700); err != nil {
 			cancelLifecycle()
 			return nil, fmt.Errorf("create scrape config directory: %w", err)
 		}
 		if _, err := os.Stat(cfg.ScrapeConfigPath); errors.Is(err, os.ErrNotExist) {
-			if err := os.WriteFile(cfg.ScrapeConfigPath, []byte("scrape_configs: []\n"), 0o644); err != nil {
+			if err := os.WriteFile(cfg.ScrapeConfigPath, []byte("scrape_configs: []\n"), 0o600); err != nil {
 				cancelLifecycle()
 				return nil, fmt.Errorf("create initial scrape config: %w", err)
 			}

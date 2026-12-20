@@ -290,7 +290,13 @@ func (g *Gateway) scrapeTargetHealth(c fiber.Ctx) error {
 			}
 		}
 	}
-	return c.JSON(fiber.Map{"status": status, "last_scrape_at": last, "scrape_job": job})
+	response := fiber.Map{"status": status, "last_scrape_at": last, "scrape_job": job}
+	if status != "up" {
+		if reason := g.scrapes.TargetHealthError(target.ID, target.URL); reason != "" {
+			response["last_error"] = reason
+		}
+	}
+	return c.JSON(response)
 }
 
 type hostDTO struct {

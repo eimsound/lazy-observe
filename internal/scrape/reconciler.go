@@ -149,7 +149,7 @@ func (s *Service) syncActiveLocked(ctx context.Context, forceReload bool) error 
 	// concurrently while we write/reload keeps appliedRevision < desiredRevision
 	// and triggers a follow-up reconciliation pass.
 	targetRev := s.desiredRevisionSnapshot()
-	data, err := renderConfig(ctx, s.store, s.logger)
+	data, err := renderConfigWithProxy(ctx, s.store, s.proxySettings, s.logger)
 	if err != nil {
 		s.recordSyncError(err)
 		return err

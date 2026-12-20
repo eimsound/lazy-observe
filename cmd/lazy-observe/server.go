@@ -7,8 +7,10 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	appconfig "github.com/eimsound/lazy-observe/internal/config"
+	"github.com/eimsound/lazy-observe/internal/selfmetrics"
 	"github.com/spf13/cobra"
 )
 
@@ -81,16 +83,34 @@ func runServer(cfg appconfig.Config) error {
 	}
 	cleanups.PushFunc("metadata", metadata.Close)
 
-	signals, err := startSignalStorage(ctx, cfg, metadata.store, logger)
+	selfMetrics := selfmetrics.New(selfmetrics.Config{
+		Version: Version,
+		Commit:  Commit,
+	})
+
+	signals, err := startSignalStorage(
+		ctx,
+		cfg,
+		metadata.store,
+		&essentials.outboundPolicy,
+		loopback,
+		otlpGRPCListener.Port(),
+		selfMetrics,
+		logger,
+	)
 	if err != nil {
 		return err
 	}
-	cleanups.Push("signal-storage", signals.supervisor.Shutdown)
-
-	enrichServerOutboundPolicy(&essentials.outboundPolicy, cfg, loopback, signals)
-	if port := otlpGRPCListener.Port(); port > 0 {
-		essentials.outboundPolicy.BlockedPorts[port] = struct{}{}
+	var proxyShutdown func(context.Context) error
+	if signals.scrapeProxy != nil {
+		proxyShutdown = signals.scrapeProxy.Shutdown
 	}
+	registerSignalStorageCleanups(
+		cleanups,
+		cfg.Process.ShutdownTimeout.Value(),
+		signals.supervisor.Shutdown,
+		proxyShutdown,
+	)
 
 	monitoring := startSelfMonitoring(cfg, loopback.baseURL, metadata.selfProject, metadata.selfToken, logger)
 	cleanups.PushFunc("self-monitoring", monitoring.Shutdown)
@@ -110,12 +130,36 @@ func runServer(cfg appconfig.Config) error {
 		loopback,
 		publicListener,
 		otlpGRPCListener,
+		selfMetrics,
 		cleanups,
 	)
 	if err != nil {
 		return err
 	}
 	return waitForServerExit(ctx, drainSig, cfg, monitoring, signals.supervisor, runningGateway, services.Close)
+}
+
+// registerSignalStorageCleanups registers the scrape egress proxy before the
+// component supervisor so LIFO cleanup always stops vmagent before shutting
+// down the proxy it scrapes through.
+func registerSignalStorageCleanups(
+	cleanups *cleanupStack,
+	shutdownTimeout time.Duration,
+	supervisorShutdown func() error,
+	proxyShutdown func(context.Context) error,
+) {
+	if proxyShutdown != nil {
+		cleanups.Push("scrape-egress-proxy", func() error {
+			timeout := shutdownTimeout
+			if timeout <= 0 {
+				timeout = 5 * time.Second
+			}
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			return proxyShutdown(shutdownCtx)
+		})
+	}
+	cleanups.Push("signal-storage", supervisorShutdown)
 }
 
 func loadServerEssentials(cfg appconfig.Config) (serverEssentials, error) {
