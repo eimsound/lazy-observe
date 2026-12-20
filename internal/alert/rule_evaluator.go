@@ -36,6 +36,13 @@ const (
 	minLeaseRenewalInterval           = 50 * time.Millisecond
 	maxEvaluationDueSlack             = 250 * time.Millisecond
 	maxWarnedInvalidIntervals         = 1024
+	// idleLeaseMinRemainingDivisor sets the remaining database-clock lease life
+	// threshold (leaseTTL / 2) below which an idle lease is routed through
+	// AcquireAlertRuleLease to extend it. Background renewal runs every
+	// leaseTTL / 3, so healthy renewal keeps remaining life above leaseTTL / 2
+	// with zero extra per-rule acquires, while a failing renewal loop falls
+	// back to per-tick extension before expiry.
+	idleLeaseMinRemainingDivisor = 2
 )
 
 type SignalBackend interface {
@@ -107,11 +114,34 @@ type RuleEvaluatorConfig struct {
 	Now               func() time.Time
 }
 
+type evaluatorStore interface {
+	HeartbeatAlertEngine(context.Context, string, time.Duration) (meta.AlertEngineMember, error)
+	DeleteExpiredAlertEngineMembers(context.Context) (int64, error)
+	DeleteAlertEngineMember(context.Context, string) (bool, error)
+	ActiveAlertEngineMembers(context.Context) ([]meta.AlertEngineMember, error)
+	AlertEvaluationRules(context.Context) ([]meta.AlertRuleView, error)
+	ActiveAlertRuleLeases(context.Context, string) ([]meta.AlertRuleLease, time.Time, error)
+	AcquireAlertRuleLease(context.Context, int, string, time.Duration) (meta.AlertRuleLease, error)
+	AlertRuleByID(context.Context, int) (meta.AlertRuleView, error)
+	RenewAlertRuleLeases(
+		context.Context,
+		string,
+		[]meta.AlertRuleLease,
+		time.Duration,
+	) ([]meta.AlertRuleLease, []meta.AlertRuleLease, error)
+	ReleaseAlertRuleLease(context.Context, int, string, int64) (bool, error)
+	AlertRuleStates(context.Context, int) ([]meta.AlertRuleState, error)
+	AlertPolicySnapshot(context.Context, int, time.Time) (meta.AlertPolicySnapshot, error)
+	ProjectFiringAlertRuleStates(context.Context, int) ([]meta.AlertRuleState, error)
+	ProjectFiringPlatformAlertStates(context.Context, int) ([]meta.PlatformAlertState, error)
+	CommitNativeAlertEvaluation(context.Context, meta.NativeAlertEvaluation) error
+}
+
 // RuleEvaluator is the native rule evaluator retained under its original
 // type name for source compatibility. Every rule has notification authority
 // only while this instance owns its database-backed lease and fencing epoch.
 type RuleEvaluator struct {
-	store             *meta.Store
+	store             evaluatorStore
 	query             RuleQuery
 	memberID          string
 	tickInterval      time.Duration
@@ -500,6 +530,25 @@ func (e *RuleEvaluator) evaluateCycle(ctx context.Context) {
 	e.evaluateRules(ctx, rules, memberIDs, cycleNow)
 }
 
+// ruleEvalTime returns the anchored evaluation timestamp when a rule is due on
+// this tick, or the zero time when the rule is not yet due.
+func ruleEvalTime(cycleNow, last, wake time.Time, interval, slack time.Duration) time.Time {
+	if last.IsZero() {
+		return cycleNow
+	}
+	dueAt := last.Add(interval)
+	if !wake.IsZero() && wake.Before(dueAt) {
+		dueAt = wake
+	}
+	if cycleNow.Add(slack).Before(dueAt) {
+		return time.Time{}
+	}
+	if cycleNow.Before(dueAt) {
+		return dueAt
+	}
+	return cycleNow
+}
+
 func (e *RuleEvaluator) evaluateRules(
 	ctx context.Context,
 	rules []meta.AlertRuleView,
@@ -511,14 +560,22 @@ func (e *RuleEvaluator) evaluateRules(
 	} else {
 		cycleNow = cycleNow.UTC()
 	}
+	type ownedCandidate struct {
+		rule     *meta.AlertRuleView
+		interval time.Duration
+	}
+	type idleCandidate struct {
+		rule       *meta.AlertRuleView
+		localLease meta.AlertRuleLease
+	}
 	type evaluationTask struct {
 		rule    *meta.AlertRuleView
 		project *meta.ProjectInfo
 		lease   meta.AlertRuleLease
 		now     time.Time
 	}
-	owned := make(map[int]struct{})
-	var dueTasks []evaluationTask
+
+	candidates := make([]ownedCandidate, 0, len(rules))
 	for i := range rules {
 		rule := &rules[i]
 		if !rule.Enabled || rule.EvaluationEngine != "native" {
@@ -531,6 +588,90 @@ func (e *RuleEvaluator) evaluateRules(
 		if ownerErr != nil || string(owner) != e.memberID {
 			continue
 		}
+		candidates = append(candidates, ownedCandidate{
+			rule:     rule,
+			interval: e.ruleInterval(rule),
+		})
+	}
+
+	// Idle-vs-due classification uses the cycle's AlertEvaluationRules snapshot
+	// without reloading non-due rules. Contract: a non-fencing rule edit (such
+	// as shortening evaluation_interval) committed while a tick is already
+	// running after AlertEvaluationRules is picked up no later than the next
+	// tick (one-tick bound); edits committed between ticks take effect on that
+	// tick, and fencing edits (expression, signal, disable/enable, pause,
+	// delete) committed before the batch read of a tick are caught on that tick
+	// via ActiveAlertRuleLeases.
+	slack := e.dueSlack()
+	var (
+		idleCandidates []idleCandidate
+		needAcquire    []*meta.AlertRuleView
+	)
+	e.mu.Lock()
+	for _, c := range candidates {
+		localLease, hasLease := e.leases[c.rule.ID]
+		if !hasLease {
+			needAcquire = append(needAcquire, c.rule)
+			continue
+		}
+		if !ruleEvalTime(cycleNow, e.lastDue[c.rule.ID], e.wakeAt[c.rule.ID], c.interval, slack).IsZero() {
+			needAcquire = append(needAcquire, c.rule)
+			continue
+		}
+		idleCandidates = append(idleCandidates, idleCandidate{
+			rule:       c.rule,
+			localLease: localLease,
+		})
+	}
+	e.mu.Unlock()
+
+	owned := make(map[int]struct{}, len(candidates))
+	if len(idleCandidates) > 0 {
+		activeLeases, dbNow, err := e.store.ActiveAlertRuleLeases(ctx, e.memberID)
+		if errors.Is(err, meta.ErrInactiveAlertEngineMember) {
+			for _, c := range candidates {
+				e.leaseLossesTotal.Add(1)
+				e.mu.Lock()
+				knownEpoch := e.leases[c.rule.ID].Epoch
+				delete(e.leases, c.rule.ID)
+				delete(e.lastDue, c.rule.ID)
+				delete(e.wakeAt, c.rule.ID)
+				e.mu.Unlock()
+				slog.Warn("skip alert rule evaluation after lease rejection", "rule_id", c.rule.ID,
+					"member_id", e.memberID, "lease_epoch", knownEpoch, "error", err)
+			}
+			e.releaseUnowned(ctx, owned)
+			return
+		}
+		if err != nil {
+			if !errors.Is(err, context.Canceled) {
+				slog.Warn("verify active alert rule leases failed; falling back to per-rule acquire",
+					"member_id", e.memberID, "idle_candidates", len(idleCandidates), "error", err)
+			}
+			for _, idle := range idleCandidates {
+				needAcquire = append(needAcquire, idle.rule)
+			}
+		} else {
+			activeByRule := make(map[int]meta.AlertRuleLease, len(activeLeases))
+			for _, lease := range activeLeases {
+				activeByRule[lease.RuleID] = lease
+			}
+			minRemaining := e.leaseTTL / idleLeaseMinRemainingDivisor
+			for _, idle := range idleCandidates {
+				if dbLease, ok := activeByRule[idle.rule.ID]; ok &&
+					dbLease.Epoch == idle.localLease.Epoch &&
+					!dbNow.IsZero() &&
+					dbLease.ExpiresAt.Sub(dbNow) > minRemaining {
+					owned[idle.rule.ID] = struct{}{}
+					continue
+				}
+				needAcquire = append(needAcquire, idle.rule)
+			}
+		}
+	}
+
+	var dueTasks []evaluationTask
+	for _, rule := range needAcquire {
 		lease, leaseErr := e.store.AcquireAlertRuleLease(ctx, rule.ID, e.memberID, e.leaseTTL)
 		if errors.Is(leaseErr, meta.ErrRuleLeaseHeld) || errors.Is(leaseErr, meta.ErrInactiveAlertEngineMember) {
 			e.leaseLossesTotal.Add(1)
@@ -578,30 +719,26 @@ func (e *RuleEvaluator) evaluateRules(
 		}
 		owned[fresh.ID] = struct{}{}
 		interval := e.ruleInterval(&fresh)
-		slack := e.dueSlack()
 		e.mu.Lock()
-		e.leases[fresh.ID] = lease
-		last, hasLast := e.lastDue[fresh.ID]
-		var evalNow time.Time
-		if !hasLast || last.IsZero() {
-			evalNow = cycleNow
-		} else {
-			dueAt := last.Add(interval)
-			if wake, hasWake := e.wakeAt[fresh.ID]; hasWake && !wake.IsZero() && wake.Before(dueAt) {
-				dueAt = wake
-			}
-			if !cycleNow.Add(slack).Before(dueAt) {
-				evalNow = cycleNow
-				if evalNow.Before(dueAt) {
-					evalNow = dueAt
-				}
-			}
+		var staleEpoch int64
+		if prevLease, hadPrev := e.leases[fresh.ID]; hadPrev && prevLease.Epoch != lease.Epoch {
+			staleEpoch = prevLease.Epoch
+			// The schedule (lastDue/wakeAt) is kept on re-acquire as on main;
+			// the definition is always reloaded on this path, so a changed rule
+			// runs at its next scheduled time with the new definition.
 		}
+		e.leases[fresh.ID] = lease
+		evalNow := ruleEvalTime(cycleNow, e.lastDue[fresh.ID], e.wakeAt[fresh.ID], interval, slack)
 		if !evalNow.IsZero() {
 			e.lastDue[fresh.ID] = evalNow
 			delete(e.wakeAt, fresh.ID)
 		}
 		e.mu.Unlock()
+		if staleEpoch > 0 {
+			e.leaseLossesTotal.Add(1)
+			slog.Warn("discard stale alert rule lease before re-acquiring", "rule_id", fresh.ID,
+				"member_id", e.memberID, "lease_epoch", staleEpoch, "new_lease_epoch", lease.Epoch)
+		}
 		if !evalNow.IsZero() {
 			freshCopy := fresh
 			dueTasks = append(dueTasks, evaluationTask{
@@ -916,6 +1053,11 @@ func (e *RuleEvaluator) releaseUnowned(ctx context.Context, owned map[int]struct
 			delete(e.warnedIntervals, ruleID)
 			delete(e.warnedRepeats, ruleID)
 			delete(e.ruleStatuses, ruleID)
+		}
+	}
+	for ruleID := range e.warnedIntervals {
+		if _, ok := owned[ruleID]; !ok {
+			delete(e.warnedIntervals, ruleID)
 		}
 	}
 	e.mu.Unlock()

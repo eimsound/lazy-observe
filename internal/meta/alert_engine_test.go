@@ -297,3 +297,195 @@ func TestPostgresConcurrentAlertRuleLeaseHasOneWinner(t *testing.T) {
 		t.Fatalf("lease race winners=%d held=%d", winners, held)
 	}
 }
+
+func TestActiveAlertRuleLeasesDualDialect(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, store *Store) {
+		ctx := context.Background()
+
+		// Invalid member ID is rejected before querying.
+		if _, _, err := store.ActiveAlertRuleLeases(ctx, ""); err == nil {
+			t.Fatal("expected error for empty member ID")
+		}
+		if _, _, err := store.ActiveAlertRuleLeases(ctx, " padded "); err == nil {
+			t.Fatal("expected error for whitespace-padded member ID")
+		}
+
+		// Missing member returns ErrInactiveAlertEngineMember.
+		if _, _, err := store.ActiveAlertRuleLeases(
+			ctx,
+			"missing-member",
+		); !errors.Is(
+			err,
+			ErrInactiveAlertEngineMember,
+		) {
+			t.Fatalf("missing member err=%v want ErrInactiveAlertEngineMember", err)
+		}
+
+		baseTime := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+		curTime := baseTime
+		store.SetDatabaseClockForTest(func() time.Time { return curTime })
+		defer store.SetDatabaseClockForTest(nil)
+
+		project, err := store.CreateProject(ctx, "ActiveLeases", "active-leases")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ruleIDs []int
+		for i := range 4 {
+			r, createErr := store.CreateAlertRule(ctx, AlertRuleCreate{
+				ProjectSlug: project.Slug,
+				Name:        fmt.Sprintf("LeaseRule-%d", i),
+				Signal:      "metrics",
+				Expression:  "up == 0",
+				For:         "0s",
+				Severity:    "warning",
+			})
+			if createErr != nil {
+				t.Fatal(createErr)
+			}
+			ruleIDs = append(ruleIDs, r.ID)
+		}
+
+		if _, err := store.HeartbeatAlertEngine(ctx, "engine-a", 30*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.HeartbeatAlertEngine(ctx, "engine-b", 30*time.Second); err != nil {
+			t.Fatal(err)
+		}
+
+		// Active member with 0 leases returns empty slice, database clock timestamp, and nil error.
+		leases, dbNow, err := store.ActiveAlertRuleLeases(ctx, "engine-a")
+		if err != nil || len(leases) != 0 || !dbNow.Equal(baseTime) {
+			t.Fatalf("active member with 0 leases: leases=%#v dbNow=%v (want %v) err=%v",
+				leases, dbNow, baseTime, err)
+		}
+
+		// Acquire: rule 0 (10s TTL), rule 1 (20s TTL), rule 2 (20s TTL then released), rule 3 (held by engine-b).
+		lease0, err := store.AcquireAlertRuleLease(ctx, ruleIDs[0], "engine-a", 10*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease1, err := store.AcquireAlertRuleLease(ctx, ruleIDs[1], "engine-a", 20*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease2, err := store.AcquireAlertRuleLease(ctx, ruleIDs[2], "engine-a", 20*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if released, relErr := store.ReleaseAlertRuleLease(ctx, ruleIDs[2], "engine-a", lease2.Epoch); relErr != nil ||
+			!released {
+			t.Fatalf("release rule 2: released=%v err=%v", released, relErr)
+		}
+		if _, err := store.AcquireAlertRuleLease(ctx, ruleIDs[3], "engine-b", 20*time.Second); err != nil {
+			t.Fatal(err)
+		}
+
+		// At t0 + 5.000s (exact TTL/2 boundary for rule 0's 10s TTL, 15s left for rule 1):
+		// remaining life on the database clock matches exact expected durations on both dialects.
+		curTime = baseTime.Add(5 * time.Second)
+		leases, dbNow, err = store.ActiveAlertRuleLeases(ctx, "engine-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !dbNow.Equal(curTime) || len(leases) != 2 ||
+			leases[0].ExpiresAt.Sub(dbNow) != 5*time.Second ||
+			leases[1].ExpiresAt.Sub(dbNow) != 15*time.Second {
+			t.Fatalf("at 5.000s: dbNow=%v leases=%#v want remaining [5s, 15s]", dbNow, leases)
+		}
+
+		// At t0 + 9.999s (1ms before rule 0 expires): both rule 0 and rule 1 are active with exact ms remaining.
+		curTime = baseTime.Add(10*time.Second - time.Millisecond)
+		leases, dbNow, err = store.ActiveAlertRuleLeases(ctx, "engine-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !dbNow.Equal(curTime) || len(leases) != 2 ||
+			leases[0].RuleID != ruleIDs[0] || leases[0].OwnerID != "engine-a" || leases[0].Epoch != lease0.Epoch ||
+			leases[0].ExpiresAt.IsZero() || leases[0].UpdatedAt.IsZero() ||
+			leases[0].ExpiresAt.Sub(dbNow) != time.Millisecond ||
+			leases[1].RuleID != ruleIDs[1] || leases[1].OwnerID != "engine-a" || leases[1].Epoch != lease1.Epoch ||
+			leases[1].ExpiresAt.IsZero() || leases[1].UpdatedAt.IsZero() ||
+			leases[1].ExpiresAt.Sub(dbNow) != 10*time.Second+time.Millisecond {
+			t.Fatalf("leases at 9.999s=%#v dbNow=%v want rules [%d,%d]", leases, dbNow, ruleIDs[0], ruleIDs[1])
+		}
+
+		// At exact expiry boundary t0 + 10.000s: rule 0 is expired (expires_at > CURRENT_TIMESTAMP is false),
+		// only rule 1 remains active with 10s remaining.
+		curTime = baseTime.Add(10 * time.Second)
+		leases, dbNow, err = store.ActiveAlertRuleLeases(ctx, "engine-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !dbNow.Equal(curTime) || len(leases) != 1 || leases[0].RuleID != ruleIDs[1] ||
+			leases[0].Epoch != lease1.Epoch || leases[0].ExpiresAt.Sub(dbNow) != 10*time.Second {
+			t.Fatalf("leases at 10.000s=%#v dbNow=%v want only rule %d with 10s remaining", leases, dbNow, ruleIDs[1])
+		}
+
+		// Renew rule 1 with 30s TTL (expires at t0 + 40s), then advance to member expiry boundary t0 + 30s:
+		// even though rule 1 lease expires at t0 + 40s, engine-a's membership expired at t0 + 30s -> ErrInactiveAlertEngineMember.
+		if _, err := store.RenewAlertRuleLease(ctx, ruleIDs[1], "engine-a", lease1.Epoch, 30*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		curTime = baseTime.Add(30 * time.Second)
+		if _, _, err := store.ActiveAlertRuleLeases(ctx, "engine-a"); !errors.Is(err, ErrInactiveAlertEngineMember) {
+			t.Fatalf("expired member err=%v want ErrInactiveAlertEngineMember", err)
+		}
+
+		// Statement count check: ActiveAlertRuleLeases executes a single SQL statement regardless of lease count,
+		// and works with the real database clock (no SetDatabaseClockForTest override).
+		curTime = baseTime.Add(5 * time.Second)
+		if _, err := store.HeartbeatAlertEngine(ctx, "engine-batch", time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 20 {
+			r, createErr := store.CreateAlertRule(ctx, AlertRuleCreate{
+				ProjectSlug: project.Slug,
+				Name:        fmt.Sprintf("BatchRule-%02d", i),
+				Signal:      "metrics",
+				Expression:  "up == 0",
+				For:         "0s",
+				Severity:    "warning",
+			})
+			if createErr != nil {
+				t.Fatal(createErr)
+			}
+			if _, acqErr := store.AcquireAlertRuleLease(ctx, r.ID, "engine-batch", time.Minute); acqErr != nil {
+				t.Fatal(acqErr)
+			}
+		}
+		recStore, rec := openRecordingStore(t, store)
+		recStore.SetDatabaseClockForTest(func() time.Time { return curTime })
+		defer recStore.SetDatabaseClockForTest(nil)
+		rec.reset(false)
+		batchLeases, batchNow, err := recStore.ActiveAlertRuleLeases(ctx, "engine-batch")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(batchLeases) != 20 || !batchNow.Equal(curTime) {
+			t.Fatalf("batch leases=%d batchNow=%v want 20 / %v", len(batchLeases), batchNow, curTime)
+		}
+		if stmts := rec.snapshot(); len(stmts) != 1 {
+			t.Fatalf("ActiveAlertRuleLeases issued %d SQL statements, want 1: %#v", len(stmts), stmts)
+		}
+
+		// Real database clock smoke check (without SetDatabaseClockForTest) on both SQLite and PostgreSQL.
+		store.SetDatabaseClockForTest(nil)
+		if _, err := store.HeartbeatAlertEngine(ctx, "engine-real-clock", time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.AcquireAlertRuleLease(ctx, ruleIDs[0], "engine-real-clock", 20*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		realLeases, realDBNow, err := store.ActiveAlertRuleLeases(ctx, "engine-real-clock")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(realLeases) != 1 || realDBNow.IsZero() {
+			t.Fatalf("real clock leases=%#v dbNow=%v", realLeases, realDBNow)
+		}
+		if rem := realLeases[0].ExpiresAt.Sub(realDBNow); rem <= 10*time.Second || rem > 21*time.Second {
+			t.Fatalf("real clock remaining=%s want in (10s, 21s]", rem)
+		}
+	})
+}
