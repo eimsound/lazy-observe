@@ -965,6 +965,8 @@ export const en: typeof zh = {
     filterRule: "Rule: {{rule}}",
     clearFilter: "Clear filter",
     activeCount: "{{count}} firing",
+    newer: "Newer",
+    older: "Older",
     // rules
     newRule: "New rule",
     editRule: "Edit rule",
@@ -1163,6 +1165,7 @@ export const en: typeof zh = {
     lastHour: "Last hour",
     bySeverityCritical: "{{count}} critical",
     bySeverityWarning: "{{count}} warning",
+    activeAlertsPartialScope: "in latest {{count}}",
   },
   issues: {
     mockBadge: "Mock mode",

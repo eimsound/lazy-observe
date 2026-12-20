@@ -39,6 +39,7 @@
 | 自身运维指标 | `GET /metrics` | Prometheus 文本格式 0.0.4（`text/plain; version=0.0.4; charset=utf-8`）；通过 `metrics_endpoint.enabled` 显式开启（默认关闭），默认需管理员鉴权，可选静态 scrape Bearer Token 或显式 `allow_unauthenticated`；启用内嵌 Web UI 时，浏览器对 `/metrics` 的文档导航（`text/html`）返回控制台 SPA 壳页，其余客户端始终遵循指标端点契约（第 2.2 节） |
 | 前端自监控配置 | `GET /api/system/self-monitoring` | 会话鉴权只读接口（`authSessionOnly`，`Cache-Control: no-store`；拒绝未认证与 `lou_...` 用户 API Token 并返回 `401`，拒绝处于 `must_change_password` 的会话并返回 `403 password_change_required`）。受 `self_monitoring.enabled`、`self_monitoring.web` 与 `self_monitoring.web_replay` 控制；禁用时返回 `{ enabled: false }`，启用时返回 `{ enabled: true, project_slug, token, service_name, release, replay_enabled? }` 与派生自平台密钥的 `self-monitoring-web` 项目摄取 Token（`lo_...`）（向后兼容新增端点，协议版本仍为 **v0**） |
 | 控制台管理 | `GET`/`POST /api/alert-rules`、`PATCH`/`PUT`/`DELETE /api/alert-rules/:id` | 项目隔离的原生告警规则增删改查（需会话 Cookie 或用户 API Token，拒绝项目 API Token）；规则可选携带按规则覆盖的 `evaluation_interval` 与 `repeat_interval`（见下方说明） |
+| 控制台查询 | `GET /api/alerts`、`GET /api/v1/alerts` | 项目隔离的告警事件列表，支持可选精确筛选参数 `status`（`firing` 或 `resolved`）、`inhibited`（`true` 或 `false`）、`fingerprint`（最长 128 个 Unicode 字符，不含空白与 Unicode 控制字符）与 `rule`（规则名，最长 256 个 Unicode 字符，不含 Unicode 控制字符，与规则创建/更新共用同一校验规则），按 `starts_at DESC, id DESC` 排序并返回 JSON 数组。默认与上限受 `limit` 约束（默认 `100`，最大 `500`），键集分页使用成对参数 `before_starts_at`（非零 RFC3339/RFC3339Nano；时区偏移中的 `+` 须 URL 编码为 `%2B`）与 `before_id`（正 32 位整数）；`status` 与 `inhibited` 为空时视为未传，其余参数（`fingerprint`、`rule`、`limit` 与游标参数）传入空值，或任意参数缺配、格式错误、非法或越界均返回 `400`（协议 **v0** 下向后兼容扩展） |
 | 控制台管理 | `GET`/`PUT /api/projects/:id/alert-config` | 项目隔离的平台告警配置（`new_issue`、`regression`、`error_rate_threshold_per_min`、默认 `channel_ids`）；需项目内 `member` 或全局 `admin` 角色（项目 `viewer` 返回 `403`，未授权用户返回 `403 project_forbidden`，需会话 Cookie 或用户 API Token，拒绝项目 API Token） |
 | 控制台管理 | `GET /api/system/info` | 实例只读元信息（`authUser`）；任意已登录 `admin` 或 `user` 在拥有 0 个项目权限时仍可读（拒绝项目 API Token 并返回 `403 ingest_only_token`） |
 | 控制台管理 | `GET /api/projects`、`GET /api/projects/:id` | 返回当前凭据有权进入的项目（会话凭据或 `lou_` Token 与 `project_ids` 的交集），每个项目携带当前有效角色 `role`（`admin` / `member` / `viewer`）；项目不存在返回 `404 project_not_found`，无权访问返回 `403 project_forbidden` |
@@ -73,8 +74,9 @@
 - 生效方式：修改不会重置触发状态或告警事件，已在触发中的规则在下一次评估时即按新间隔判断。重复通知在每次评估时判断，实际间隔不会短于规则的 `evaluation_interval`。仅原生规则带此字段，平台告警（`new_issue`、`regression`、`error_rate_spike`）不受影响。
 - 响应：`repeat_interval` 为已存的覆盖值（`""` 表示继承全局默认），只读的 `effective_repeat_interval` 为评估器实际使用的间隔。
 
-告警规则的 `severity` 与 `annotations`（收紧校验，协议版本仍为 **v0**）：
+告警规则的 `name`、`severity` 与 `annotations`（收紧校验，协议版本仍为 **v0**）：
 
+- `name` 去除首尾空白后须为非空合法 UTF-8，最长 256 个 Unicode 字符，不得包含任何 Unicode 控制字符（含制表符、换行与 `U+0085` 等 C1 控制字符）。`POST`/`PATCH`/`PUT /api/alert-rules` 与 `GET /api/alerts?rule=` 共用同一校验器，非法值返回 `400`。
 - `severity` 仅允许 `critical`、`warning`、`info`。`POST` 留空默认 `warning`；`PATCH`/`PUT` 留空保持原值；其他取值返回 `400`。校验上线前已存的规则在下次修改级别前保持原值。
 - `annotations` 的每个值都是 Go `text/template`，预置 `$labels`（告警标签 map，如 `{{$labels.instance}}`）与 `$value`（样本值，浮点数，如 `{{printf "%.0f" $value}}`），缺失的标签渲染为空串。`POST`/`PATCH`/`PUT` 遇到模板语法错误返回 `400`；不含 `{{` 的值按原文存储与展示。`annotations.summary` 是告警标题模板；`name` 仍是稳定的规则标识，用于 `alertname` 匹配与 `/alerts?rule=<name>`。
 

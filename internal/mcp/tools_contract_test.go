@@ -378,3 +378,40 @@ func TestGetTraceRejectsInvalidTraceID(t *testing.T) {
 		t.Fatalf("valid get_trace returned %#v", got)
 	}
 }
+
+func TestListAlertsRequestsLookaheadLimitAndDetectsTruncation(t *testing.T) {
+	makeAlerts := func(n int) []any {
+		items := make([]any, 0, n)
+		for i := range n {
+			items = append(items, map[string]any{
+				"id":          fmt.Sprintf("%d", i+1),
+				"fingerprint": fmt.Sprintf("fp-%d", i+1),
+				"rule":        "HighLatency",
+				"status":      "firing",
+				"starts_at":   "2026-07-17T12:00:00Z",
+				"updated_at":  "2026-07-17T12:00:00Z",
+			})
+		}
+		return items
+	}
+	count := 101
+	h := newToolHarness(t, map[string]func(*http.Request) (int, any){
+		"/api/v1/alerts": func(*http.Request) (int, any) {
+			return http.StatusOK, makeAlerts(count)
+		},
+	})
+	got, _ := h.call("list_alerts", map[string]any{"status": "firing"})
+	if got["count"] != float64(100) || got["truncated"] != true || got["limit"] != float64(100) {
+		t.Fatalf("truncated list_alerts=%#v", got)
+	}
+	q := h.requestsTo("/api/v1/alerts")[0].URL.Query()
+	if q.Get("limit") != "101" || q.Get("status") != "firing" {
+		t.Fatalf("list_alerts query=%v want limit=101 status=firing", q)
+	}
+
+	count = 3
+	got, _ = h.call("list_alerts", map[string]any{})
+	if got["count"] != float64(3) || got["truncated"] != false {
+		t.Fatalf("untruncated list_alerts=%#v", got)
+	}
+}

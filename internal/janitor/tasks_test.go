@@ -361,7 +361,7 @@ func TestAlertEventsDeleteOnlyExpired(t *testing.T) {
 	if err != nil || deleted != 1 {
 		t.Fatalf("deleted=%d err=%v", deleted, err)
 	}
-	events, err := store.ListAlertEvents(ctx, project.Slug, "", nil)
+	events, err := store.ListAlertEvents(ctx, project.Slug, meta.AlertEventListOptions{})
 	if err != nil || len(events) != 1 || events[0].Fingerprint != "active" {
 		t.Fatalf("retained events=%+v err=%v", events, err)
 	}

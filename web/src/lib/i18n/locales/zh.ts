@@ -952,6 +952,8 @@ export const zh = {
     filterRule: "规则：{{rule}}",
     clearFilter: "清除筛选",
     activeCount: "{{count}} 条触发中",
+    newer: "较新",
+    older: "更早",
     // rules
     newRule: "新建规则",
     editRule: "编辑规则",
@@ -1143,6 +1145,7 @@ export const zh = {
     lastHour: "近 1 小时",
     bySeverityCritical: "紧急 {{count}}",
     bySeverityWarning: "警告 {{count}}",
+    activeAlertsPartialScope: "最近 {{count}} 条内",
   },
   issues: {
     mockBadge: "Mock 模式",

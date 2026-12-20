@@ -880,20 +880,97 @@ func inhibitionRuleView(row *dbent.InhibitionRule) (InhibitionRuleView, error) {
 	}, nil
 }
 
+const (
+	// DefaultAlertEventListLimit bounds ListAlertEvents when callers omit limit.
+	DefaultAlertEventListLimit int = 100
+	// MaxAlertEventListLimit caps the largest single page ListAlertEvents will return.
+	MaxAlertEventListLimit int = 500
+)
+
+// AlertEventCursor identifies the last alert event on the previous page in
+// (starts_at DESC, id DESC) order.
+type AlertEventCursor struct {
+	StartsAt time.Time
+	ID       int
+}
+
+// AlertEventListOptions filters and paginates ListAlertEvents.
+type AlertEventListOptions struct {
+	Status      string
+	Inhibited   *bool
+	Fingerprint *string
+	Rule        *string
+	Before      *AlertEventCursor
+	Limit       int
+}
+
+// normalizeAlertEventTimestamp canonicalizes alert event timestamps to UTC at
+// microsecond precision with the monotonic clock stripped so SQLite text
+// comparisons and PostgreSQL TIMESTAMPTZ (microsecond resolution) round-trip
+// cursors identically.
+func normalizeAlertEventTimestamp(ts time.Time) time.Time {
+	return ts.UTC().Truncate(time.Microsecond).Round(0)
+}
+
 func (s *Store) ListAlertEvents(
 	ctx context.Context,
-	projectSlug, status string,
-	inhibited *bool,
+	projectSlug string,
+	options AlertEventListOptions,
 ) ([]AlertEventView, error) {
-	query := s.client.AlertEvent.Query().
-		Where(alertevent.HasRuleWith(alertrule.HasProjectWith(project.SlugEQ(projectSlug)))).
-		WithRule().
-		Order(orderDesc(alertevent.FieldUpdatedAt))
-	if status != "" {
-		query.Where(alertevent.StatusEQ(alertevent.Status(status)))
+	limit := options.Limit
+	if limit <= 0 {
+		limit = DefaultAlertEventListLimit
 	}
-	if inhibited != nil {
-		query.Where(alertevent.InhibitedEQ(*inhibited))
+	if limit > MaxAlertEventListLimit {
+		limit = MaxAlertEventListLimit
+	}
+	if options.Rule != nil && strings.TrimSpace(*options.Rule) == "" {
+		return nil, errors.New("alert event rule filter must not be empty")
+	}
+	if options.Fingerprint != nil && strings.TrimSpace(*options.Fingerprint) == "" {
+		return nil, errors.New("alert event fingerprint filter must not be empty")
+	}
+	var beforeAt time.Time
+	if options.Before != nil {
+		if options.Before.ID <= 0 || options.Before.StartsAt.IsZero() {
+			return nil, errors.New("alert event cursor requires positive id and non-zero starts_at")
+		}
+		beforeAt = options.Before.StartsAt.UTC().Round(0)
+	}
+
+	ruleIDs, ruleNames, err := s.listAlertEventRules(ctx, projectSlug, options.Rule)
+	if err != nil {
+		return nil, err
+	}
+	if len(ruleIDs) == 0 {
+		return []AlertEventView{}, nil
+	}
+
+	query := s.client.AlertEvent.Query().
+		Order(orderDesc(alertevent.FieldStartsAt), orderDesc(alertevent.FieldID)).
+		Limit(limit)
+	if len(ruleIDs) == 1 {
+		query.Where(alertevent.RuleIDEQ(ruleIDs[0]))
+	} else {
+		query.Where(alertevent.RuleIDIn(ruleIDs...))
+	}
+	if options.Status != "" {
+		query.Where(alertevent.StatusEQ(alertevent.Status(options.Status)))
+	}
+	if options.Inhibited != nil {
+		query.Where(alertevent.InhibitedEQ(*options.Inhibited))
+	}
+	if options.Fingerprint != nil {
+		query.Where(alertevent.FingerprintEQ(*options.Fingerprint))
+	}
+	if options.Before != nil {
+		query.Where(
+			alertevent.StartsAtLTE(beforeAt),
+			alertevent.Or(
+				alertevent.StartsAtLT(beforeAt),
+				alertevent.IDLT(options.Before.ID),
+			),
+		)
 	}
 	rows, err := query.All(ctx)
 	if err != nil {
@@ -901,13 +978,51 @@ func (s *Store) ListAlertEvents(
 	}
 	views := make([]AlertEventView, 0, len(rows))
 	for _, row := range rows {
-		view, err := alertEventView(row)
-		if err != nil {
-			return nil, err
-		}
-		views = append(views, view)
+		views = append(views, alertEventViewWithRuleName(row, ruleNames[row.RuleID]))
 	}
 	return views, nil
+}
+
+// listAlertEventRules resolves the project's matching rule IDs and names first
+// so ListAlertEvents queries alert_events with concrete `rule_id = ?` /
+// `rule_id IN (...)` predicates. That keeps SQLite (without ANALYZE) and
+// PostgreSQL (with per-rule_id planner statistics) bounded to the project's
+// own events and avoids a second WithRule fetch.
+func (s *Store) listAlertEventRules(
+	ctx context.Context,
+	projectSlug string,
+	ruleName *string,
+) ([]int, map[int]string, error) {
+	ruleSQL := `SELECT r.id, r.name
+		FROM alert_rules AS r
+		JOIN projects AS p ON p.id = r.project_id
+		WHERE p.slug = ?`
+	ruleArgs := []any{projectSlug}
+	if ruleName != nil {
+		ruleSQL += ` AND r.name = ?`
+		ruleArgs = append(ruleArgs, *ruleName)
+	}
+	ruleRows, err := s.db.QueryContext(ctx, bind(s.dialect, ruleSQL), ruleArgs...)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer ruleRows.Close()
+
+	var ruleIDs []int
+	ruleNames := make(map[int]string)
+	for ruleRows.Next() {
+		var id int
+		var name string
+		if scanErr := ruleRows.Scan(&id, &name); scanErr != nil {
+			return nil, nil, scanErr
+		}
+		ruleIDs = append(ruleIDs, id)
+		ruleNames[id] = name
+	}
+	if err := ruleRows.Err(); err != nil {
+		return nil, nil, err
+	}
+	return ruleIDs, ruleNames, nil
 }
 
 func (s *Store) CreateAlertEvent(ctx context.Context, input AlertEventCreate) (AlertEventView, error) {
@@ -917,13 +1032,13 @@ func (s *Store) CreateAlertEvent(ctx context.Context, input AlertEventCreate) (A
 		SetStatus(alertevent.Status(input.Status)).
 		SetLabels(input.Labels).
 		SetAnnotations(input.Annotations).
-		SetStartsAt(input.StartsAt).
+		SetStartsAt(normalizeAlertEventTimestamp(input.StartsAt)).
 		SetInhibited(input.Inhibited)
 	if input.EndsAt != nil {
-		create.SetEndsAt(*input.EndsAt)
+		create.SetEndsAt(normalizeAlertEventTimestamp(*input.EndsAt))
 	}
 	if input.UpdatedAt != nil {
-		create.SetUpdatedAt(*input.UpdatedAt)
+		create.SetUpdatedAt(input.UpdatedAt.UTC().Round(0))
 	}
 	row, err := create.Save(ctx)
 	if err != nil {
@@ -958,18 +1073,32 @@ func alertEventView(row *dbent.AlertEvent) (AlertEventView, error) {
 	if err != nil {
 		return AlertEventView{}, err
 	}
+	return alertEventViewWithRuleName(row, rule.Name), nil
+}
+
+func alertEventViewWithRuleName(row *dbent.AlertEvent, ruleName string) AlertEventView {
+	var endsAt *time.Time
+	if row.EndsAt != nil {
+		t := row.EndsAt.UTC()
+		endsAt = &t
+	}
+	var lastNotifiedAt *time.Time
+	if row.LastNotifiedAt != nil {
+		t := row.LastNotifiedAt.UTC()
+		lastNotifiedAt = &t
+	}
 	return AlertEventView{
 		ID:             row.ID,
 		RuleID:         row.RuleID,
-		RuleName:       rule.Name,
+		RuleName:       ruleName,
 		Fingerprint:    row.Fingerprint,
 		Status:         string(row.Status),
 		Labels:         row.Labels,
 		Annotations:    row.Annotations,
-		StartsAt:       row.StartsAt,
-		EndsAt:         row.EndsAt,
-		LastNotifiedAt: row.LastNotifiedAt,
+		StartsAt:       row.StartsAt.UTC(),
+		EndsAt:         endsAt,
+		LastNotifiedAt: lastNotifiedAt,
 		Inhibited:      row.Inhibited,
-		UpdatedAt:      row.UpdatedAt,
-	}, nil
+		UpdatedAt:      row.UpdatedAt.UTC(),
+	}
 }

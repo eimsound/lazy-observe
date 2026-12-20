@@ -473,7 +473,7 @@ func TestNativeEvaluatorCommitsFiringAndResolvedNotifications(t *testing.T) {
 	if err != nil || len(states) != 0 {
 		t.Fatalf("recovered states must be pruned from alert_rule_states: states=%#v err=%v", states, err)
 	}
-	events, err := store.ListAlertEvents(ctx, project.Slug, "", nil)
+	events, err := store.ListAlertEvents(ctx, project.Slug, meta.AlertEventListOptions{})
 	if err != nil || len(events) != 1 || events[0].Status != "resolved" || events[0].EndsAt == nil {
 		t.Fatalf("native events=%#v err=%v", events, err)
 	}
@@ -648,7 +648,7 @@ func TestNativeEvaluatorPreservesInhibitedAndSilenceDoesNotSpamPeer(t *testing.T
 		curTime.Store(now.Add(offset).UnixNano())
 		evaluator.evaluateCycle(ctx)
 	}
-	events, err := store.ListAlertEvents(ctx, project.Slug, "firing", nil)
+	events, err := store.ListAlertEvents(ctx, project.Slug, meta.AlertEventListOptions{Status: "firing"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -126,7 +128,7 @@ func TestUpdateAlertRulePersistenceIsAtomic(t *testing.T) {
 		if unchanged.Name != "Original" || unchanged.EvaluationEngine != "paused" {
 			t.Fatalf("partial update persisted: %+v", unchanged)
 		}
-		events, err := store.ListAlertEvents(ctx, "alpha", "", nil)
+		events, err := store.ListAlertEvents(ctx, "alpha", AlertEventListOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -484,7 +486,7 @@ func TestUpdateAlertRuleResetsStateAndFencesInFlightEvaluation(t *testing.T) {
 		if err != nil || len(states) != 0 {
 			t.Fatalf("states after expr change=%#v err=%v", states, err)
 		}
-		events, err := store.ListAlertEvents(ctx, "fence", "", nil)
+		events, err := store.ListAlertEvents(ctx, "fence", AlertEventListOptions{})
 		if err != nil || len(events) != 1 || events[0].Status != "resolved" {
 			t.Fatalf("events after expr change=%#v err=%v", events, err)
 		}
@@ -555,7 +557,7 @@ func TestDeleteAlertRuleWithFiringEventsSucceeds(t *testing.T) {
 		if err := store.DeleteAlertRule(ctx, project.Slug, rule.ID); err != nil {
 			t.Fatalf("DeleteAlertRule with existing alert_events failed: %v", err)
 		}
-		events, err := store.ListAlertEvents(ctx, project.Slug, "", nil)
+		events, err := store.ListAlertEvents(ctx, project.Slug, AlertEventListOptions{})
 		if err != nil || len(events) != 0 {
 			t.Fatalf("events after rule delete=%#v err=%v", events, err)
 		}
@@ -773,7 +775,7 @@ func TestAlertRuleEvaluationIntervalPersistenceAndNoReset(t *testing.T) {
 		if err != nil || len(states) != 1 || states[0].Status != "firing" {
 			t.Fatalf("states after interval-only update=%#v err=%v", states, err)
 		}
-		events, err := store.ListAlertEvents(ctx, project.Slug, "", nil)
+		events, err := store.ListAlertEvents(ctx, project.Slug, AlertEventListOptions{})
 		if err != nil || len(events) != 1 || events[0].Status != "firing" || events[0].EndsAt != nil {
 			t.Fatalf("events after interval-only update=%#v err=%v", events, err)
 		}
@@ -908,7 +910,7 @@ func TestAlertRuleRepeatIntervalPersistenceAndNoReset(t *testing.T) {
 		if err != nil || len(states) != 1 || states[0].Status != "firing" || states[0].LastNotifiedAt == nil {
 			t.Fatalf("states after repeat-only update=%#v err=%v", states, err)
 		}
-		events, err := store.ListAlertEvents(ctx, project.Slug, "", nil)
+		events, err := store.ListAlertEvents(ctx, project.Slug, AlertEventListOptions{})
 		if err != nil || len(events) != 1 || events[0].Status != "firing" || events[0].EndsAt != nil {
 			t.Fatalf("events after repeat-only update=%#v err=%v", events, err)
 		}
@@ -1076,6 +1078,655 @@ func TestNotificationChannelProjectIsolationAndBindingValidation(t *testing.T) {
 		stormAlpha, _, err := store.StormNotificationChannels(ctx, alpha.Slug)
 		if err != nil || len(stormAlpha) != 0 {
 			t.Fatalf("StormNotificationChannels(alpha)=%+v err=%v want empty", stormAlpha, err)
+		}
+	})
+}
+
+func TestListAlertEventsPaginationAndTieBreaking(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, store *Store) {
+		ctx := context.Background()
+		project, err := store.CreateProject(ctx, "Paged", "paged")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ruleA, err := store.CreateAlertRule(ctx, AlertRuleCreate{
+			ProjectSlug: project.Slug, Name: "RuleA", Expression: "up == 0",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ruleB, err := store.CreateAlertRule(ctx, AlertRuleCreate{
+			ProjectSlug: project.Slug, Name: "RuleB", Expression: "up == 0",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Seed rows with shared starts_at values (including fractional microseconds,
+		// non-UTC timezone, and nanosecond input truncated to microseconds) to exercise
+		// (starts_at DESC, id DESC) tie-breaking across page boundaries, plus mixed
+		// statuses, inhibited flags, fingerprints, and rules.
+		plus8 := time.FixedZone("UTC+8", 8*3600)
+		t1 := time.Date(2026, 7, 17, 10, 0, 0, 0, time.UTC)
+		t2 := time.Date(2026, 7, 17, 11, 0, 0, 123456789, time.UTC) // truncated to .123456
+		t2Local := t2.In(plus8)                                     // same instant in non-UTC zone
+		t3 := time.Date(2026, 7, 17, 12, 0, 0, 500000000, time.UTC)
+
+		type seedSpec struct {
+			ruleID    int
+			fp        string
+			status    string
+			inhibited bool
+			startsAt  time.Time
+		}
+		seeds := []seedSpec{
+			{ruleA.ID, "fp-t1-a", "resolved", false, t1},
+			{ruleA.ID, "fp-t1-b", "firing", true, t1},
+			{ruleB.ID, "fp-t2-a", "firing", false, t2},
+			{ruleB.ID, "fp-t2-b", "firing", false, t2Local},
+			{ruleA.ID, "fp-shared", "resolved", false, t2},
+			{ruleA.ID, "fp-t3-a", "firing", true, t3},
+			{ruleB.ID, "fp-shared", "firing", false, t3},
+		}
+		created := make([]AlertEventView, 0, len(seeds))
+		for _, spec := range seeds {
+			ev, createErr := store.CreateAlertEvent(ctx, AlertEventCreate{
+				RuleID:      spec.ruleID,
+				Fingerprint: spec.fp,
+				Status:      spec.status,
+				Labels:      map[string]string{"fp": spec.fp},
+				Annotations: map[string]string{},
+				StartsAt:    spec.startsAt,
+				Inhibited:   spec.inhibited,
+			})
+			if createErr != nil {
+				t.Fatalf("seed %s: %v", spec.fp, createErr)
+			}
+			created = append(created, ev)
+		}
+
+		// Verify t2 nanosecond input and non-UTC input stored the exact same UTC microsecond instant.
+		wantT2 := t2.UTC().Truncate(time.Microsecond)
+		if !created[2].StartsAt.Equal(wantT2) || !created[3].StartsAt.Equal(wantT2) {
+			t.Fatalf(
+				"normalized starts_at mismatch: got %v and %v, want %v",
+				created[2].StartsAt,
+				created[3].StartsAt,
+				wantT2,
+			)
+		}
+
+		// Expected strict order: starts_at DESC, id DESC.
+		// Within t3: created[6] (RuleB/fp-shared), created[5] (RuleA/fp-t3-a)
+		// Within t2: created[4] (RuleA/fp-shared), created[3] (RuleB/fp-t2-b), created[2] (RuleB/fp-t2-a)
+		// Within t1: created[1] (RuleA/fp-t1-b), created[0] (RuleA/fp-t1-a)
+		wantIDs := []int{
+			created[6].ID,
+			created[5].ID,
+			created[4].ID,
+			created[3].ID,
+			created[2].ID,
+			created[1].ID,
+			created[0].ID,
+		}
+
+		// Walk with page sizes 1, 2, 3 so page boundaries split the shared-timestamp groups.
+		for _, pageSize := range []int{1, 2, 3} {
+			var gotIDs []int
+			seen := make(map[int]bool)
+			var cursor *AlertEventCursor
+			for page := 0; page < 20; page++ {
+				batch, listErr := store.ListAlertEvents(ctx, project.Slug, AlertEventListOptions{
+					Before: cursor,
+					Limit:  pageSize,
+				})
+				if listErr != nil {
+					t.Fatalf("pageSize=%d page=%d err=%v", pageSize, page, listErr)
+				}
+				if len(batch) > pageSize {
+					t.Fatalf("pageSize=%d returned %d rows", pageSize, len(batch))
+				}
+				if len(batch) == 0 {
+					break
+				}
+				for _, ev := range batch {
+					if seen[ev.ID] {
+						t.Fatalf("pageSize=%d duplicate event ID %d", pageSize, ev.ID)
+					}
+					seen[ev.ID] = true
+					gotIDs = append(gotIDs, ev.ID)
+				}
+				last := batch[len(batch)-1]
+				cursor = &AlertEventCursor{StartsAt: last.StartsAt, ID: last.ID}
+			}
+			if !reflect.DeepEqual(gotIDs, wantIDs) {
+				t.Fatalf("pageSize=%d gotIDs=%v want=%v", pageSize, gotIDs, wantIDs)
+			}
+		}
+
+		// Filter composition (status=firing, inhibited=false) with keyset pagination.
+		inhibitedFalse := false
+		page1, err := store.ListAlertEvents(ctx, project.Slug, AlertEventListOptions{
+			Status: "firing", Inhibited: &inhibitedFalse, Limit: 2,
+		})
+		if err != nil || len(page1) != 2 || page1[0].ID != created[6].ID || page1[1].ID != created[3].ID {
+			t.Fatalf("filtered page1=%#v err=%v", page1, err)
+		}
+		page2, err := store.ListAlertEvents(ctx, project.Slug, AlertEventListOptions{
+			Status:    "firing",
+			Inhibited: &inhibitedFalse,
+			Before:    &AlertEventCursor{StartsAt: page1[1].StartsAt, ID: page1[1].ID},
+			Limit:     2,
+		})
+		if err != nil || len(page2) != 1 || page2[0].ID != created[2].ID {
+			t.Fatalf("filtered page2=%#v err=%v", page2, err)
+		}
+
+		// Exact-match fingerprint and rule filters (individually and combined).
+		fpShared := "fp-shared"
+		byFP, err := store.ListAlertEvents(ctx, project.Slug, AlertEventListOptions{
+			Fingerprint: &fpShared,
+		})
+		if err != nil || len(byFP) != 2 || byFP[0].ID != created[6].ID || byFP[1].ID != created[4].ID {
+			t.Fatalf("fingerprint filter=%#v err=%v", byFP, err)
+		}
+		ruleAName := "RuleA"
+		byRule, err := store.ListAlertEvents(ctx, project.Slug, AlertEventListOptions{
+			Rule: &ruleAName,
+		})
+		wantRuleAIDs := []int{created[5].ID, created[4].ID, created[1].ID, created[0].ID}
+		if err != nil || len(byRule) != len(wantRuleAIDs) {
+			t.Fatalf("rule filter len=%d want=%d err=%v", len(byRule), len(wantRuleAIDs), err)
+		}
+		for i, wantID := range wantRuleAIDs {
+			if byRule[i].ID != wantID {
+				t.Fatalf("rule filter[%d]=%d want=%d", i, byRule[i].ID, wantID)
+			}
+		}
+		byBoth, err := store.ListAlertEvents(ctx, project.Slug, AlertEventListOptions{
+			Fingerprint: &fpShared,
+			Rule:        &ruleAName,
+		})
+		if err != nil || len(byBoth) != 1 || byBoth[0].ID != created[4].ID {
+			t.Fatalf("fingerprint+rule filter=%#v err=%v", byBoth, err)
+		}
+		// Empty explicit optional filter values return an error.
+		empty := "   "
+		if _, err := store.ListAlertEvents(ctx, project.Slug, AlertEventListOptions{Fingerprint: &empty}); err == nil {
+			t.Fatal("expected error for blank Fingerprint filter")
+		}
+		if _, err := store.ListAlertEvents(ctx, project.Slug, AlertEventListOptions{Rule: &empty}); err == nil {
+			t.Fatal("expected error for blank Rule filter")
+		}
+
+		// Evaluation between two page fetches with >1 page of firing alerts must not
+		// drop or duplicate rows when updated_at changes on every firing row.
+		evalProject, err := store.CreateProject(ctx, "EvalPaged", "eval-paged")
+		if err != nil {
+			t.Fatal(err)
+		}
+		evalRule, err := store.CreateAlertRule(ctx, AlertRuleCreate{
+			ProjectSlug: evalProject.Slug, Name: "EvalRule", Expression: "up == 0",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.HeartbeatAlertEngine(ctx, "paged-eval", time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		lease, err := store.AcquireAlertRuleLease(ctx, evalRule.ID, "paged-eval", time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const firingTotal = 120
+		evalBase := time.Date(2026, 7, 18, 8, 0, 0, 250123000, time.UTC)
+		states := make([]AlertRuleState, 0, firingTotal)
+		for i := range firingTotal {
+			// Group into 4-way ties on starts_at (some in non-UTC) so ties cross page boundaries.
+			ts := evalBase.Add(time.Duration(i/4) * time.Second)
+			if i%2 == 1 {
+				ts = ts.In(plus8)
+			}
+			firingSince := ts
+			states = append(states, AlertRuleState{
+				RuleID:          evalRule.ID,
+				Fingerprint:     fmt.Sprintf("eval-fp-%03d", i),
+				Status:          "firing",
+				FiringSince:     &firingSince,
+				LastEvaluatedAt: evalBase.Add(time.Minute),
+				Labels:          map[string]string{"alertname": "EvalRule", "idx": fmt.Sprintf("%d", i)},
+				Annotations:     map[string]string{},
+			})
+		}
+		if err := store.CommitNativeAlertEvaluation(ctx, NativeAlertEvaluation{
+			RuleID: evalRule.ID, MemberID: "paged-eval", LeaseEpoch: lease.Epoch, States: states,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		evalPage1, err := store.ListAlertEvents(ctx, evalProject.Slug, AlertEventListOptions{
+			Status: "firing",
+			Limit:  50,
+		})
+		if err != nil || len(evalPage1) != 50 {
+			t.Fatalf("evalPage1 len=%d want=50 err=%v", len(evalPage1), err)
+		}
+
+		// Run a second evaluation touching every firing event (updating updated_at)
+		// before fetching pages 2 and 3.
+		secondEvalAt := evalBase.Add(5 * time.Minute)
+		reEvalStates := make([]AlertRuleState, len(states))
+		for i, st := range states {
+			st.LastEvaluatedAt = secondEvalAt
+			reEvalStates[i] = st
+		}
+		if err := store.CommitNativeAlertEvaluation(ctx, NativeAlertEvaluation{
+			RuleID: evalRule.ID, MemberID: "paged-eval", LeaseEpoch: lease.Epoch, States: reEvalStates,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		seenFPs := make(map[string]bool, firingTotal)
+		for _, ev := range evalPage1 {
+			if seenFPs[ev.Fingerprint] {
+				t.Fatalf("duplicate fingerprint %s on page 1", ev.Fingerprint)
+			}
+			seenFPs[ev.Fingerprint] = true
+		}
+		cursor := &AlertEventCursor{
+			StartsAt: evalPage1[len(evalPage1)-1].StartsAt,
+			ID:       evalPage1[len(evalPage1)-1].ID,
+		}
+		for pageNum := 2; pageNum <= 10; pageNum++ {
+			batch, listErr := store.ListAlertEvents(ctx, evalProject.Slug, AlertEventListOptions{
+				Status: "firing",
+				Before: cursor,
+				Limit:  50,
+			})
+			if listErr != nil {
+				t.Fatalf("eval page %d err=%v", pageNum, listErr)
+			}
+			if len(batch) == 0 {
+				break
+			}
+			for _, ev := range batch {
+				if seenFPs[ev.Fingerprint] {
+					t.Fatalf("duplicate fingerprint %s on page %d after re-evaluation", ev.Fingerprint, pageNum)
+				}
+				seenFPs[ev.Fingerprint] = true
+			}
+			last := batch[len(batch)-1]
+			cursor = &AlertEventCursor{StartsAt: last.StartsAt, ID: last.ID}
+		}
+		if len(seenFPs) != firingTotal {
+			t.Fatalf("walked %d unique firing events across re-evaluation, want %d", len(seenFPs), firingTotal)
+		}
+
+		// Invalid cursor returns an error instead of silently ignoring it.
+		if _, err := store.ListAlertEvents(ctx, project.Slug, AlertEventListOptions{
+			Before: &AlertEventCursor{ID: 1},
+		}); err == nil {
+			t.Fatal("expected error for zero StartsAt cursor")
+		}
+		if _, err := store.ListAlertEvents(ctx, project.Slug, AlertEventListOptions{
+			Before: &AlertEventCursor{StartsAt: t3, ID: 0},
+		}); err == nil {
+			t.Fatal("expected error for non-positive ID cursor")
+		}
+
+		// Default bound (100) and max clamp (500) on a project with > MaxAlertEventListLimit rows.
+		bulkProject, err := store.CreateProject(ctx, "BulkAlerts", "bulk-alerts")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bulkRule, err := store.CreateAlertRule(ctx, AlertRuleCreate{
+			ProjectSlug: bulkProject.Slug, Name: "BulkRule", Expression: "up == 0",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		const bulkCount = MaxAlertEventListLimit + 5
+		tx, err := store.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range bulkCount {
+			ts := normalizeAlertEventTimestamp(t1.Add(time.Duration(i) * time.Second))
+			if _, err := tx.ExecContext(
+				ctx,
+				bind(
+					store.dialect,
+					`INSERT INTO alert_events(fingerprint, status, labels, annotations, starts_at, inhibited, updated_at, rule_id)
+					 VALUES (?, 'firing', '{}', '{}', ?, FALSE, ?, ?)`,
+				),
+				fmt.Sprintf("bulk-fp-%03d", i),
+				ts,
+				ts,
+				bulkRule.ID,
+			); err != nil {
+				_ = tx.Rollback()
+				t.Fatalf("seed bulk %d: %v", i, err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		defaultPage, err := store.ListAlertEvents(ctx, bulkProject.Slug, AlertEventListOptions{})
+		if err != nil || len(defaultPage) != DefaultAlertEventListLimit {
+			t.Fatalf("default page len=%d want=%d err=%v", len(defaultPage), DefaultAlertEventListLimit, err)
+		}
+		clampedPage, err := store.ListAlertEvents(ctx, bulkProject.Slug, AlertEventListOptions{
+			Limit: MaxAlertEventListLimit + 100,
+		})
+		if err != nil || len(clampedPage) != MaxAlertEventListLimit {
+			t.Fatalf("clamped page len=%d want=%d err=%v", len(clampedPage), MaxAlertEventListLimit, err)
+		}
+		// Deep-link filter still finds the oldest event past 500 newer rows.
+		oldestFP := "bulk-fp-000"
+		foundOldest, err := store.ListAlertEvents(ctx, bulkProject.Slug, AlertEventListOptions{
+			Fingerprint: &oldestFP,
+			Limit:       51,
+		})
+		if err != nil || len(foundOldest) != 1 || foundOldest[0].Fingerprint != oldestFP {
+			t.Fatalf("deep-link fingerprint past 500 rows=%#v err=%v", foundOldest, err)
+		}
+	})
+}
+
+func TestListAlertEventsOrderIndependentOfIDAndUpdatedAt(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, store *Store) {
+		ctx := context.Background()
+		proj, err := store.CreateProject(ctx, "OrderGuard", "order-guard")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rule, err := store.CreateAlertRule(ctx, AlertRuleCreate{
+			ProjectSlug: proj.Slug,
+			Name:        "OrderRule",
+			Expression:  "up == 0",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Seed starts_at in an order that deliberately disagrees with both id order
+		// and updated_at order, including tied starts_at timestamps.
+		base := time.Date(2026, 7, 20, 10, 0, 0, 0, time.UTC)
+		t1 := base.Add(1 * time.Minute)
+		t2 := base.Add(2 * time.Minute)
+		t3 := base.Add(3 * time.Minute)
+		t4 := base.Add(4 * time.Minute)
+
+		type seed struct {
+			fp        string
+			startsAt  time.Time
+			updatedAt time.Time
+		}
+		// Insertion order assigns monotonically increasing IDs 0..5, while updated_at
+		// runs opposite to starts_at so starts_at DESC, updated_at DESC, and id DESC
+		// all produce three distinct orders.
+		seeds := []seed{
+			{"fp-s3-lowid", t3, base.Add(10 * time.Minute)},
+			{"fp-s1-lowid", t1, base.Add(60 * time.Minute)},
+			{"fp-s2-lowid", t2, base.Add(40 * time.Minute)},
+			{"fp-s2-highid", t2, base.Add(30 * time.Minute)},
+			{"fp-s4-newest", t4, base.Add(20 * time.Minute)},
+			{"fp-s1-highid", t1, base.Add(50 * time.Minute)},
+		}
+		created := make(map[string]AlertEventView, len(seeds))
+		for _, s := range seeds {
+			upd := s.updatedAt
+			ev, createErr := store.CreateAlertEvent(ctx, AlertEventCreate{
+				RuleID:      rule.ID,
+				Fingerprint: s.fp,
+				Status:      "firing",
+				Labels:      map[string]string{"alertname": rule.Name, "fp": s.fp},
+				Annotations: map[string]string{},
+				StartsAt:    s.startsAt,
+				UpdatedAt:   &upd,
+			})
+			if createErr != nil {
+				t.Fatalf("seed %s: %v", s.fp, createErr)
+			}
+			created[s.fp] = ev
+		}
+
+		wantFPs := []string{
+			"fp-s4-newest", // t4
+			"fp-s3-lowid",  // t3
+			"fp-s2-highid", // t2, higher id
+			"fp-s2-lowid",  // t2, lower id
+			"fp-s1-highid", // t1, higher id
+			"fp-s1-lowid",  // t1, lower id
+		}
+
+		// Page 1 (limit 2): must be the two newest by starts_at, regardless of id/updated_at.
+		page1, err := store.ListAlertEvents(ctx, proj.Slug, AlertEventListOptions{Limit: 2})
+		if err != nil {
+			t.Fatalf("page1: %v", err)
+		}
+		if len(page1) != 2 || page1[0].Fingerprint != wantFPs[0] || page1[1].Fingerprint != wantFPs[1] {
+			t.Fatalf("page1=%v want=%v", []string{page1[0].Fingerprint, page1[1].Fingerprint}, wantFPs[:2])
+		}
+
+		// Re-evaluate ONLY a subset of rows between page 1 and page 2: advance
+		// updated_at on the oldest-starts_at row and one middle row via the real
+		// native evaluation commit path so updated_at ordering shifts across pages.
+		if _, err := store.HeartbeatAlertEngine(ctx, "order-engine", time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		lease, err := store.AcquireAlertRuleLease(ctx, rule.ID, "order-engine", time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reEvalAt := base.Add(2 * time.Hour)
+		s1LowStart := created["fp-s1-lowid"].StartsAt
+		s2LowStart := created["fp-s2-lowid"].StartsAt
+		if err := store.CommitNativeAlertEvaluation(ctx, NativeAlertEvaluation{
+			RuleID:     rule.ID,
+			MemberID:   "order-engine",
+			LeaseEpoch: lease.Epoch,
+			States: []AlertRuleState{
+				{
+					RuleID:          rule.ID,
+					Fingerprint:     "fp-s1-lowid",
+					Status:          "firing",
+					FiringSince:     &s1LowStart,
+					LastEvaluatedAt: reEvalAt,
+					Labels:          map[string]string{"alertname": rule.Name, "fp": "fp-s1-lowid"},
+					Annotations:     map[string]string{},
+				},
+				{
+					RuleID:          rule.ID,
+					Fingerprint:     "fp-s2-lowid",
+					Status:          "firing",
+					FiringSince:     &s2LowStart,
+					LastEvaluatedAt: reEvalAt,
+					Labels:          map[string]string{"alertname": rule.Name, "fp": "fp-s2-lowid"},
+					Annotations:     map[string]string{},
+				},
+			},
+		}); err != nil {
+			t.Fatalf("partial re-evaluation: %v", err)
+		}
+
+		// Walk remaining pages with page size 2; exact starts_at DESC, id DESC order
+		// must be preserved with no duplicates or skips.
+		gotFPs := []string{page1[0].Fingerprint, page1[1].Fingerprint}
+		cursor := &AlertEventCursor{StartsAt: page1[1].StartsAt, ID: page1[1].ID}
+		for pageNum := 2; pageNum <= 5; pageNum++ {
+			batch, listErr := store.ListAlertEvents(ctx, proj.Slug, AlertEventListOptions{
+				Before: cursor,
+				Limit:  2,
+			})
+			if listErr != nil {
+				t.Fatalf("page %d: %v", pageNum, listErr)
+			}
+			if len(batch) == 0 {
+				break
+			}
+			for _, ev := range batch {
+				gotFPs = append(gotFPs, ev.Fingerprint)
+			}
+			last := batch[len(batch)-1]
+			cursor = &AlertEventCursor{StartsAt: last.StartsAt, ID: last.ID}
+		}
+		if !reflect.DeepEqual(gotFPs, wantFPs) {
+			t.Fatalf("walked order after partial re-eval = %v, want %v", gotFPs, wantFPs)
+		}
+	})
+}
+
+func TestListAlertEventsCrossProjectIsolationWithIdenticalRuleAndFingerprint(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, store *Store) {
+		ctx := context.Background()
+		alpha, err := store.CreateProject(ctx, "ScopeAlpha", "scope-alpha")
+		if err != nil {
+			t.Fatal(err)
+		}
+		beta, err := store.CreateProject(ctx, "ScopeBeta", "scope-beta")
+		if err != nil {
+			t.Fatal(err)
+		}
+		alphaSharedRule, err := store.CreateAlertRule(ctx, AlertRuleCreate{
+			ProjectSlug: alpha.Slug,
+			Name:        "SharedRule",
+			Expression:  "up == 0",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		alphaOnlyRule, err := store.CreateAlertRule(ctx, AlertRuleCreate{
+			ProjectSlug: alpha.Slug,
+			Name:        "AlphaOnly",
+			Expression:  "up == 0",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		betaSharedRule, err := store.CreateAlertRule(ctx, AlertRuleCreate{
+			ProjectSlug: beta.Slug,
+			Name:        "SharedRule",
+			Expression:  "up == 0",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		betaOnlyRule, err := store.CreateAlertRule(ctx, AlertRuleCreate{
+			ProjectSlug: beta.Slug,
+			Name:        "BetaOnly",
+			Expression:  "up == 0",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t0 := time.Date(2026, 7, 21, 10, 0, 0, 0, time.UTC)
+		alphaSharedEv, err := store.CreateAlertEvent(ctx, AlertEventCreate{
+			RuleID: alphaSharedRule.ID, Fingerprint: "shared-fp", Status: "firing",
+			Labels: map[string]string{"proj": "alpha"}, Annotations: map[string]string{}, StartsAt: t0,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		alphaOnlyEv, err := store.CreateAlertEvent(ctx, AlertEventCreate{
+			RuleID: alphaOnlyRule.ID, Fingerprint: "shared-fp", Status: "firing",
+			Labels: map[string]string{"proj": "alpha"}, Annotations: map[string]string{}, StartsAt: t0.Add(time.Second),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		betaSharedEv, err := store.CreateAlertEvent(ctx, AlertEventCreate{
+			RuleID:      betaSharedRule.ID,
+			Fingerprint: "shared-fp",
+			Status:      "firing",
+			Labels: map[string]string{
+				"proj": "beta",
+			},
+			Annotations: map[string]string{},
+			StartsAt:    t0.Add(2 * time.Second),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		betaOnlyEv, err := store.CreateAlertEvent(ctx, AlertEventCreate{
+			RuleID:      betaOnlyRule.ID,
+			Fingerprint: "shared-fp",
+			Status:      "firing",
+			Labels: map[string]string{
+				"proj": "beta",
+			},
+			Annotations: map[string]string{},
+			StartsAt:    t0.Add(3 * time.Second),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		idsOf := func(events []AlertEventView) []int {
+			out := make([]int, len(events))
+			for i, ev := range events {
+				out[i] = ev.ID
+			}
+			return out
+		}
+		sharedRule := "SharedRule"
+		sharedFP := "shared-fp"
+		betaOnlyName := "BetaOnly"
+
+		// Unfiltered stays strictly scoped to each project.
+		gotAlpha, err := store.ListAlertEvents(ctx, alpha.Slug, AlertEventListOptions{})
+		if err != nil || !reflect.DeepEqual(idsOf(gotAlpha), []int{alphaOnlyEv.ID, alphaSharedEv.ID}) {
+			t.Fatalf("alpha unfiltered=%v err=%v want=[%d %d]", idsOf(gotAlpha), err, alphaOnlyEv.ID, alphaSharedEv.ID)
+		}
+		gotBeta, err := store.ListAlertEvents(ctx, beta.Slug, AlertEventListOptions{})
+		if err != nil || !reflect.DeepEqual(idsOf(gotBeta), []int{betaOnlyEv.ID, betaSharedEv.ID}) {
+			t.Fatalf("beta unfiltered=%v err=%v want=[%d %d]", idsOf(gotBeta), err, betaOnlyEv.ID, betaSharedEv.ID)
+		}
+
+		// Rule filter must narrow within the project, never leak another project's rule of the same name.
+		gotAlphaRule, err := store.ListAlertEvents(ctx, alpha.Slug, AlertEventListOptions{Rule: &sharedRule})
+		if err != nil || !reflect.DeepEqual(idsOf(gotAlphaRule), []int{alphaSharedEv.ID}) {
+			t.Fatalf("alpha rule=SharedRule got=%v err=%v want=[%d]", idsOf(gotAlphaRule), err, alphaSharedEv.ID)
+		}
+		gotBetaRule, err := store.ListAlertEvents(ctx, beta.Slug, AlertEventListOptions{Rule: &sharedRule})
+		if err != nil || !reflect.DeepEqual(idsOf(gotBetaRule), []int{betaSharedEv.ID}) {
+			t.Fatalf("beta rule=SharedRule got=%v err=%v want=[%d]", idsOf(gotBetaRule), err, betaSharedEv.ID)
+		}
+		gotAlphaForeignRule, err := store.ListAlertEvents(ctx, alpha.Slug, AlertEventListOptions{Rule: &betaOnlyName})
+		if err != nil || len(gotAlphaForeignRule) != 0 {
+			t.Fatalf("alpha rule=BetaOnly got=%v err=%v want=[]", idsOf(gotAlphaForeignRule), err)
+		}
+
+		// Fingerprint filter must never leak another project's identical fingerprint.
+		gotAlphaFP, err := store.ListAlertEvents(ctx, alpha.Slug, AlertEventListOptions{Fingerprint: &sharedFP})
+		if err != nil || !reflect.DeepEqual(idsOf(gotAlphaFP), []int{alphaOnlyEv.ID, alphaSharedEv.ID}) {
+			t.Fatalf(
+				"alpha fp=shared-fp got=%v err=%v want=[%d %d]",
+				idsOf(gotAlphaFP),
+				err,
+				alphaOnlyEv.ID,
+				alphaSharedEv.ID,
+			)
+		}
+		gotBetaFP, err := store.ListAlertEvents(ctx, beta.Slug, AlertEventListOptions{Fingerprint: &sharedFP})
+		if err != nil || !reflect.DeepEqual(idsOf(gotBetaFP), []int{betaOnlyEv.ID, betaSharedEv.ID}) {
+			t.Fatalf(
+				"beta fp=shared-fp got=%v err=%v want=[%d %d]",
+				idsOf(gotBetaFP),
+				err,
+				betaOnlyEv.ID,
+				betaSharedEv.ID,
+			)
+		}
+
+		// Combined rule + fingerprint filter stays project-scoped.
+		gotAlphaBoth, err := store.ListAlertEvents(ctx, alpha.Slug, AlertEventListOptions{
+			Rule:        &sharedRule,
+			Fingerprint: &sharedFP,
+		})
+		if err != nil || !reflect.DeepEqual(idsOf(gotAlphaBoth), []int{alphaSharedEv.ID}) {
+			t.Fatalf("alpha rule+fp got=%v err=%v want=[%d]", idsOf(gotAlphaBoth), err, alphaSharedEv.ID)
 		}
 	})
 }

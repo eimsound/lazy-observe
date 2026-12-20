@@ -36,6 +36,7 @@ func (Issue) Indexes() []ent.Index {
 	return []ent.Index{
 		index.Fields("project_id", "fingerprint").Unique(),
 		index.Fields("project_id", "status", "last_seen"),
+		index.Fields("status", "last_seen"),
 	}
 }
 

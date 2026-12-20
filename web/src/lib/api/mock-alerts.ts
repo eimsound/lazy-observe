@@ -2,6 +2,7 @@ import type {
   AlertRule,
   AlertRuleInput,
   AlertEvent,
+  AlertEventListQuery,
   InhibitionRule,
   InhibitionRuleInput,
   InhibitionRulePatch,
@@ -10,7 +11,11 @@ import type {
   Silence,
   SilenceInput,
 } from "./alerts";
-import { DEFAULT_EVALUATION_INTERVAL, DEFAULT_REPEAT_INTERVAL } from "./alerts-contract";
+import {
+  DEFAULT_ALERT_EVENT_LIMIT,
+  DEFAULT_EVALUATION_INTERVAL,
+  DEFAULT_REPEAT_INTERVAL,
+} from "./alerts-contract";
 import { hexId } from "./mock-random";
 import dayjs from "../dayjs.ts";
 
@@ -436,4 +441,37 @@ export function mockEvents(): AlertEvent[] {
   });
 
   return events;
+}
+
+function compareMockEventsDesc(a: AlertEvent, b: AlertEvent): number {
+  const diff = dayjs(b.starts_at).valueOf() - dayjs(a.starts_at).valueOf();
+  if (diff !== 0) return diff;
+  if (a.id === b.id) return 0;
+  return b.id > a.id ? 1 : -1;
+}
+
+export function listMockEvents(query: AlertEventListQuery = {}): AlertEvent[] {
+  const limit = Math.max(query.limit ?? DEFAULT_ALERT_EVENT_LIMIT, 1);
+  let filtered = mockEvents().sort(compareMockEventsDesc);
+  if (query.status) {
+    filtered = filtered.filter((e) => e.status === query.status);
+  }
+  if (query.inhibited !== undefined) {
+    filtered = filtered.filter((e) => e.inhibited === query.inhibited);
+  }
+  if (query.fingerprint) {
+    filtered = filtered.filter((e) => e.fingerprint === query.fingerprint);
+  }
+  if (query.rule) {
+    filtered = filtered.filter((e) => e.rule === query.rule);
+  }
+  if (query.before_starts_at && query.before_id) {
+    const beforeMs = dayjs(query.before_starts_at).valueOf();
+    const beforeId = query.before_id;
+    filtered = filtered.filter((e) => {
+      const evMs = dayjs(e.starts_at).valueOf();
+      return evMs < beforeMs || (evMs === beforeMs && e.id < beforeId);
+    });
+  }
+  return filtered.slice(0, limit);
 }

@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/eimsound/lazy-observe/internal/alert/matcher"
 	"github.com/eimsound/lazy-observe/internal/errortrack"
@@ -33,6 +35,13 @@ const (
 	platformConfigCacheTTL        = 5 * time.Second
 	platformRecoveryCheckInterval = 5 * time.Second
 	maxRuleExprLength             = 8192
+
+	// MaxRuleNameLength caps native alert rule names in Unicode characters
+	// (runes), shared by rule create/update and `/api/alerts?rule=` filtering.
+	MaxRuleNameLength = 256
+	// MaxAlertFingerprintLength caps alert event fingerprint filters in Unicode
+	// characters (runes). Native SHA-256 fingerprints are 64 lowercase hex chars.
+	MaxAlertFingerprintLength = 128
 
 	MinMetricsEvaluationInterval = 5 * time.Second
 	MinLogsEvaluationInterval    = 30 * time.Second
@@ -373,6 +382,63 @@ func effectiveRuleRepeatInterval(raw string, fallback time.Duration) (d time.Dur
 	return time.Duration(parsed), false
 }
 
+// NormalizeRuleName validates and trims a native alert rule name. Both the rule
+// write path (CreateRule/UpdateRule) and the `/api/alerts?rule=` filter share
+// this validator so every rule that can be created is reachable via its
+// notification deep link.
+func NormalizeRuleName(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: alert rule name is required", ErrInvalidInput)
+	}
+	if !utf8.ValidString(trimmed) {
+		return "", fmt.Errorf("%w: alert rule name must be valid UTF-8", ErrInvalidInput)
+	}
+	if utf8.RuneCountInString(trimmed) > MaxRuleNameLength {
+		return "", fmt.Errorf(
+			"%w: alert rule name exceeds maximum length of %d characters",
+			ErrInvalidInput,
+			MaxRuleNameLength,
+		)
+	}
+	for _, r := range trimmed {
+		if unicode.IsControl(r) {
+			return "", fmt.Errorf("%w: alert rule name must not contain control characters", ErrInvalidInput)
+		}
+	}
+	return trimmed, nil
+}
+
+// NormalizeAlertFingerprint validates and trims an alert event fingerprint
+// filter value. Native fingerprints produced by Fingerprint() are 64 lowercase
+// ASCII hex characters; this validator bounds arbitrary filter input to
+// MaxAlertFingerprintLength non-whitespace, non-control Unicode characters.
+func NormalizeAlertFingerprint(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: alert fingerprint is required", ErrInvalidInput)
+	}
+	if !utf8.ValidString(trimmed) {
+		return "", fmt.Errorf("%w: alert fingerprint must be valid UTF-8", ErrInvalidInput)
+	}
+	if utf8.RuneCountInString(trimmed) > MaxAlertFingerprintLength {
+		return "", fmt.Errorf(
+			"%w: alert fingerprint exceeds maximum length of %d characters",
+			ErrInvalidInput,
+			MaxAlertFingerprintLength,
+		)
+	}
+	for _, r := range trimmed {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			return "", fmt.Errorf(
+				"%w: alert fingerprint must not contain whitespace or control characters",
+				ErrInvalidInput,
+			)
+		}
+	}
+	return trimmed, nil
+}
+
 // ValidateRuleFor validates a Prometheus-style duration string for a rule's
 // `for` field (e.g. "0s", "1m", "5m30s").
 func ValidateRuleFor(raw string) error {
@@ -519,9 +585,9 @@ func (s *Service) ListRules(ctx context.Context, slug string) ([]meta.AlertRuleV
 }
 
 func (s *Service) CreateRule(ctx context.Context, in RuleInput) (meta.AlertRuleView, error) {
-	name := strings.TrimSpace(in.Name)
-	if name == "" {
-		return meta.AlertRuleView{}, fmt.Errorf("%w: alert rule name is required", ErrInvalidInput)
+	name, err := NormalizeRuleName(in.Name)
+	if err != nil {
+		return meta.AlertRuleView{}, err
 	}
 	if in.EvaluationEngine != "" && in.EvaluationEngine != "native" {
 		return meta.AlertRuleView{}, fmt.Errorf(
@@ -637,8 +703,13 @@ func (s *Service) UpdateRule(ctx context.Context, id int, in RuleInput) (meta.Al
 		}
 		normalizedRepeatInterval = &norm
 	}
-	if in.Name != "" && strings.TrimSpace(in.Name) == "" {
-		return meta.AlertRuleView{}, fmt.Errorf("%w: alert rule name must not be blank", ErrInvalidInput)
+	var normalizedName *string
+	if in.Name != "" {
+		name, nameErr := NormalizeRuleName(in.Name)
+		if nameErr != nil {
+			return meta.AlertRuleView{}, nameErr
+		}
+		normalizedName = &name
 	}
 	old, err := s.store.AlertRule(ctx, in.Project, id)
 	if err != nil {
@@ -725,9 +796,8 @@ func (s *Service) UpdateRule(ctx context.Context, id int, in RuleInput) (meta.Al
 			return entries, nil
 		},
 	}
-	if in.Name != "" {
-		trimmedName := strings.TrimSpace(in.Name)
-		update.Name = &trimmedName
+	if normalizedName != nil {
+		update.Name = normalizedName
 	}
 	if trimmedSignal != "" {
 		update.Signal = &trimmedSignal
@@ -1201,10 +1271,10 @@ func (s *Service) DeleteSilence(ctx context.Context, projectSlug string, id int)
 
 func (s *Service) ListEvents(
 	ctx context.Context,
-	slug, status string,
-	inhibited *bool,
+	slug string,
+	options meta.AlertEventListOptions,
 ) ([]meta.AlertEventView, error) {
-	return s.store.ListAlertEvents(ctx, slug, status, inhibited)
+	return s.store.ListAlertEvents(ctx, slug, options)
 }
 
 func (s *Service) platformPolicy(

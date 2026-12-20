@@ -1,29 +1,36 @@
 /**
  * Cursor-based pagination history stack for newest-first feeds (audit log,
- * notification history). The stack stores `number | undefined` so page 1
- * (`before === undefined`) is always preserved and reachable via `popCursorPage`.
+ * notification history, alert events). The stack stores `TCursor | undefined`
+ * so page 1 (`before === undefined`) is always preserved and reachable via
+ * `popCursorPage`.
  */
-export interface CursorPaginationState {
-  before: number | undefined;
-  history: Array<number | undefined>;
+export interface CursorPaginationState<TCursor = number> {
+  before: TCursor | undefined;
+  history: Array<TCursor | undefined>;
 }
 
-export const INITIAL_CURSOR_PAGINATION: CursorPaginationState = {
-  before: undefined,
-  history: [],
-};
+export function initialCursorPagination<TCursor = number>(): CursorPaginationState<TCursor> {
+  return {
+    before: undefined,
+    history: [],
+  };
+}
 
-export function pushCursorPage(
-  state: CursorPaginationState,
-  nextBefore: number,
-): CursorPaginationState {
+export const INITIAL_CURSOR_PAGINATION: CursorPaginationState<number> = initialCursorPagination();
+
+export function pushCursorPage<TCursor>(
+  state: CursorPaginationState<TCursor>,
+  nextBefore: TCursor,
+): CursorPaginationState<TCursor> {
   return {
     before: nextBefore,
     history: [...state.history, state.before],
   };
 }
 
-export function popCursorPage(state: CursorPaginationState): CursorPaginationState {
+export function popCursorPage<TCursor>(
+  state: CursorPaginationState<TCursor>,
+): CursorPaginationState<TCursor> {
   if (state.history.length === 0) return state;
   return {
     before: state.history[state.history.length - 1],
@@ -31,6 +38,6 @@ export function popCursorPage(state: CursorPaginationState): CursorPaginationSta
   };
 }
 
-export function canGoBackCursor(state: CursorPaginationState): boolean {
+export function canGoBackCursor<TCursor>(state: CursorPaginationState<TCursor>): boolean {
   return state.history.length > 0;
 }

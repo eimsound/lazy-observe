@@ -2,9 +2,12 @@ import { apiGet, apiSend, IS_MOCK, API_ROOT } from "./client";
 import {
   ALERT_SIGNALS,
   CHANNEL_TYPES,
+  DEFAULT_ALERT_EVENT_LIMIT,
   DEFAULT_EVALUATION_INTERVAL,
   EVALUATION_INTERVAL_BOUNDS,
+  alertEventCursorOf,
   evaluationIntervalProblem,
+  eventSeverity,
   DEFAULT_REPEAT_INTERVAL,
   REPEAT_INTERVAL_BOUNDS,
   repeatIntervalProblem,
@@ -20,6 +23,8 @@ import {
   normalizeSilence,
   normalizeSilenceList,
   type AlertEvent,
+  type AlertEventCursor,
+  type AlertEventListQuery,
   type AlertRule,
   type AlertRuleInput,
   type AlertSignal,
@@ -43,16 +48,21 @@ const loadMockAlerts = () => import("./mock-alerts");
 export {
   ALERT_SIGNALS,
   CHANNEL_TYPES,
+  DEFAULT_ALERT_EVENT_LIMIT,
   DEFAULT_EVALUATION_INTERVAL,
   EVALUATION_INTERVAL_BOUNDS,
   SEVERITIES,
+  alertEventCursorOf,
   evaluationIntervalProblem,
+  eventSeverity,
   DEFAULT_REPEAT_INTERVAL,
   REPEAT_INTERVAL_BOUNDS,
   repeatIntervalProblem,
 };
 export type {
   AlertEvent,
+  AlertEventCursor,
+  AlertEventListQuery,
   AlertRule,
   AlertRuleInput,
   AlertSignal,
@@ -76,7 +86,7 @@ export type {
  *   /api/channels          CRUD + test (project-scoped, member+)
  *   /api/silences          CRUD (project-scoped, member+)
  *   /api/inhibition-rules  CRUD (project-scoped, member+)
- *   GET /api/alerts?status=firing|resolved  -> event list (project-scoped, viewer+)
+ *   GET /api/alerts?status=&inhibited=&fingerprint=&rule=&before_starts_at=&before_id=&limit= -> bounded event list (project-scoped, viewer+)
  * In VITE_MOCK mode an in-memory store backs every operation so the whole
  * alerting surface is interactive offline.
  */
@@ -259,25 +269,28 @@ export async function deleteInhibitionRule(id: string, project?: string): Promis
 // ── events ───────────────────────────────────────────────────────────────────
 
 export async function listAlerts(
-  status?: AlertStatus,
+  query: AlertEventListQuery = {},
   signal?: AbortSignal,
   project?: string,
 ): Promise<AlertEvent[]> {
+  const limit = query.limit ?? DEFAULT_ALERT_EVENT_LIMIT;
   if (IS_MOCK) {
-    const all = (await loadMockAlerts()).mockEvents();
-    return delay(status ? all.filter((e) => e.status === status) : all, 250);
+    return delay((await loadMockAlerts()).listMockEvents({ ...query, limit }), 250);
   }
+  const params: Record<string, string | number | undefined> = {
+    status: query.status,
+    inhibited: query.inhibited !== undefined ? String(query.inhibited) : undefined,
+    fingerprint: query.fingerprint,
+    rule: query.rule,
+    before_starts_at: query.before_starts_at,
+    before_id: query.before_id,
+    limit,
+  };
   const values = await apiGet<unknown>("/alerts", {
     base: API_ROOT,
-    params: status ? { status } : undefined,
+    params,
     signal,
     project,
   });
   return normalizeAlertEventList(values);
-}
-
-/** Severity of an event, derived from its `severity` label (defaults to info). */
-export function eventSeverity(e: AlertEvent): Severity {
-  const s = e.labels.severity;
-  return s === "critical" || s === "warning" || s === "info" ? s : "info";
 }
