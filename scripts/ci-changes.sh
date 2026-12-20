@@ -205,7 +205,7 @@ classify() {
     set_flags web build
     set_journeys browser
     ;;
-  internal/db/* | internal/meta/* | internal/embeddedpg/* | entc.mod | entc.sum | tools/entgen/* | scripts/generate-ent.sh)
+  internal/db/* | internal/meta/* | internal/embeddedpg/* | internal/issueai/* | entc.mod | entc.sum | tools/entgen/* | scripts/generate-ent.sh)
     set_flags go build e2e ha meta_pg sdk_journeys
     ;;
   # 依赖升级可能动到 pgx / embedded-postgres，PG 元数据测试一起跑。
