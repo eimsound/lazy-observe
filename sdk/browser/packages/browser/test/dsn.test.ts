@@ -1,5 +1,16 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseDsn, redactDsn } from "../src/dsn";
+
+interface SharedDsnCorpus {
+  valid: Array<{ name: string; dsn: string; endpoint: string; project: string; token: string }>;
+  invalid: Array<{ name: string; dsn: string; secret?: string }>;
+}
+
+const SHARED_CORPUS = JSON.parse(
+  readFileSync(path.resolve(__dirname, "../../../../testdata/dsn/cases.json"), "utf8"),
+) as SharedDsnCorpus;
 
 describe("parseDsn", () => {
   it("extracts endpoint, project and token (including optional trailing slash)", () => {
@@ -60,5 +71,31 @@ describe("parseDsn", () => {
       "https://observe.example/p/my-app@[redacted]",
     );
     expect(redactDsn("invalid@lo_secret_123")).toBe("[invalid DSN]");
+  });
+
+  it("matches shared cross-language DSN conformance corpus (sdk/testdata/dsn/cases.json)", () => {
+    expect(SHARED_CORPUS.valid.length).toBeGreaterThan(0);
+    expect(SHARED_CORPUS.invalid.length).toBeGreaterThan(0);
+    for (const tc of SHARED_CORPUS.valid) {
+      expect(parseDsn(tc.dsn), `valid/${tc.name}`).toEqual({
+        endpoint: tc.endpoint,
+        project: tc.project,
+        token: tc.token,
+      });
+    }
+    for (const tc of SHARED_CORPUS.invalid) {
+      let caught: unknown;
+      try {
+        parseDsn(tc.dsn);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught, `invalid/${tc.name}`).toBeInstanceOf(Error);
+      const err = caught as Error & { cause?: unknown };
+      expect(err.cause, `invalid/${tc.name} cause`).toBeUndefined();
+      if (tc.secret) {
+        expect(err.message, `invalid/${tc.name} message`).not.toContain(tc.secret);
+      }
+    }
   });
 });

@@ -26,7 +26,7 @@ Importing either package has no global side effects. `init()` installs the confi
 
 | Option | Default | Meaning |
 |---|---:|---|
-| `dsn` | required | `<origin>/p/<project>@<token>` |
+| `dsn` | required | `<origin>/p/<project>@<token>[/]` (at most one optional trailing `/`) |
 | `serviceName` | `location.hostname \|\| "browser"` | Service name attached to browser traces and drop diagnostics |
 | `errors` | `true` | Capture `error` and `unhandledrejection`, batch and upload |
 | `vitals` | `true` | Report LCP, CLS, INP, TTFB and FCP with normalized low-cardinality device/browser/OS dimensions; pass `{ country: "US" }` to attach an explicit ISO-2 country code |

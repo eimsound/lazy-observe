@@ -51,7 +51,7 @@ defer func() {
 }()
 ```
 
-配置无效时，`Init` 不会 panic，而是返回一个安全的降级客户端。DSN 格式必须为 `http(s)://host[:port]/p/<project>@<token>`，不能包含查询参数或片段（fragment）。
+配置无效时，`Init` 不会 panic，而是返回一个安全的降级客户端。DSN 格式必须为 `http(s)://host[:port]/p/<project>@<token>[/]`（允许至多一个可选末尾 `/`），不能包含查询参数或片段（fragment）。
 
 启用指标后，SDK 会自动导出三项 Go 运行时指标：`process.runtime.go.goroutines`、`process.runtime.go.memory.heap_alloc` 和 `process.runtime.go.gc.count`。如需创建自定义业务 Span 或指标，可调用 `lo.TracerProvider()` 与 `lo.MeterProvider()` 获取当前实例独立的 Provider，不会修改 OpenTelemetry 全局状态。
 

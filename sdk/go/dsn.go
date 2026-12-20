@@ -23,8 +23,12 @@ func parseDSN(raw string) (dsn, error) {
 	if u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return dsn{}, fmt.Errorf("parse DSN: expected http(s)://host/p/<slug>@<token>")
 	}
-	path := strings.TrimPrefix(u.EscapedPath(), "/p/")
-	if path == u.EscapedPath() || strings.Contains(path, "/") {
+	path, ok := strings.CutPrefix(u.EscapedPath(), "/p/")
+	if !ok {
+		return dsn{}, fmt.Errorf("parse DSN: path must be /p/<slug>@<token>")
+	}
+	path = strings.TrimSuffix(path, "/")
+	if strings.Contains(path, "/") {
 		return dsn{}, fmt.Errorf("parse DSN: path must be /p/<slug>@<token>")
 	}
 	slugRaw, tokenRaw, ok := strings.Cut(path, "@")

@@ -41,7 +41,7 @@ if lo.err():
     logging.error("lazy-observe initialization failed; telemetry is degraded: %s", lo.err())
 ```
 
-The DSN must match `http(s)://host[:port]/p/<slug>@<token>` with no query string or fragment. Parsing rules match the Go SDK. The SDK sends the token only in `Authorization: Bearer <token>`.
+The DSN must match `http(s)://host[:port]/p/<slug>@<token>[/]` (at most one optional trailing `/`) with no query string or fragment. Parsing rules match the Go SDK. The SDK sends the token only in `Authorization: Bearer <token>`.
 
 `init` registers the client as the active registry instance so that registry-bound integrations (`lazy_observe.DjangoMiddleware`, `lazy_observe.drf.exception_handler`, and `LazyObserveLogHandler`) resolve it.
 

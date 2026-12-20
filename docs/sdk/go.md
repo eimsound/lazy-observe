@@ -51,7 +51,7 @@ defer func() {
 }()
 ```
 
-`Init` returns a safe degraded client instead of panicking on invalid configuration. The DSN must match `http(s)://host[:port]/p/<project>@<token>` with no query string or fragment.
+`Init` returns a safe degraded client instead of panicking on invalid configuration. The DSN must match `http(s)://host[:port]/p/<project>@<token>[/]` (at most one optional trailing `/`) with no query string or fragment.
 
 When metrics are enabled, the SDK automatically exports Go runtime metrics: `process.runtime.go.goroutines`, `process.runtime.go.memory.heap_alloc`, and `process.runtime.go.gc.count`. For custom application spans or metrics, call `lo.TracerProvider()` and `lo.MeterProvider()` to access this instance's isolated providers without setting OpenTelemetry globals.
 

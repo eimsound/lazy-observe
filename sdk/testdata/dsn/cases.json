@@ -1,0 +1,222 @@
+{
+  "valid": [
+    {
+      "name": "http_basic",
+      "dsn": "http://127.0.0.1:3100/p/myapp@lo_secret123",
+      "endpoint": "http://127.0.0.1:3100",
+      "project": "myapp",
+      "token": "lo_secret123"
+    },
+    {
+      "name": "http_trailing_slash",
+      "dsn": "http://127.0.0.1:3100/p/myapp@lo_secret123/",
+      "endpoint": "http://127.0.0.1:3100",
+      "project": "myapp",
+      "token": "lo_secret123"
+    },
+    {
+      "name": "https_default_host",
+      "dsn": "https://observe.example/p/my-app@lo_abc123",
+      "endpoint": "https://observe.example",
+      "project": "my-app",
+      "token": "lo_abc123"
+    },
+    {
+      "name": "https_default_host_trailing_slash",
+      "dsn": "https://observe.example/p/my-app@lo_abc123/",
+      "endpoint": "https://observe.example",
+      "project": "my-app",
+      "token": "lo_abc123"
+    },
+    {
+      "name": "https_custom_port",
+      "dsn": "https://observe.example:8443/p/checkout_prod@lo_tok_999",
+      "endpoint": "https://observe.example:8443",
+      "project": "checkout_prod",
+      "token": "lo_tok_999"
+    },
+    {
+      "name": "https_custom_port_trailing_slash",
+      "dsn": "https://observe.example:8443/p/checkout_prod@lo_tok_999/",
+      "endpoint": "https://observe.example:8443",
+      "project": "checkout_prod",
+      "token": "lo_tok_999"
+    },
+    {
+      "name": "ipv6_host_trailing_slash",
+      "dsn": "http://[::1]:3100/p/default@lo_ipv6tok/",
+      "endpoint": "http://[::1]:3100",
+      "project": "default",
+      "token": "lo_ipv6tok"
+    },
+    {
+      "name": "percent_encoded_slug_and_token_trailing_slash",
+      "dsn": "https://observe.example/p/my%2Dapp@lo_tok%2Ben/",
+      "endpoint": "https://observe.example",
+      "project": "my-app",
+      "token": "lo_tok+en"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "empty",
+      "dsn": ""
+    },
+    {
+      "name": "whitespace_only",
+      "dsn": "   "
+    },
+    {
+      "name": "not_a_url",
+      "dsn": "not-a-valid-url/p/app@lo_secret_leak_check_001",
+      "secret": "lo_secret_leak_check_001"
+    },
+    {
+      "name": "unsupported_scheme_ftp",
+      "dsn": "ftp://observe.example/p/app@lo_secret_leak_check_002",
+      "secret": "lo_secret_leak_check_002"
+    },
+    {
+      "name": "missing_host",
+      "dsn": "http:///p/app@lo_secret_leak_check_003",
+      "secret": "lo_secret_leak_check_003"
+    },
+    {
+      "name": "missing_p_prefix",
+      "dsn": "https://observe.example/app@lo_secret_leak_check_004",
+      "secret": "lo_secret_leak_check_004"
+    },
+    {
+      "name": "wrong_path_prefix",
+      "dsn": "https://observe.example/x/app@lo_secret_leak_check_005",
+      "secret": "lo_secret_leak_check_005"
+    },
+    {
+      "name": "leading_path_before_p",
+      "dsn": "https://observe.example/prefix/p/app@lo_secret_leak_check_006",
+      "secret": "lo_secret_leak_check_006"
+    },
+    {
+      "name": "empty_after_p",
+      "dsn": "https://observe.example/p/"
+    },
+    {
+      "name": "double_slash_after_p",
+      "dsn": "https://observe.example/p//"
+    },
+    {
+      "name": "missing_token_separator",
+      "dsn": "https://observe.example/p/app"
+    },
+    {
+      "name": "missing_token_separator_trailing_slash",
+      "dsn": "https://observe.example/p/app/"
+    },
+    {
+      "name": "empty_slug",
+      "dsn": "https://observe.example/p/@lo_secret_leak_check_007",
+      "secret": "lo_secret_leak_check_007"
+    },
+    {
+      "name": "empty_slug_trailing_slash",
+      "dsn": "https://observe.example/p/@lo_secret_leak_check_008/",
+      "secret": "lo_secret_leak_check_008"
+    },
+    {
+      "name": "empty_token",
+      "dsn": "https://observe.example/p/app@"
+    },
+    {
+      "name": "empty_token_trailing_slash",
+      "dsn": "https://observe.example/p/app@/"
+    },
+    {
+      "name": "whitespace_only_token",
+      "dsn": "https://observe.example/p/app@%20"
+    },
+    {
+      "name": "whitespace_only_token_trailing_slash",
+      "dsn": "https://observe.example/p/app@%20/"
+    },
+    {
+      "name": "double_trailing_slash",
+      "dsn": "https://observe.example/p/app@lo_secret_leak_check_009//",
+      "secret": "lo_secret_leak_check_009"
+    },
+    {
+      "name": "triple_trailing_slash",
+      "dsn": "https://observe.example/p/app@lo_secret_leak_check_010///",
+      "secret": "lo_secret_leak_check_010"
+    },
+    {
+      "name": "extra_path_segment",
+      "dsn": "https://observe.example/p/app@lo_secret_leak_check_011/extra",
+      "secret": "lo_secret_leak_check_011"
+    },
+    {
+      "name": "extra_path_segment_trailing_slash",
+      "dsn": "https://observe.example/p/app@lo_secret_leak_check_012/extra/",
+      "secret": "lo_secret_leak_check_012"
+    },
+    {
+      "name": "slash_in_slug",
+      "dsn": "https://observe.example/p/a/b@lo_secret_leak_check_013",
+      "secret": "lo_secret_leak_check_013"
+    },
+    {
+      "name": "userinfo_username_only",
+      "dsn": "https://user@observe.example/p/app@lo_secret_leak_check_014",
+      "secret": "lo_secret_leak_check_014"
+    },
+    {
+      "name": "userinfo_username_and_password",
+      "dsn": "https://user:secret_pw_015@observe.example/p/app@lo_secret_leak_check_015",
+      "secret": "lo_secret_leak_check_015"
+    },
+    {
+      "name": "userinfo_with_trailing_slash",
+      "dsn": "https://user:secret_pw_016@observe.example/p/app@lo_secret_leak_check_016/",
+      "secret": "lo_secret_leak_check_016"
+    },
+    {
+      "name": "query_string",
+      "dsn": "https://observe.example/p/app@lo_secret_leak_check_017?q=1",
+      "secret": "lo_secret_leak_check_017"
+    },
+    {
+      "name": "trailing_slash_with_query_string",
+      "dsn": "https://observe.example/p/app@lo_secret_leak_check_018/?q=1",
+      "secret": "lo_secret_leak_check_018"
+    },
+    {
+      "name": "fragment",
+      "dsn": "https://observe.example/p/app@lo_secret_leak_check_019#frag",
+      "secret": "lo_secret_leak_check_019"
+    },
+    {
+      "name": "trailing_slash_with_fragment",
+      "dsn": "https://observe.example/p/app@lo_secret_leak_check_020/#frag",
+      "secret": "lo_secret_leak_check_020"
+    },
+    {
+      "name": "extra_at_sign",
+      "dsn": "https://observe.example/p/app@lo_secret_leak_check_021@extra",
+      "secret": "lo_secret_leak_check_021"
+    },
+    {
+      "name": "extra_at_sign_trailing_slash",
+      "dsn": "https://observe.example/p/app@lo_secret_leak_check_022@extra/",
+      "secret": "lo_secret_leak_check_022"
+    },
+    {
+      "name": "unclosed_ipv6_host",
+      "dsn": "http://[lo_secret_leak_check_023/p/app@lo_secret_leak_check_023",
+      "secret": "lo_secret_leak_check_023"
+    },
+    {
+      "name": "invalid_port",
+      "dsn": "http://observe.example:lo_secret_leak_check_024/p/app@lo_secret_leak_check_024",
+      "secret": "lo_secret_leak_check_024"
+    }
+  ]
+}

@@ -20,7 +20,15 @@ class DSN:
 def parse_dsn(raw: str) -> DSN:
     if not raw:
         raise ValueError("parse DSN: empty DSN")
-    url = parse.urlsplit(raw)
+    url = None
+    try:
+        parsed = parse.urlsplit(raw)
+        _ = parsed.port
+        url = parsed
+    except ValueError:
+        pass
+    if url is None:
+        raise ValueError("parse DSN: invalid URL") from None
     if url.scheme not in ("http", "https"):
         raise ValueError("parse DSN: scheme must be http or https")
     if not url.hostname or url.username is not None or url.query or url.fragment:
@@ -28,7 +36,7 @@ def parse_dsn(raw: str) -> DSN:
     path = url.path
     if not path.startswith("/p/"):
         raise ValueError("parse DSN: path must be /p/<slug>@<token>")
-    rest = path[len("/p/"):]
+    rest = path[len("/p/"):].removesuffix("/")
     if "/" in rest:
         raise ValueError("parse DSN: path must be /p/<slug>@<token>")
     try:

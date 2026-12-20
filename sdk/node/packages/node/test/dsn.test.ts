@@ -1,6 +1,20 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { inspect } from "node:util";
 import { describe, expect, it } from "vitest";
 import { parseDSN, redactDSN } from "../src/dsn.js";
+
+interface SharedDSNCorpus {
+  valid: Array<{ name: string; dsn: string; endpoint: string; project: string; token: string }>;
+  invalid: Array<{ name: string; dsn: string; secret?: string }>;
+}
+
+const SHARED_CORPUS_PATH = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../../../../testdata/dsn/cases.json",
+);
+const SHARED_CORPUS = JSON.parse(readFileSync(SHARED_CORPUS_PATH, "utf8")) as SharedDSNCorpus;
 
 describe("parseDSN", () => {
   it("parses endpoint, slug and token (including optional trailing slash)", () => {
@@ -63,5 +77,32 @@ describe("parseDSN", () => {
       "https://observe.example:3100/p/my-app@[redacted]",
     );
     expect(redactDSN("not-a-dsn@lo_top_secret")).toBe("[invalid DSN]");
+  });
+
+  it("matches shared cross-language DSN conformance corpus (sdk/testdata/dsn/cases.json)", () => {
+    expect(SHARED_CORPUS.valid.length).toBeGreaterThan(0);
+    expect(SHARED_CORPUS.invalid.length).toBeGreaterThan(0);
+    for (const tc of SHARED_CORPUS.valid) {
+      expect(parseDSN(tc.dsn), `valid/${tc.name}`).toEqual({
+        endpoint: tc.endpoint,
+        project: tc.project,
+        token: tc.token,
+      });
+    }
+    for (const tc of SHARED_CORPUS.invalid) {
+      let caught: unknown;
+      try {
+        parseDSN(tc.dsn);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught, `invalid/${tc.name}`).toBeInstanceOf(Error);
+      const err = caught as Error & { cause?: unknown };
+      expect(err.cause, `invalid/${tc.name} cause`).toBeUndefined();
+      if (tc.secret) {
+        expect(err.message, `invalid/${tc.name} message`).not.toContain(tc.secret);
+        expect(inspect(err, { depth: 5 }), `invalid/${tc.name} inspect`).not.toContain(tc.secret);
+      }
+    }
   });
 });

@@ -52,7 +52,7 @@ await lo.shutdown();
 
 | Option | Default | Behavior |
 | --- | --- | --- |
-| `dsn` | required | `<origin>/p/<project>@<token>`. This `lo_...` project API token can only ingest. Read routes reject it with `403 ingest_only_token`. Querying requires a `lou_...` user API token and the `X-LO-Project` header. See the [deployment guide](../deployment.md#query-api-mcp-and-grafana). |
+| `dsn` | required | `<origin>/p/<project>@<token>[/]` (at most one optional trailing `/`). This `lo_...` project API token can only ingest. Read routes reject it with `403 ingest_only_token`. Querying requires a `lou_...` user API token and the `X-LO-Project` header. See the [deployment guide](../deployment.md#query-api-mcp-and-grafana). |
 | `serviceName` | `process.title` | OpenTelemetry service name and logger field. |
 | `serviceVersion` | unset | OpenTelemetry service version. |
 | `metrics`, `logs`, `traces` | `true` independently | Enable or disable each signal. |

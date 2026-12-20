@@ -7,6 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -87,6 +90,61 @@ func TestParseDSN(t *testing.T) {
 	}
 	if api.BaseURL != "https://observe.example" || api.Token != "token-value" {
 		t.Fatalf("parsed DSN = %#v", api)
+	}
+}
+
+func TestParseDSNSharedCorpus(t *testing.T) {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("failed to resolve caller path")
+	}
+	path := filepath.Join(filepath.Dir(file), "..", "..", "sdk", "testdata", "dsn", "cases.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read shared DSN corpus %s: %v", path, err)
+	}
+	var corpus struct {
+		Valid []struct {
+			Name     string `json:"name"`
+			DSN      string `json:"dsn"`
+			Endpoint string `json:"endpoint"`
+			Project  string `json:"project"`
+			Token    string `json:"token"`
+		} `json:"valid"`
+		Invalid []struct {
+			Name   string `json:"name"`
+			DSN    string `json:"dsn"`
+			Secret string `json:"secret"`
+		} `json:"invalid"`
+	}
+	if err := json.Unmarshal(raw, &corpus); err != nil {
+		t.Fatalf("parse shared DSN corpus %s: %v", path, err)
+	}
+	if len(corpus.Valid) == 0 || len(corpus.Invalid) == 0 {
+		t.Fatal("shared DSN corpus must define both valid and invalid cases")
+	}
+	for _, tc := range corpus.Valid {
+		t.Run("valid/"+tc.Name, func(t *testing.T) {
+			api, err := ParseDSN(tc.DSN)
+			if err != nil {
+				t.Fatalf("ParseDSN(%q) error = %v", tc.Name, err)
+			}
+			if api.BaseURL != tc.Endpoint || api.Project != tc.Project || api.Token != tc.Token {
+				t.Fatalf("ParseDSN(%q) = {BaseURL:%q Project:%q Token:%q}, want {%q %q %q}",
+					tc.Name, api.BaseURL, api.Project, api.Token, tc.Endpoint, tc.Project, tc.Token)
+			}
+		})
+	}
+	for _, tc := range corpus.Invalid {
+		t.Run("invalid/"+tc.Name, func(t *testing.T) {
+			_, err := ParseDSN(tc.DSN)
+			if err == nil {
+				t.Fatalf("ParseDSN(%q) unexpectedly succeeded", tc.Name)
+			}
+			if tc.Secret != "" && strings.Contains(err.Error(), tc.Secret) {
+				t.Fatalf("ParseDSN(%q) error leaked secret: %v", tc.Name, err)
+			}
+		})
 	}
 }
 

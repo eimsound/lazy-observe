@@ -41,7 +41,7 @@ if lo.err():
     logging.error("lazy-observe initialization failed; telemetry is degraded: %s", lo.err())
 ```
 
-DSN 格式必须为 `http(s)://host[:port]/p/<slug>@<token>`，不能包含查询参数或片段，解析规则与 Go SDK 一致。Token 仅通过 `Authorization: Bearer <token>` 请求头发送。
+DSN 格式必须为 `http(s)://host[:port]/p/<slug>@<token>[/]`（允许至多一个可选末尾 `/`），不能包含查询参数或片段，解析规则与 Go SDK 一致。Token 仅通过 `Authorization: Bearer <token>` 请求头发送。
 
 `init` 会将该客户端注册为全局注册表的当前实例，供依赖注册表的集成组件（`lazy_observe.DjangoMiddleware`、`lazy_observe.drf.exception_handler`、`LazyObserveLogHandler`）解析。
 
