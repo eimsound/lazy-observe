@@ -545,7 +545,7 @@ depends = ["build", "storage-bins"]
 run = "bash scripts/e2e-web-real.sh"
 
 [tasks.test-meta-pg]
-description = "Run PostgreSQL metadata tests against the current baseline"
+description = "Run PostgreSQL metadata and Issue AI tests against the current baseline"
 # embedded-postgres v2 从 GitHub（theseus-rs/postgresql-binaries）下载固定的 Postgres 18.6.1 发行包，
 # 放在缓存目录；默认路径保持稳定，避免每次运行都重新下载；CI 用 actions/cache 缓存同一目录。
 # 命中缓存时不会有任何下载，设置 LO_TEST_PG_CACHE 到别处即换一个缓存目录。
@@ -557,6 +557,7 @@ set -euo pipefail
 if [[ -d internal/meta/migrations/postgres ]]; then
   export LO_TEST_PG_CACHE=${LO_TEST_PG_CACHE:-$HOME/.cache/embedded-postgres}
   LO_TEST_PG=1 CGO_ENABLED=0 go test ./internal/meta -count=1
+  LO_TEST_PG=1 CGO_ENABLED=0 go test ./internal/issueai/... -count=1
 else
   printf 'Skipping PostgreSQL tests: internal/meta/migrations/postgres does not exist.\n'
 fi
