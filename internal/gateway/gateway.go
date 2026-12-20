@@ -259,6 +259,7 @@ type Config struct {
 type gatewaySecurity struct {
 	auth                     *Authenticator
 	uploadAuth               *Authenticator
+	userAuth                 *userAuthCache
 	authInvalidator          state.AuthInvalidator
 	invalidatorWG            sync.WaitGroup
 	invalidatorReady         chan struct{}
@@ -475,6 +476,33 @@ func New(cfg Config) *Gateway {
 	auth.now = cfg.Now
 	uploadAuth := newUploadAuthenticator(cfg.UploadTokens)
 	uploadAuth.now = cfg.Now
+	type authRevisionStore interface {
+		AuthRevision(context.Context) (uint64, error)
+	}
+	var userAuthRevision func() uint64
+	if cfg.Tokens != nil {
+		userAuthRevision = cfg.Tokens.Revision
+	} else if revStore, ok := cfg.Store.(interface{ Revision() uint64 }); ok {
+		userAuthRevision = revStore.Revision
+	}
+	var userAuthDBRevision func(context.Context) (uint64, error)
+	if cfg.AuthInvalidator == nil {
+		if dbRevStore, ok := cfg.Store.(authRevisionStore); ok {
+			userAuthDBRevision = dbRevStore.AuthRevision
+		} else if dbRevStore, ok := cfg.Tokens.(authRevisionStore); ok {
+			userAuthDBRevision = dbRevStore.AuthRevision
+		}
+	}
+	var userAuth *userAuthCache
+	if userAuthRevision != nil || userAuthDBRevision != nil || cfg.AuthInvalidator != nil {
+		userAuth = newUserAuthCache(userAuthCacheConfig{
+			revisionFn:          userAuthRevision,
+			dbRevisionFn:        userAuthDBRevision,
+			requireRemoteHealth: cfg.AuthInvalidator != nil,
+			now:                 cfg.Now,
+			metrics:             cfg.SelfMetrics,
+		})
+	}
 
 	proxy := newStorageProxy(storageProxyConfig{
 		storage:      cfg.Storage,
@@ -501,6 +529,7 @@ func New(cfg Config) *Gateway {
 		gatewaySecurity: gatewaySecurity{
 			auth:                     auth,
 			uploadAuth:               uploadAuth,
+			userAuth:                 userAuth,
 			authInvalidator:          cfg.AuthInvalidator,
 			account:                  cfg.Account,
 			limits:                   cfg.Limits,
@@ -621,11 +650,35 @@ func (g *Gateway) startAuthInvalidation() {
 	go func() {
 		defer g.invalidatorWG.Done()
 		defer markReady()
-		err := g.authInvalidator.Subscribe(g.authSubCtx, markReady, g.invalidateAuthCaches)
+		defer g.setAuthInvalidationHealthy(false)
+		var err error
+		if watcher, ok := g.authInvalidator.(state.AuthInvalidationWatcher); ok {
+			err = watcher.SubscribeWithHealth(
+				g.authSubCtx,
+				markReady,
+				g.invalidateAuthCaches,
+				g.setAuthInvalidationHealthy,
+			)
+		} else {
+			err = g.authInvalidator.Subscribe(
+				g.authSubCtx,
+				func() {
+					g.setAuthInvalidationHealthy(true)
+					markReady()
+				},
+				g.invalidateAuthCaches,
+			)
+		}
 		if err != nil && !errors.Is(err, context.Canceled) && g.authSubCtx.Err() == nil {
 			g.logger.Warn("auth invalidation subscriber exited", "error", err)
 		}
 	}()
+}
+
+func (g *Gateway) setAuthInvalidationHealthy(healthy bool) {
+	if g.userAuth != nil {
+		g.userAuth.SetHealthy(healthy)
+	}
 }
 
 func (g *Gateway) invalidateAuthCaches() {
@@ -635,8 +688,16 @@ func (g *Gateway) invalidateAuthCaches() {
 	if g.uploadAuth != nil {
 		g.uploadAuth.Invalidate()
 	}
+	if g.userAuth != nil {
+		g.userAuth.Invalidate()
+	}
 }
 
+// notifyAuthInvalidation flushes local caches immediately and broadcasts an
+// invalidation via Redis when HA is enabled. Note that go-redis uses its
+// client socket timeouts (default DialTimeout 5s, ReadTimeout/WriteTimeout 3s)
+// unless ContextTimeoutEnabled is enabled, so if Redis is blackholed on the
+// mutating replica this call can block for up to ~5s despite the 2s context.
 func (g *Gateway) notifyAuthInvalidation(ctx context.Context) {
 	g.invalidateAuthCaches()
 	if g.authInvalidator == nil {

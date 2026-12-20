@@ -153,6 +153,38 @@ var scrapeEgressBlockReasonLabels = [scrapeEgressBlockReasonCount]string{
 	ScrapeEgressBlockUnauthorized:    "unauthorized",
 }
 
+// AuthCacheKind is the bounded auth-cache partition label enum.
+type AuthCacheKind uint8
+
+const (
+	AuthCacheProjectAccess AuthCacheKind = iota
+	AuthCacheSession
+	AuthCacheUserToken
+	authCacheKindCount
+)
+
+var authCacheKindLabels = [authCacheKindCount]string{
+	AuthCacheProjectAccess: "project_access",
+	AuthCacheSession:       "session",
+	AuthCacheUserToken:     "user_token",
+}
+
+// AuthCacheOutcome is the bounded auth-cache lookup outcome label enum.
+type AuthCacheOutcome uint8
+
+const (
+	AuthCacheBypass AuthCacheOutcome = iota
+	AuthCacheHit
+	AuthCacheMiss
+	authCacheOutcomeCount
+)
+
+var authCacheOutcomeLabels = [authCacheOutcomeCount]string{
+	AuthCacheBypass: "bypass",
+	AuthCacheHit:    "hit",
+	AuthCacheMiss:   "miss",
+}
+
 var validProtocolSignals = [protocolCount][]Signal{
 	ProtocolGRPC: {SignalLogs, SignalMetrics, SignalTraces},
 	ProtocolHTTP: {
@@ -212,12 +244,14 @@ type Registry struct {
 	startedAt time.Time
 	now       func() time.Time
 
-	httpRequests        [surfaceCount][statusClassCount]atomic.Uint64
-	httpDurations       [surfaceCount]atomicHistogram
-	ingestRequests      [protocolCount][signalCount][outcomeCount]atomic.Uint64
-	ingestRateLimits    [protocolCount][signalCount]atomic.Uint64
-	grpcInFlight        atomic.Int64
-	scrapeEgressBlocked [scrapeEgressBlockReasonCount]atomic.Uint64
+	httpRequests          [surfaceCount][statusClassCount]atomic.Uint64
+	httpDurations         [surfaceCount]atomicHistogram
+	ingestRequests        [protocolCount][signalCount][outcomeCount]atomic.Uint64
+	ingestRateLimits      [protocolCount][signalCount]atomic.Uint64
+	authCacheLookups      [authCacheKindCount][authCacheOutcomeCount]atomic.Uint64
+	authCacheInvalidation atomic.Uint64
+	grpcInFlight          atomic.Int64
+	scrapeEgressBlocked   [scrapeEgressBlockReasonCount]atomic.Uint64
 }
 
 // New constructs a Registry with static build metadata and clock settings.
@@ -295,6 +329,22 @@ func (r *Registry) ObserveScrapeEgressBlocked(reason ScrapeEgressBlockReason) {
 	r.scrapeEgressBlocked[reason].Add(1)
 }
 
+// ObserveAuthCacheLookup records one auth/RBAC local cache lookup outcome.
+func (r *Registry) ObserveAuthCacheLookup(kind AuthCacheKind, outcome AuthCacheOutcome) {
+	if r == nil || kind >= authCacheKindCount || outcome >= authCacheOutcomeCount {
+		return
+	}
+	r.authCacheLookups[kind][outcome].Add(1)
+}
+
+// ObserveAuthCacheInvalidation records one auth/RBAC local cache invalidation.
+func (r *Registry) ObserveAuthCacheInvalidation() {
+	if r == nil {
+		return
+	}
+	r.authCacheInvalidation.Add(1)
+}
+
 // WritePrometheus writes all registered metrics in deterministic, sorted
 // Prometheus Text Exposition Format 0.0.4.
 func (r *Registry) WritePrometheus(w io.Writer) error {
@@ -332,6 +382,36 @@ func (r *Registry) WritePrometheus(w io.Writer) error {
 	b.WriteString("go_memstats_sys_bytes ")
 	b.WriteString(strconv.FormatUint(ms.Sys, 10))
 	b.WriteByte('\n')
+
+	// lazy_observe_auth_cache_invalidations_total
+	writeMetricHeader(
+		&b,
+		"lazy_observe_auth_cache_invalidations_total",
+		"Total number of local auth and RBAC cache invalidations.",
+		"counter",
+	)
+	b.WriteString("lazy_observe_auth_cache_invalidations_total ")
+	b.WriteString(strconv.FormatUint(r.authCacheInvalidation.Load(), 10))
+	b.WriteByte('\n')
+
+	// lazy_observe_auth_cache_lookups_total
+	writeMetricHeader(
+		&b,
+		"lazy_observe_auth_cache_lookups_total",
+		"Total number of local auth and RBAC cache lookups by cache partition and outcome.",
+		"counter",
+	)
+	for k := AuthCacheKind(0); k < authCacheKindCount; k++ {
+		for o := AuthCacheOutcome(0); o < authCacheOutcomeCount; o++ {
+			b.WriteString(`lazy_observe_auth_cache_lookups_total{cache="`)
+			b.WriteString(authCacheKindLabels[k])
+			b.WriteString(`",outcome="`)
+			b.WriteString(authCacheOutcomeLabels[o])
+			b.WriteString(`"} `)
+			b.WriteString(strconv.FormatUint(r.authCacheLookups[k][o].Load(), 10))
+			b.WriteByte('\n')
+		}
+	}
 
 	// lazy_observe_build_info
 	writeMetricHeader(&b, "lazy_observe_build_info", "Build information for the lazy-observe server.", "gauge")

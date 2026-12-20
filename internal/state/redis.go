@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,8 +16,9 @@ import (
 )
 
 type Redis struct {
-	client redis.UniversalClient
-	prefix string
+	client           redis.UniversalClient
+	prefix           string
+	authHealthPeriod time.Duration
 }
 
 func NewRedis(client redis.UniversalClient, keyPrefix string) *Redis {
@@ -284,12 +286,43 @@ func (r *Redis) Clear(ctx context.Context, key string) error {
 }
 
 const (
-	authSubscribeRetryMin = 100 * time.Millisecond
-	authSubscribeRetryMax = 2 * time.Second
+	authSubscribeRetryMin     = 100 * time.Millisecond
+	authSubscribeRetryMax     = 2 * time.Second
+	authSubscribeHealthPeriod = time.Second
+	// authSubscribePingTimeout bounds waiting for a Pub/Sub PONG reply on an
+	// idle subscription when the command connection still responds. Note that
+	// readAuthRevision also passes a 1s context, but the production go-redis
+	// client leaves ContextTimeoutEnabled=false and falls back to its default
+	// socket timeouts (ReadTimeout=3s, WriteTimeout=3s, DialTimeout=5s), so a
+	// full TCP blackhole transitions health to false in ~5-6s rather than ~2s.
+	authSubscribePingTimeout = time.Second
 )
 
 func (r *Redis) authRevisionKey() string       { return r.prefix + ":auth:revision" }
 func (r *Redis) authInvalidateChannel() string { return r.prefix + ":auth:invalidate" }
+
+func (r *Redis) healthCheckPeriod() time.Duration {
+	if r.authHealthPeriod > 0 {
+		return r.authHealthPeriod
+	}
+	return authSubscribeHealthPeriod
+}
+
+func (r *Redis) readAuthRevision(ctx context.Context) (string, error) {
+	rev, err := r.client.Get(ctx, r.authRevisionKey()).Result()
+	if errors.Is(err, redis.Nil) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return rev, nil
+}
+
+func isTimeoutError(err error) bool {
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
 
 // Publish bumps the shared authentication revision in Redis and broadcasts an
 // invalidation message so other replicas clear cached tokens within milliseconds.
@@ -308,12 +341,43 @@ func (r *Redis) Publish(ctx context.Context) error {
 // When a subscription drops and reconnects, onInvalidate is called immediately to
 // flush any invalidations that may have occurred while disconnected.
 func (r *Redis) Subscribe(ctx context.Context, onReady func(), onInvalidate func()) error {
+	return r.SubscribeWithHealth(ctx, onReady, onInvalidate, nil)
+}
+
+// SubscribeWithHealth listens to the Redis auth invalidation channel, verifies
+// the shared revision key is readable, and reports live health transitions via
+// onHealth so caching callers fail closed when Redis is unreachable.
+//
+// Detection bounds with the production go-redis client (ContextTimeoutEnabled
+// false; default ReadTimeout=3s, WriteTimeout=3s, DialTimeout=5s):
+//   - Clean TCP disconnect / RST: immediate (<100ms).
+//   - Half-dead Pub/Sub socket (command path healthy, PONG missing): ~2s
+//     (authSubscribeHealthPeriod + authSubscribePingTimeout).
+//   - Full TCP blackhole: ~5-6s (up to authSubscribeHealthPeriod + socket
+//     ReadTimeout/DialTimeout before readAuthRevision fails).
+func (r *Redis) SubscribeWithHealth(
+	ctx context.Context,
+	onReady func(),
+	onInvalidate func(),
+	onHealth func(healthy bool),
+) error {
 	var readyOnce sync.Once
 	notifyReady := func() {
 		if onReady != nil {
 			readyOnce.Do(onReady)
 		}
 	}
+	currentlyHealthy := false
+	reportHealth := func(healthy bool) {
+		if onHealth == nil || currentlyHealthy == healthy {
+			return
+		}
+		currentlyHealthy = healthy
+		onHealth(healthy)
+	}
+	defer reportHealth(false)
+
+	healthPeriod := r.healthCheckPeriod()
 	backoff := authSubscribeRetryMin
 	reconnecting := false
 	for {
@@ -323,58 +387,131 @@ func (r *Redis) Subscribe(ctx context.Context, onReady func(), onInvalidate func
 		pubsub := r.client.Subscribe(ctx, r.authInvalidateChannel())
 		if _, err := pubsub.Receive(ctx); err != nil {
 			_ = pubsub.Close()
+			reportHealth(false)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			timer := time.NewTimer(backoff)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
+			if !waitSubscribeBackoff(ctx, backoff) {
 				return ctx.Err()
-			case <-timer.C:
 			}
 			backoff = min(backoff*2, authSubscribeRetryMax)
 			reconnecting = true
 			continue
 		}
+
+		lastRev, revErr := r.readAuthRevision(ctx)
+		if revErr != nil {
+			_ = pubsub.Close()
+			reportHealth(false)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if !waitSubscribeBackoff(ctx, backoff) {
+				return ctx.Err()
+			}
+			backoff = min(backoff*2, authSubscribeRetryMax)
+			reconnecting = true
+			continue
+		}
+
 		backoff = authSubscribeRetryMin
-		notifyReady()
 		if reconnecting && onInvalidate != nil {
 			// Flush local caches after a dropped connection in case an
 			// invalidation occurred while disconnected.
 			onInvalidate()
 		}
+		reportHealth(true)
+		notifyReady()
 		reconnecting = true
 
-		ch := pubsub.ChannelWithSubscriptions(
-			redis.WithChannelHealthCheckInterval(time.Second),
-			redis.WithChannelReconnectTimeout(authSubscribeRetryMin),
-		)
+		// Close pubsub immediately when ctx is canceled so ReceiveTimeout
+		// unblocks without waiting for the health-check interval.
+		stopCancel := context.AfterFunc(ctx, func() {
+			_ = pubsub.Close()
+		})
+		pingPending := false
 		for {
-			select {
-			case <-ctx.Done():
-				_ = pubsub.Close()
-				return ctx.Err()
-			case msg, ok := <-ch:
-				if !ok {
-					_ = pubsub.Close()
-					goto reconnect
-				}
+			wait := healthPeriod
+			if pingPending {
+				wait = min(healthPeriod, authSubscribePingTimeout)
+			}
+			msg, err := pubsub.ReceiveTimeout(ctx, wait)
+			if err == nil {
+				pingPending = false
 				switch ev := msg.(type) {
 				case *redis.Message:
+					if ev.Payload != "" {
+						lastRev = ev.Payload
+					}
 					if onInvalidate != nil {
 						onInvalidate()
 					}
 				case *redis.Subscription:
-					// Initial subscription confirmation was consumed by pubsub.Receive(ctx),
-					// so any subsequent "subscribe" frame indicates go-redis reconnected
-					// after a dropped connection and local auth caches must be flushed.
 					if ev.Kind == "subscribe" && onInvalidate != nil {
 						onInvalidate()
 					}
+				case *redis.Pong:
 				}
+				continue
 			}
+
+			if ctx.Err() != nil {
+				stopCancel()
+				_ = pubsub.Close()
+				reportHealth(false)
+				return ctx.Err()
+			}
+
+			if isTimeoutError(err) {
+				if pingPending {
+					// Previous ping received no reply within timeout: treat
+					// the subscription as dropped and fail closed.
+					break
+				}
+				pingCtx, cancelPing := context.WithTimeout(ctx, authSubscribePingTimeout)
+				pingErr := pubsub.Ping(pingCtx)
+				curRev, checkRevErr := r.readAuthRevision(pingCtx)
+				cancelPing()
+				if pingErr != nil || checkRevErr != nil {
+					break
+				}
+				if curRev != lastRev {
+					lastRev = curRev
+					if onInvalidate != nil {
+						onInvalidate()
+					}
+				}
+				pingPending = true
+				continue
+			}
+
+			// Non-timeout transport error (EOF, connection reset, etc.).
+			break
 		}
-	reconnect:
+
+		stopCancel()
+		_ = pubsub.Close()
+		reportHealth(false)
+		if onInvalidate != nil {
+			onInvalidate()
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !waitSubscribeBackoff(ctx, backoff) {
+			return ctx.Err()
+		}
+		backoff = min(backoff*2, authSubscribeRetryMax)
+	}
+}
+
+func waitSubscribeBackoff(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
 }

@@ -45,7 +45,13 @@ func (s *Store) CreateSourceMapUploadToken(
 	if err != nil {
 		return SourceMapUploadTokenInfo{}, "", err
 	}
-	created, err := s.client.SourceMapUploadToken.Create().
+	sqlTx, txClient, err := s.beginAuthTx(ctx)
+	if err != nil {
+		return SourceMapUploadTokenInfo{}, "", err
+	}
+	defer func() { _ = sqlTx.Rollback() }()
+
+	created, err := txClient.SourceMapUploadToken.Create().
 		SetToken(storedCredential(token)).
 		SetName(name).
 		SetPrefix(token[:sourceMapUploadTokenPrefixLength]).
@@ -54,7 +60,12 @@ func (s *Store) CreateSourceMapUploadToken(
 	if err != nil {
 		return SourceMapUploadTokenInfo{}, "", err
 	}
-	s.revision.Add(1)
+	if err := s.bumpAuthRevisionTx(ctx, sqlTx); err != nil {
+		return SourceMapUploadTokenInfo{}, "", err
+	}
+	if err := s.commitAuthTx(sqlTx); err != nil {
+		return SourceMapUploadTokenInfo{}, "", err
+	}
 	return sourceMapUploadTokenInfo(created), token, nil
 }
 
@@ -111,7 +122,13 @@ func (s *Store) ListSourceMapUploadTokens(ctx context.Context, projectID int) ([
 // RevokeSourceMapUploadTokenByID revokes one token of the given project. A token
 // id from another project is reported as not found.
 func (s *Store) RevokeSourceMapUploadTokenByID(ctx context.Context, projectID, tokenID int) error {
-	n, err := s.client.SourceMapUploadToken.Update().
+	sqlTx, txClient, err := s.beginAuthTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sqlTx.Rollback() }()
+
+	n, err := txClient.SourceMapUploadToken.Update().
 		Where(sourcemapuploadtoken.IDEQ(tokenID), sourcemapuploadtoken.ProjectIDEQ(projectID)).
 		SetRevoked(true).
 		Save(ctx)
@@ -121,8 +138,10 @@ func (s *Store) RevokeSourceMapUploadTokenByID(ctx context.Context, projectID, t
 	if n == 0 {
 		return &NotFoundError{sourcemapuploadtoken.Label}
 	}
-	s.revision.Add(1)
-	return nil
+	if err := s.bumpAuthRevisionTx(ctx, sqlTx); err != nil {
+		return err
+	}
+	return s.commitAuthTx(sqlTx)
 }
 
 func sourceMapUploadTokenInfo(token *dbent.SourceMapUploadToken) SourceMapUploadTokenInfo {

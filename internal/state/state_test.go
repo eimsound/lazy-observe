@@ -1,9 +1,14 @@
 package state
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -497,5 +502,489 @@ func TestRedisTouchExpiredAndListByUserPrunesCorruptAndExpiredEntries(t *testing
 	}
 	if len(members) != 1 || members[0] != tokenDigest("valid-token") {
 		t.Fatalf("stale/corrupt digests were not pruned from user_sessions set: %#v", members)
+	}
+}
+
+func TestRedisSubscribeWithHealthFailsClosedOnDisconnectAndRecovers(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{
+		Addr:         server.Addr(),
+		MaxRetries:   1,
+		DialTimeout:  100 * time.Millisecond,
+		ReadTimeout:  200 * time.Millisecond,
+		WriteTimeout: 200 * time.Millisecond,
+	})
+	t.Cleanup(func() { _ = client.Close() })
+
+	store := NewRedis(client, "health-test")
+	store.authHealthPeriod = 80 * time.Millisecond
+
+	subCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	healthEvents := make(chan bool, 16)
+	invalidations := make(chan struct{}, 16)
+	done := make(chan error, 1)
+	go func() {
+		done <- store.SubscribeWithHealth(
+			subCtx,
+			nil,
+			func() { invalidations <- struct{}{} },
+			func(healthy bool) { healthEvents <- healthy },
+		)
+	}()
+
+	waitHealth := func(want bool) {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		for {
+			select {
+			case got := <-healthEvents:
+				if got == want {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for health=%v", want)
+			}
+		}
+	}
+
+	waitHealth(true)
+
+	// Revision bump without a Pub/Sub frame (e.g. missed publish) must still
+	// trigger invalidation on the periodic revision check.
+	if err := client.Incr(context.Background(), store.authRevisionKey()).Err(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-invalidations:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for revision-drift invalidation")
+	}
+
+	// Disconnect Redis: health must immediately transition to false (fail closed).
+	server.Close()
+	waitHealth(false)
+
+	// Restart Redis: health must recover to true and flush caches.
+	if err := server.Restart(); err != nil {
+		t.Fatalf("miniredis Restart: %v", err)
+	}
+	waitHealth(true)
+	select {
+	case <-invalidations:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for post-reconnect invalidation")
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("SubscribeWithHealth exit err = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("SubscribeWithHealth did not exit promptly after cancel")
+	}
+}
+
+func TestRedisSubscribeReconnectFlushesEntryRefilledDuringOutage(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{
+		Addr:         server.Addr(),
+		MaxRetries:   1,
+		DialTimeout:  100 * time.Millisecond,
+		ReadTimeout:  200 * time.Millisecond,
+		WriteTimeout: 200 * time.Millisecond,
+	})
+	t.Cleanup(func() { _ = client.Close() })
+
+	store := NewRedis(client, "reconnect-refill-test")
+	store.authHealthPeriod = 80 * time.Millisecond
+
+	subCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Simulates a local cache (such as lo_/los_ Authenticator) that stays
+	// active during a Redis outage and may refill a revoked entry before Redis
+	// reconnects.
+	var cachedEntryPresent atomic.Bool
+	healthEvents := make(chan bool, 16)
+	done := make(chan error, 1)
+	go func() {
+		done <- store.SubscribeWithHealth(
+			subCtx,
+			nil,
+			func() { cachedEntryPresent.Store(false) },
+			func(healthy bool) { healthEvents <- healthy },
+		)
+	}()
+
+	waitHealth := func(want bool) {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		for {
+			select {
+			case got := <-healthEvents:
+				if got == want {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for health=%v", want)
+			}
+		}
+	}
+
+	waitHealth(true)
+	cachedEntryPresent.Store(true)
+
+	// Disconnect Redis: health drops and disconnect flush clears the entry.
+	server.Close()
+	waitHealth(false)
+	deadline := time.Now().Add(time.Second)
+	for cachedEntryPresent.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("disconnect flush did not clear cached entry")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// While Redis is still down, refill the entry (simulating a lo_/los_ cache
+	// fill during the outage while another replica revokes the token).
+	cachedEntryPresent.Store(true)
+
+	// Reconnect Redis: the reconnect flush ("if reconnecting && onInvalidate")
+	// MUST flush the entry refilled during the outage before reporting healthy.
+	if err := server.Restart(); err != nil {
+		t.Fatalf("miniredis Restart: %v", err)
+	}
+	waitHealth(true)
+	if cachedEntryPresent.Load() {
+		t.Fatal("entry refilled during Redis outage was not flushed on reconnect")
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("SubscribeWithHealth exit err = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("SubscribeWithHealth did not exit promptly after cancel")
+	}
+}
+
+type faultInjectingRedisProxy struct {
+	ln              net.Listener
+	upstream        string
+	blackhole       atomic.Bool
+	dropPubSubPings atomic.Bool
+	mu              sync.Mutex
+	conns           []net.Conn
+	done            chan struct{}
+}
+
+func startFaultInjectingRedisProxy(t *testing.T, upstream string) *faultInjectingRedisProxy {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen proxy: %v", err)
+	}
+	p := &faultInjectingRedisProxy{
+		ln:       ln,
+		upstream: upstream,
+		done:     make(chan struct{}),
+	}
+	go p.acceptLoop()
+	t.Cleanup(p.Close)
+	return p
+}
+
+func (p *faultInjectingRedisProxy) Addr() string { return p.ln.Addr().String() }
+
+func (p *faultInjectingRedisProxy) track(c net.Conn) {
+	p.mu.Lock()
+	p.conns = append(p.conns, c)
+	p.mu.Unlock()
+}
+
+func (p *faultInjectingRedisProxy) Close() {
+	select {
+	case <-p.done:
+		return
+	default:
+		close(p.done)
+	}
+	_ = p.ln.Close()
+	p.mu.Lock()
+	conns := append([]net.Conn(nil), p.conns...)
+	p.conns = nil
+	p.mu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+}
+
+func (p *faultInjectingRedisProxy) acceptLoop() {
+	for {
+		clientConn, err := p.ln.Accept()
+		if err != nil {
+			return
+		}
+		p.track(clientConn)
+		go p.handleConn(clientConn)
+	}
+}
+
+func (p *faultInjectingRedisProxy) handleConn(clientConn net.Conn) {
+	if p.blackhole.Load() {
+		<-p.done
+		_ = clientConn.Close()
+		return
+	}
+	upstreamConn, err := net.DialTimeout("tcp", p.upstream, time.Second)
+	if err != nil {
+		_ = clientConn.Close()
+		return
+	}
+	p.track(upstreamConn)
+
+	// Upstream -> client: stop forwarding when blackholed (hold sockets open).
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := upstreamConn.Read(buf)
+			if n > 0 {
+				if p.blackhole.Load() {
+					<-p.done
+					return
+				}
+				if _, werr := clientConn.Write(buf[:n]); werr != nil {
+					return
+				}
+			}
+			if rerr != nil {
+				if p.blackhole.Load() {
+					<-p.done
+					return
+				}
+				_ = clientConn.Close()
+				return
+			}
+		}
+	}()
+
+	// Client -> upstream: parse RESP commands so we can drop Pub/Sub PINGs
+	// selectively while keeping regular command connections working.
+	reader := bufio.NewReader(clientConn)
+	isPubSub := false
+	for {
+		raw, cmd, rerr := readRESPCommand(reader)
+		if rerr != nil {
+			if p.blackhole.Load() {
+				<-p.done
+				return
+			}
+			_ = upstreamConn.Close()
+			return
+		}
+		if p.blackhole.Load() {
+			<-p.done
+			return
+		}
+		if strings.EqualFold(cmd, "SUBSCRIBE") {
+			isPubSub = true
+		}
+		if isPubSub && p.dropPubSubPings.Load() && strings.EqualFold(cmd, "PING") {
+			// Silently swallow Pub/Sub PING without replying or closing socket.
+			continue
+		}
+		if _, werr := upstreamConn.Write(raw); werr != nil {
+			_ = clientConn.Close()
+			return
+		}
+	}
+}
+
+func readRESPCommand(r *bufio.Reader) ([]byte, string, error) {
+	line, err := r.ReadBytes('\n')
+	if err != nil {
+		return nil, "", err
+	}
+	if len(line) == 0 || line[0] != '*' {
+		cmd := strings.Fields(string(line))
+		if len(cmd) > 0 {
+			return line, cmd[0], nil
+		}
+		return line, "", nil
+	}
+	argCount, scanErr := strconv.Atoi(strings.TrimSpace(string(line[1:])))
+	if scanErr != nil {
+		return line, "", scanErr
+	}
+	if argCount < 0 {
+		return line, "", nil
+	}
+	var raw bytes.Buffer
+	raw.Write(line)
+	var firstArg string
+	for i := range argCount {
+		hdr, err := r.ReadBytes('\n')
+		if err != nil {
+			return nil, "", err
+		}
+		raw.Write(hdr)
+		if len(hdr) == 0 || hdr[0] != '$' {
+			continue
+		}
+		bulkLen, lenErr := strconv.Atoi(strings.TrimSpace(string(hdr[1:])))
+		if lenErr != nil || bulkLen < 0 {
+			continue
+		}
+		buf := make([]byte, bulkLen+2)
+		if _, err := io.ReadFull(r, buf); err != nil {
+			return nil, "", err
+		}
+		raw.Write(buf)
+		if i == 0 {
+			firstArg = string(buf[:bulkLen])
+		}
+	}
+	return raw.Bytes(), firstArg, nil
+}
+
+func TestRedisSubscribeWithHealthPongTimeoutFailsClosed(t *testing.T) {
+	server := miniredis.RunT(t)
+	proxy := startFaultInjectingRedisProxy(t, server.Addr())
+
+	// Command connections stay healthy while Pub/Sub silently drops PINGs,
+	// exercising the pingPending pong-timeout branch in SubscribeWithHealth.
+	client := redis.NewClient(&redis.Options{
+		Addr:         proxy.Addr(),
+		MaxRetries:   1,
+		DialTimeout:  200 * time.Millisecond,
+		ReadTimeout:  200 * time.Millisecond,
+		WriteTimeout: 200 * time.Millisecond,
+	})
+	t.Cleanup(func() { _ = client.Close() })
+
+	store := NewRedis(client, "pong-timeout-test")
+	store.authHealthPeriod = 150 * time.Millisecond
+
+	subCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	healthEvents := make(chan bool, 16)
+	done := make(chan error, 1)
+	go func() {
+		done <- store.SubscribeWithHealth(
+			subCtx,
+			nil,
+			nil,
+			func(healthy bool) { healthEvents <- healthy },
+		)
+	}()
+
+	waitHealth := func(want bool, timeout time.Duration) {
+		t.Helper()
+		deadline := time.After(timeout)
+		for {
+			select {
+			case got := <-healthEvents:
+				if got == want {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("timed out after %s waiting for health=%v", timeout, want)
+			}
+		}
+	}
+
+	waitHealth(true, 2*time.Second)
+
+	// Silently drop Pub/Sub PINGs while regular GET auth:revision still succeeds.
+	proxy.dropPubSubPings.Store(true)
+	started := time.Now()
+	waitHealth(false, 2*time.Second)
+	t.Logf("half-dead Pub/Sub pong-timeout detection elapsed=%s", time.Since(started))
+
+	// Sanity check: regular command path is indeed still alive.
+	if err := client.Ping(context.Background()).Err(); err != nil {
+		t.Fatalf("expected command path to stay healthy, got %v", err)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("SubscribeWithHealth exit err = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("SubscribeWithHealth did not exit promptly after cancel")
+	}
+}
+
+func TestRedisSubscribeWithHealthBlackholeProductionClientOptions(t *testing.T) {
+	server := miniredis.RunT(t)
+	proxy := startFaultInjectingRedisProxy(t, server.Addr())
+
+	// Use the exact production go-redis client options (default ReadTimeout 3s,
+	// WriteTimeout 3s, DialTimeout 5s, ContextTimeoutEnabled false) so the
+	// documented ~5-6s blackhole fail-closed bound is directly measured.
+	client := redis.NewClient(&redis.Options{Addr: proxy.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+
+	store := NewRedis(client, "blackhole-prod-opts")
+
+	subCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	healthEvents := make(chan bool, 16)
+	done := make(chan error, 1)
+	go func() {
+		done <- store.SubscribeWithHealth(
+			subCtx,
+			nil,
+			nil,
+			func(healthy bool) { healthEvents <- healthy },
+		)
+	}()
+
+	waitHealth := func(want bool, timeout time.Duration) {
+		t.Helper()
+		deadline := time.After(timeout)
+		for {
+			select {
+			case got := <-healthEvents:
+				if got == want {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("timed out after %s waiting for health=%v", timeout, want)
+			}
+		}
+	}
+
+	waitHealth(true, 3*time.Second)
+
+	// Blackhole all traffic without closing TCP sockets.
+	started := time.Now()
+	proxy.blackhole.Store(true)
+	waitHealth(false, 10*time.Second)
+	elapsed := time.Since(started)
+	t.Logf("production-options TCP blackhole fail-closed elapsed=%s", elapsed)
+	if elapsed > 8*time.Second {
+		t.Fatalf("blackhole detection took %s, expected <= 8s (documented ~5-6s bound)", elapsed)
+	}
+
+	cancel()
+	proxy.Close()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("SubscribeWithHealth exit err = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("SubscribeWithHealth did not exit promptly after cancel")
 	}
 }

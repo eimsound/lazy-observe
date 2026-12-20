@@ -651,10 +651,12 @@ func (s *Store) CreateProject(ctx context.Context, name, slug string) (*Project,
 	).Scan(&id); err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.bumpAuthRevisionTx(ctx, tx); err != nil {
 		return nil, err
 	}
-	s.revision.Add(1)
+	if err := s.commitAuthTx(tx); err != nil {
+		return nil, err
+	}
 	return &Project{ID: id, Name: name, Slug: slug, CreatedAt: createdAt}, nil
 }
 
@@ -687,14 +689,20 @@ func (s *Store) ProjectBySlug(ctx context.Context, slug string) (ProjectInfo, er
 }
 
 func (s *Store) UpdateProject(ctx context.Context, id int, name, slug string) (*Project, error) {
-	existing, err := s.client.Project.Get(ctx, id)
+	sqlTx, txClient, err := s.beginAuthTx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = sqlTx.Rollback() }()
+
+	existing, err := txClient.Project.Get(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	if slug != "" && slug != existing.Slug {
 		return nil, ErrProjectSlugImmutable
 	}
-	b := s.client.Project.UpdateOneID(id)
+	b := txClient.Project.UpdateOneID(id)
 	if name != "" {
 		b.SetName(name)
 	}
@@ -702,7 +710,12 @@ func (s *Store) UpdateProject(ctx context.Context, id int, name, slug string) (*
 	if err != nil {
 		return nil, err
 	}
-	s.revision.Add(1)
+	if err := s.bumpAuthRevisionTx(ctx, sqlTx); err != nil {
+		return nil, err
+	}
+	if err := s.commitAuthTx(sqlTx); err != nil {
+		return nil, err
+	}
 	return projectFromEnt(p), nil
 }
 
@@ -848,10 +861,12 @@ func (s *Store) DeleteProject(ctx context.Context, id int) error {
 	); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.bumpAuthRevisionTx(ctx, tx); err != nil {
 		return err
 	}
-	s.revision.Add(1)
+	if err := s.commitAuthTx(tx); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -932,7 +947,13 @@ func (s *Store) createProjectAPITokenValue(
 	if len(prefix) > projectAPITokenPrefixLength {
 		prefix = prefix[:projectAPITokenPrefixLength]
 	}
-	created, err := s.client.ProjectAPIToken.Create().
+	sqlTx, txClient, err := s.beginAuthTx(ctx)
+	if err != nil {
+		return ProjectAPITokenInfo{}, err
+	}
+	defer func() { _ = sqlTx.Rollback() }()
+
+	created, err := txClient.ProjectAPIToken.Create().
 		SetToken(storedCredential(token)).
 		SetName(name).
 		SetPrefix(prefix).
@@ -941,7 +962,12 @@ func (s *Store) createProjectAPITokenValue(
 	if err != nil {
 		return ProjectAPITokenInfo{}, err
 	}
-	s.revision.Add(1)
+	if err := s.bumpAuthRevisionTx(ctx, sqlTx); err != nil {
+		return ProjectAPITokenInfo{}, err
+	}
+	if err := s.commitAuthTx(sqlTx); err != nil {
+		return ProjectAPITokenInfo{}, err
+	}
 	return tokenInfo(created), nil
 }
 
@@ -956,7 +982,13 @@ func storedCredential(token string) string {
 }
 
 func (s *Store) RevokeProjectAPIToken(ctx context.Context, token string) error {
-	n, err := s.client.ProjectAPIToken.Update().
+	sqlTx, txClient, err := s.beginAuthTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sqlTx.Rollback() }()
+
+	n, err := txClient.ProjectAPIToken.Update().
 		Where(projectapitoken.TokenEQ(storedCredential(token))).
 		SetRevoked(true).
 		Save(ctx)
@@ -966,8 +998,10 @@ func (s *Store) RevokeProjectAPIToken(ctx context.Context, token string) error {
 	if n == 0 {
 		return &NotFoundError{projectapitoken.Label}
 	}
-	s.revision.Add(1)
-	return nil
+	if err := s.bumpAuthRevisionTx(ctx, sqlTx); err != nil {
+		return err
+	}
+	return s.commitAuthTx(sqlTx)
 }
 
 func (s *Store) ListProjectAPITokens(ctx context.Context, projectID int) ([]ProjectAPITokenInfo, error) {
@@ -997,7 +1031,13 @@ func tokenInfo(token *dbent.ProjectAPIToken) ProjectAPITokenInfo {
 }
 
 func (s *Store) RevokeProjectAPITokenByID(ctx context.Context, projectID, tokenID int) error {
-	n, err := s.client.ProjectAPIToken.Update().
+	sqlTx, txClient, err := s.beginAuthTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sqlTx.Rollback() }()
+
+	n, err := txClient.ProjectAPIToken.Update().
 		Where(projectapitoken.IDEQ(tokenID), projectapitoken.ProjectIDEQ(projectID)).
 		SetRevoked(true).
 		Save(ctx)
@@ -1007,8 +1047,10 @@ func (s *Store) RevokeProjectAPITokenByID(ctx context.Context, projectID, tokenI
 	if n == 0 {
 		return &NotFoundError{projectapitoken.Label}
 	}
-	s.revision.Add(1)
-	return nil
+	if err := s.bumpAuthRevisionTx(ctx, sqlTx); err != nil {
+		return err
+	}
+	return s.commitAuthTx(sqlTx)
 }
 
 func (s *Store) ListUserAPITokens(ctx context.Context, userID int) ([]UserAPITokenInfo, error) {
@@ -1083,11 +1125,11 @@ func (s *Store) CreateScopedUserAPIToken(
 		prefix = prefix[:userAPITokenPrefixLength]
 	}
 
-	tx, err := s.client.Tx(ctx)
+	sqlTx, tx, err := s.beginAuthTx(ctx)
 	if err != nil {
 		return UserAPITokenInfo{}, "", err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { _ = sqlTx.Rollback() }()
 
 	userExists, err := tx.User.Query().Where(user.IDEQ(userID)).Exist(ctx)
 	if err != nil {
@@ -1125,15 +1167,23 @@ func (s *Store) CreateScopedUserAPIToken(
 			return UserAPITokenInfo{}, "", err
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.bumpAuthRevisionTx(ctx, sqlTx); err != nil {
 		return UserAPITokenInfo{}, "", err
 	}
-	s.revision.Add(1)
+	if err := s.commitAuthTx(sqlTx); err != nil {
+		return UserAPITokenInfo{}, "", err
+	}
 	return userAPITokenInfo(created, deduped), token, nil
 }
 
 func (s *Store) RevokeUserAPITokenByID(ctx context.Context, userID, tokenID int) error {
-	n, err := s.client.UserAPIToken.Update().
+	sqlTx, txClient, err := s.beginAuthTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sqlTx.Rollback() }()
+
+	n, err := txClient.UserAPIToken.Update().
 		Where(userapitoken.IDEQ(tokenID), userapitoken.UserIDEQ(userID)).
 		SetRevoked(true).
 		Save(ctx)
@@ -1143,8 +1193,10 @@ func (s *Store) RevokeUserAPITokenByID(ctx context.Context, userID, tokenID int)
 	if n == 0 {
 		return &NotFoundError{userapitoken.Label}
 	}
-	s.revision.Add(1)
-	return nil
+	if err := s.bumpAuthRevisionTx(ctx, sqlTx); err != nil {
+		return err
+	}
+	return s.commitAuthTx(sqlTx)
 }
 
 func userAPITokenInfo(token *dbent.UserAPIToken, projectIDs []int) UserAPITokenInfo {
@@ -1178,20 +1230,40 @@ func (s *Store) CreateAccountSession(ctx context.Context, input AccountSession) 
 }
 
 func (s *Store) AuthenticateAccountSession(ctx context.Context, token string, now time.Time) (int, error) {
+	userID, _, err := s.AuthenticateAccountSessionWithExpiry(ctx, token, now)
+	return userID, err
+}
+
+func (s *Store) AuthenticateAccountSessionWithExpiry(
+	ctx context.Context,
+	token string,
+	now time.Time,
+) (int, time.Time, error) {
 	sess, err := s.client.Session.Query().Where(session.TokenEQ(storedCredential(token))).Only(ctx)
 	if err != nil {
-		return 0, err
+		return 0, time.Time{}, err
 	}
 	if !sess.ExpiresAt.After(now.UTC()) {
 		_ = s.client.Session.DeleteOneID(sess.ID).Exec(ctx)
-		return 0, errInvalidCredentials
+		return 0, time.Time{}, errInvalidCredentials
 	}
-	return sess.UserID, nil
+	return sess.UserID, sess.ExpiresAt.UTC(), nil
 }
 
 func (s *Store) DeleteAccountSession(ctx context.Context, token string) error {
-	_, err := s.client.Session.Delete().Where(session.TokenEQ(storedCredential(token))).Exec(ctx)
-	return err
+	sqlTx, txClient, err := s.beginAuthTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sqlTx.Rollback() }()
+
+	if _, err := txClient.Session.Delete().Where(session.TokenEQ(storedCredential(token))).Exec(ctx); err != nil {
+		return err
+	}
+	if err := s.bumpAuthRevisionTx(ctx, sqlTx); err != nil {
+		return err
+	}
+	return s.commitAuthTx(sqlTx)
 }
 
 func (s *Store) ListAccountSessions(
@@ -1218,13 +1290,25 @@ func (s *Store) ListAccountSessions(
 }
 
 func (s *Store) DeleteAccountSessionByRef(ctx context.Context, userID int, reference string) error {
-	sessions, err := s.client.Session.Query().Where(session.UserIDEQ(userID)).All(ctx)
+	sqlTx, txClient, err := s.beginAuthTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sqlTx.Rollback() }()
+
+	sessions, err := txClient.Session.Query().Where(session.UserIDEQ(userID)).All(ctx)
 	if err != nil {
 		return err
 	}
 	for _, sess := range sessions {
 		if storedSessionReference(sess.Token) == reference {
-			return s.client.Session.DeleteOneID(sess.ID).Exec(ctx)
+			if err := txClient.Session.DeleteOneID(sess.ID).Exec(ctx); err != nil {
+				return err
+			}
+			if err := s.bumpAuthRevisionTx(ctx, sqlTx); err != nil {
+				return err
+			}
+			return s.commitAuthTx(sqlTx)
 		}
 	}
 	return &NotFoundError{Label: "session"}
@@ -1388,11 +1472,11 @@ func (s *Store) UpdateUser(ctx context.Context, id int, username, password, role
 			return UserInfo{}, err
 		}
 	}
-	if err := sqlTx.Commit(); err != nil {
+	if err := s.bumpAuthRevisionTx(ctx, sqlTx); err != nil {
 		return UserInfo{}, err
 	}
-	if clearMemberships {
-		s.revision.Add(1)
+	if err := s.commitAuthTx(sqlTx); err != nil {
+		return UserInfo{}, err
 	}
 	return userInfo(u), nil
 }
@@ -1466,11 +1550,11 @@ func (s *Store) UpdateManagedUser(ctx context.Context, input ManagedUserUpdate) 
 		}
 	}
 	result := userInfo(updated)
-	if err := sqlTx.Commit(); err != nil {
+	if err := s.bumpAuthRevisionTx(ctx, sqlTx); err != nil {
 		return UserInfo{}, err
 	}
-	if clearMemberships {
-		s.revision.Add(1)
+	if err := s.commitAuthTx(sqlTx); err != nil {
+		return UserInfo{}, err
 	}
 	return result, nil
 }
@@ -1508,11 +1592,10 @@ func (s *Store) DeleteUser(ctx context.Context, id int) error {
 	if err := txClient.User.DeleteOneID(id).Exec(ctx); err != nil {
 		return err
 	}
-	if err := sqlTx.Commit(); err != nil {
+	if err := s.bumpAuthRevisionTx(ctx, sqlTx); err != nil {
 		return err
 	}
-	s.revision.Add(1)
-	return nil
+	return s.commitAuthTx(sqlTx)
 }
 
 // ChangePassword verifies the current password and stores the new hash.
@@ -1533,7 +1616,22 @@ func (s *Store) ChangePassword(ctx context.Context, userID int, currentPassword,
 	if err != nil {
 		return err
 	}
-	return s.client.User.UpdateOneID(userID).SetPasswordHash(hash).SetMustChangePassword(false).Exec(ctx)
+	sqlTx, txClient, err := s.beginAuthTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sqlTx.Rollback() }()
+
+	if err := txClient.User.UpdateOneID(userID).
+		SetPasswordHash(hash).
+		SetMustChangePassword(false).
+		Exec(ctx); err != nil {
+		return err
+	}
+	if err := s.bumpAuthRevisionTx(ctx, sqlTx); err != nil {
+		return err
+	}
+	return s.commitAuthTx(sqlTx)
 }
 
 // SetPasswordHash stores an already hashed password and sets the forced-change
@@ -1541,14 +1639,29 @@ func (s *Store) ChangePassword(ctx context.Context, userID int, currentPassword,
 // reset-password`: those callers hash first, revoke sessions next, and only then
 // write the hash, so they cannot use a password-accepting helper.
 func (s *Store) SetPasswordHash(ctx context.Context, userID int, hash string, mustChangePassword bool) error {
-	return s.client.User.UpdateOneID(userID).
+	sqlTx, txClient, err := s.beginAuthTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sqlTx.Rollback() }()
+
+	if err := txClient.User.UpdateOneID(userID).
 		SetPasswordHash(hash).
 		SetMustChangePassword(mustChangePassword).
-		Exec(ctx)
+		Exec(ctx); err != nil {
+		return err
+	}
+	if err := s.bumpAuthRevisionTx(ctx, sqlTx); err != nil {
+		return err
+	}
+	return s.commitAuthTx(sqlTx)
 }
 
 // UpdateUserProfile updates display name and email. A non-nil pointer sets
 // the field, clearing it when the value is empty; nil leaves it unchanged.
+// Profile metadata is not used for authentication or authorization (and
+// GET /api/auth/me reads the authoritative user record), so updating it does
+// not advance the auth cache revision.
 func (s *Store) UpdateUserProfile(ctx context.Context, id int, displayName, email *string) (UserInfo, error) {
 	b := s.client.User.UpdateOneID(id)
 	if displayName != nil {
@@ -1574,10 +1687,21 @@ func (s *Store) UpdateUserProfile(ctx context.Context, id int, displayName, emai
 
 // DeleteOtherAccountSessions removes every session of the user except keepToken.
 func (s *Store) DeleteOtherAccountSessions(ctx context.Context, userID int, keepToken string) error {
-	_, err := s.client.Session.Delete().
+	sqlTx, txClient, err := s.beginAuthTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sqlTx.Rollback() }()
+
+	if _, err := txClient.Session.Delete().
 		Where(session.UserIDEQ(userID), session.TokenNEQ(storedCredential(keepToken))).
-		Exec(ctx)
-	return err
+		Exec(ctx); err != nil {
+		return err
+	}
+	if err := s.bumpAuthRevisionTx(ctx, sqlTx); err != nil {
+		return err
+	}
+	return s.commitAuthTx(sqlTx)
 }
 
 func (s *Store) RecordAudit(ctx context.Context, record AuditRecord) error {
@@ -1907,7 +2031,13 @@ func (s *Store) revokeSelfMonitoringTokensLocked(
 	if keepDerived != "" {
 		predicates = append(predicates, projectapitoken.TokenNEQ(storedCredential(keepDerived)))
 	}
-	n, err := s.client.ProjectAPIToken.Update().
+	sqlTx, txClient, err := s.beginAuthTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sqlTx.Rollback() }()
+
+	n, err := txClient.ProjectAPIToken.Update().
 		Where(predicates...).
 		SetRevoked(true).
 		Save(ctx)
@@ -1915,9 +2045,12 @@ func (s *Store) revokeSelfMonitoringTokensLocked(
 		return err
 	}
 	if n > 0 {
-		s.revision.Add(1)
+		if err := s.bumpAuthRevisionTx(ctx, sqlTx); err != nil {
+			return err
+		}
+		return s.commitAuthTx(sqlTx)
 	}
-	return nil
+	return sqlTx.Commit()
 }
 
 func (s *Store) ensureSelfMonitoringTokenLocked(
@@ -1934,10 +2067,20 @@ func (s *Store) ensureSelfMonitoringTokenLocked(
 			return "", errors.New("self-monitoring token belongs to another project")
 		}
 		if existing.Revoked {
-			if err := existing.Update().SetRevoked(false).Exec(ctx); err != nil {
+			sqlTx, txClient, txErr := s.beginAuthTx(ctx)
+			if txErr != nil {
+				return "", fmt.Errorf("reactivate self-monitoring project API token: %w", txErr)
+			}
+			defer func() { _ = sqlTx.Rollback() }()
+			if err := txClient.ProjectAPIToken.UpdateOneID(existing.ID).SetRevoked(false).Exec(ctx); err != nil {
 				return "", fmt.Errorf("reactivate self-monitoring project API token: %w", err)
 			}
-			s.revision.Add(1)
+			if err := s.bumpAuthRevisionTx(ctx, sqlTx); err != nil {
+				return "", fmt.Errorf("reactivate self-monitoring project API token: %w", err)
+			}
+			if err := s.commitAuthTx(sqlTx); err != nil {
+				return "", fmt.Errorf("reactivate self-monitoring project API token: %w", err)
+			}
 		}
 		return derived, nil
 	case !IsNotFound(err):
