@@ -31,5 +31,6 @@ func (SourceMapArtifact) Indexes() []ent.Index {
 	return []ent.Index{
 		index.Fields("project_id", "release", "filename").Unique(),
 		index.Fields("project_id", "created_at"),
+		index.Fields("project_id", "sha256"),
 	}
 }

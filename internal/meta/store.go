@@ -790,6 +790,7 @@ func (s *Store) DeleteProject(ctx context.Context, id int) error {
 		`DELETE FROM replay_segments WHERE project_id = ?`,
 		`DELETE FROM replay_sessions WHERE project_id = ?`,
 		`DELETE FROM source_map_upload_pins WHERE project_id = ?`,
+		`DELETE FROM source_map_sweep_claims WHERE project_id = ?`,
 		`DELETE FROM source_map_artifacts WHERE project_id = ?`,
 		`DELETE FROM scrape_targets WHERE project_id = ?`,
 		`DELETE FROM profile_metas WHERE project_id = ?`,
@@ -2130,10 +2131,6 @@ func releasePostgresMigrationLock(conn *sql.Conn, lockKey int64) error {
 
 func releasePostgresAdvisoryLock(conn *sql.Conn, lockKey int64, operation string) error {
 	return releasePostgresAdvisoryLockQuery(conn, operation, `SELECT pg_advisory_unlock($1)`, lockKey)
-}
-
-func releasePostgresAdvisoryLock2(conn *sql.Conn, namespace, key int, operation string) error {
-	return releasePostgresAdvisoryLockQuery(conn, operation, `SELECT pg_advisory_unlock($1, $2)`, namespace, key)
 }
 
 func releasePostgresAdvisoryLockQuery(conn *sql.Conn, operation, query string, args ...any) error {

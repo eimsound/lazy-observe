@@ -563,26 +563,33 @@ func (g *Gateway) loadLegacyReplaySegments(
 	projectSlug string,
 	row *meta.ReplaySession,
 ) ([]replaySegmentDTO, []replayMarkerDTO, error) {
-	objects, err := g.blobs.List(ctx, replayPrefix(projectSlug, row.SessionID))
-	if err != nil {
-		return nil, nil, err
-	}
 	segObjects := make(map[int]blob.Object)
 	metaObjects := make(map[int]blob.Object)
-	seqs := make([]int, 0, len(objects))
+	seqs := make([]int, 0)
 	seenSeq := make(map[int]struct{})
-	for _, object := range objects {
-		if seq, isSeg := replaySeq(object.Key); isSeg {
-			segObjects[seq] = object
-			if _, ok := seenSeq[seq]; !ok {
-				seenSeq[seq] = struct{}{}
-				seqs = append(seqs, seq)
+	err := g.blobs.ListPages(
+		ctx,
+		replayPrefix(projectSlug, row.SessionID),
+		blob.DefaultListPageSize,
+		func(objects []blob.Object) (bool, error) {
+			for _, object := range objects {
+				if seq, isSeg := replaySeq(object.Key); isSeg {
+					segObjects[seq] = object
+					if _, ok := seenSeq[seq]; !ok {
+						seenSeq[seq] = struct{}{}
+						seqs = append(seqs, seq)
+					}
+					continue
+				}
+				if seq, isMeta := replayMetaSeq(object.Key); isMeta {
+					metaObjects[seq] = object
+				}
 			}
-			continue
-		}
-		if seq, isMeta := replayMetaSeq(object.Key); isMeta {
-			metaObjects[seq] = object
-		}
+			return true, nil
+		},
+	)
+	if err != nil {
+		return nil, nil, err
 	}
 	sort.Ints(seqs)
 	if len(seqs) > maxReplaySegmentsPerSession {

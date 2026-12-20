@@ -41,7 +41,7 @@
 
 - **唯一 `claim_owner` 与 O(1) 就绪检查**：Error Inbox 使用跨副本全局唯一的 `claim_owner` 并结合尝试次数/纪元做 fencing，丢弃 `ErrClaimLost` 时记 `slog.Warn`；`/readyz` 与高频诊断指标只做 O(1) 状态行查询，不扫全表 `telemetry_inbox`。
 - **指纹截断方向与时间钳位**：堆栈指纹按 SDK 栈帧顺序保留最内层（真正出错点）栈帧，避免截断头部合并无关 Bug；客户端 `occurred_at` 按 ADR 0006 做服务端时钟漂移钳位，防止未来时间钉死 `last_seen` 或逃逸保留期。
-- **Source Map 抗崩溃与字节预算**：上传时即校验 JSON v3 结构并剥离未用 `sourcesContent`；后台符号化 worker 捕获 `recover()`，防止畸形 `.map` 触发 `go-sourcemap` panic 形成多轮崩溃循环；LRU 按字节设预算，符号化显式区分瞬态存储错误与缺失制品；上传与 GC 须通过在途 pin（`PinSourceMapUploads` / `source_map_upload_pins`）与项目锁 `WithSourceMapSweepLock` 内重查引用快照避免误删在途或重引用 Blob（`#286`）。
+- **Source Map 抗崩溃与字节预算**：上传时即校验 JSON v3 结构并剥离未用 `sourcesContent`；后台符号化 worker 捕获 `recover()`，防止畸形 `.map` 触发 `go-sourcemap` panic 形成多轮崩溃循环；LRU 按字节设预算，符号化显式区分瞬态存储错误与缺失制品；上传与 GC 须通过在途 pin（`PinSourceMapUploads` / `source_map_upload_pins`）与数据库时钟清扫租约（`ClaimSourceMapOrphans` / `source_map_sweep_claims`）在项目事务锁 `lockSourceMapProjectTx` 内原子复核引用快照并隔离待删摘要，将对象删除移出锁外同时防止误删在途或重引用 Blob（`#286`）。
 - **VLogs 大事件回读与持久生命周期**：读取 VLogs 错误事件时匹配大事件二次转义后的单行扫描上限，查询显式加 `uniq by (event_id)` 与 `sort by (_time) desc`；Issue 生命周期事件在提交事务内持久化，不依赖提交后进程内回调。
 
 ## 7. 存储高基数、大对象界限与可观测查询（`#171`、`#173`、`#175`、`#177`）

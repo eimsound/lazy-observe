@@ -8,8 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +19,26 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 )
+
+func listAllForTest(t *testing.T, ctx context.Context, store Store, prefix string, pageSize int) ([]Object, int, int) {
+	t.Helper()
+	var objects []Object
+	pages := 0
+	maxPage := 0
+	err := store.ListPages(ctx, prefix, pageSize, func(page []Object) (bool, error) {
+		pages++
+		if len(page) > maxPage {
+			maxPage = len(page)
+		}
+		objects = append(objects, page...)
+		return true, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Slice(objects, func(i, j int) bool { return objects[i].Key < objects[j].Key })
+	return objects, pages, maxPage
+}
 
 func TestStoreContract(t *testing.T) {
 	factories := map[string]func(*testing.T) Store{
@@ -53,12 +73,9 @@ func TestStoreContract(t *testing.T) {
 			if string(got) != "replaced" {
 				t.Fatalf("Get = %q", got)
 			}
-			objects, err := store.List(ctx, "replay/project/session/")
-			if err != nil {
-				t.Fatal(err)
-			}
+			objects, _, _ := listAllForTest(t, ctx, store, "replay/project/session/", DefaultListPageSize)
 			if len(objects) != 2 {
-				t.Fatalf("List length = %d", len(objects))
+				t.Fatalf("ListPages length = %d", len(objects))
 			}
 			if err := store.Delete(ctx, "replay/project/session/1.json.gz"); err != nil {
 				t.Fatal(err)
@@ -69,9 +86,111 @@ func TestStoreContract(t *testing.T) {
 			if err := store.DeletePrefix(ctx, "replay/project/session/"); err != nil {
 				t.Fatal(err)
 			}
-			objects, err = store.List(ctx, "replay/project/session/")
-			if err != nil || len(objects) != 0 {
-				t.Fatalf("List after DeletePrefix = %v, %v", objects, err)
+			objects, _, _ = listAllForTest(t, ctx, store, "replay/project/session/", DefaultListPageSize)
+			if len(objects) != 0 {
+				t.Fatalf("ListPages after DeletePrefix = %v", objects)
+			}
+		})
+	}
+}
+
+func TestStoreListPagesMultiPageEarlyStopDeleteAndCancel(t *testing.T) {
+	factories := map[string]func(*testing.T) Store{
+		"local": func(t *testing.T) Store {
+			s, err := NewLocal(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			return s
+		},
+		"s3-fake": func(*testing.T) Store {
+			return NewS3WithClient(&memoryS3{objects: map[string][]byte{}, pageSize: 7}, "test")
+		},
+	}
+	for name, factory := range factories {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			store := factory(t)
+			const total = 25
+			const pageSize = 7
+			wantKeys := make([]string, 0, total)
+			for i := range total {
+				// Spread across nested subdirectories to exercise recursive local walk.
+				key := fmt.Sprintf("profiles/p%d/svc/cpu/%03d.pb.gz", i%3, i)
+				wantKeys = append(wantKeys, key)
+				if err := store.Put(ctx, key, strings.NewReader("payload")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sort.Strings(wantKeys)
+
+			// 1. Full multi-page listing bounds each page to <= pageSize.
+			objects, pages, maxPage := listAllForTest(t, ctx, store, "profiles/", pageSize)
+			if pages < 4 {
+				t.Fatalf("pages=%d want >= 4", pages)
+			}
+			if maxPage > pageSize {
+				t.Fatalf("maxPage=%d exceeded pageSize=%d", maxPage, pageSize)
+			}
+			gotKeys := make([]string, 0, len(objects))
+			for _, obj := range objects {
+				gotKeys = append(gotKeys, obj.Key)
+			}
+			if !slices.Equal(gotKeys, wantKeys) {
+				t.Fatalf("listed keys mismatch: got %d want %d", len(gotKeys), len(wantKeys))
+			}
+
+			// 2. Early stop after page 1 returns nil without reading remaining pages.
+			earlyPages := 0
+			if err := store.ListPages(ctx, "profiles/", pageSize, func(page []Object) (bool, error) {
+				earlyPages++
+				if len(page) > pageSize {
+					t.Fatalf("early page len=%d > %d", len(page), pageSize)
+				}
+				return false, nil
+			}); err != nil {
+				t.Fatalf("early stop err=%v", err)
+			}
+			if earlyPages != 1 {
+				t.Fatalf("earlyPages=%d want 1", earlyPages)
+			}
+
+			// 3. Context cancellation between pages stops iteration cleanly.
+			cancelCtx, cancel := context.WithCancel(ctx)
+			cancelPages := 0
+			err := store.ListPages(cancelCtx, "profiles/", pageSize, func(_ []Object) (bool, error) {
+				cancelPages++
+				cancel()
+				return true, nil
+			})
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancel err=%v want context.Canceled", err)
+			}
+			if cancelPages != 1 {
+				t.Fatalf("cancelPages=%d want 1", cancelPages)
+			}
+
+			// 4. Deleting objects during paged iteration removes every object across all pages.
+			deleted := 0
+			deletePages := 0
+			if err := store.ListPages(ctx, "profiles/", pageSize, func(page []Object) (bool, error) {
+				deletePages++
+				for _, obj := range page {
+					if err := store.Delete(ctx, obj.Key); err != nil {
+						return false, err
+					}
+					deleted++
+				}
+				return true, nil
+			}); err != nil {
+				t.Fatalf("delete during ListPages err=%v", err)
+			}
+			if deletePages < 4 || deleted != total {
+				t.Fatalf("deleted=%d deletePages=%d want %d across >=4 pages", deleted, deletePages, total)
+			}
+			remaining, _, _ := listAllForTest(t, ctx, store, "profiles/", pageSize)
+			if len(remaining) != 0 {
+				t.Fatalf("remaining objects after paged delete = %+v", remaining)
 			}
 		})
 	}
@@ -99,12 +218,9 @@ func TestPrefixOperationsMatchDirectoryBoundariesAcrossBackends(t *testing.T) {
 				t.Fatal(err)
 			}
 			// Prefix without trailing slash must not match sibling prefix "replay/ab/".
-			objects, err := store.List(ctx, "replay/a")
-			if err != nil {
-				t.Fatal(err)
-			}
+			objects, _, _ := listAllForTest(t, ctx, store, "replay/a", DefaultListPageSize)
 			if len(objects) != 1 || objects[0].Key != "replay/a/1.json.gz" {
-				t.Fatalf("List(replay/a) = %+v", objects)
+				t.Fatalf("ListPages(replay/a) = %+v", objects)
 			}
 			if err := store.DeletePrefix(ctx, "replay/a"); err != nil {
 				t.Fatal(err)
@@ -131,16 +247,25 @@ func TestLocalListSkipsTempFiles(t *testing.T) {
 	if err := store.Put(ctx, "replay/p/s/0.json.gz", strings.NewReader("ok")); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.Put(ctx, "replay/p/.blob-sess/0.json.gz", strings.NewReader("dot-blob-dir")); err != nil {
+		t.Fatal(err)
+	}
 	tmpPath := filepath.Join(root, "replay", "p", "s", ".blob-12345")
 	if err := os.WriteFile(tmpPath, []byte("partial"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	objects, err := store.List(ctx, "replay/p/s/")
-	if err != nil {
+	dirTmpPath := filepath.Join(root, "replay", "p", ".blob-sess", ".blob-99999")
+	if err := os.WriteFile(dirTmpPath, []byte("partial"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if len(objects) != 1 || objects[0].Key != "replay/p/s/0.json.gz" {
-		t.Fatalf("Local.List exposed temp file: %+v", objects)
+	objects, _, _ := listAllForTest(t, ctx, store, "replay/p/", DefaultListPageSize)
+	got := make([]string, 0, len(objects))
+	for _, obj := range objects {
+		got = append(got, obj.Key)
+	}
+	want := []string{"replay/p/.blob-sess/0.json.gz", "replay/p/s/0.json.gz"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("Local.ListPages keys = %v want %v", got, want)
 	}
 }
 
@@ -168,6 +293,7 @@ type memoryS3 struct {
 	objects       map[string][]byte
 	pageSize      int
 	deleteBatches []int
+	ops           []string
 	deleteError   *types.Error
 	brokenToken   *string
 	forceTrunc    bool
@@ -211,6 +337,7 @@ func (m *memoryS3) ListObjectsV2(
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.listCalls++
+	m.ops = append(m.ops, "list")
 	if m.listCalls > 20 {
 		return nil, errors.New("runaway ListObjectsV2 loop detected")
 	}
@@ -234,21 +361,30 @@ func (m *memoryS3) ListObjectsV2(
 		}
 		return out, nil
 	}
+	// Use key-based cursor semantics like real S3 so deleting keys from an
+	// earlier page does not shift or skip subsequent keys.
 	start := 0
 	if in.ContinuationToken != nil {
-		parsed, err := strconv.Atoi(aws.ToString(in.ContinuationToken))
-		if err != nil {
-			return nil, err
+		after := aws.ToString(in.ContinuationToken)
+		start = sort.SearchStrings(keys, after)
+		if start < len(keys) && keys[start] == after {
+			start++
 		}
-		start = parsed
+	}
+	limit := m.pageSize
+	if in.MaxKeys != nil && *in.MaxKeys > 0 {
+		req := int(*in.MaxKeys)
+		if limit <= 0 || req < limit {
+			limit = req
+		}
 	}
 	end := len(keys)
 	var nextToken *string
 	truncated := false
-	if m.pageSize > 0 && start+m.pageSize < len(keys) {
-		end = start + m.pageSize
+	if limit > 0 && start+limit < len(keys) {
+		end = start + limit
 		truncated = true
-		nextToken = aws.String(strconv.Itoa(end))
+		nextToken = aws.String(keys[end-1])
 	}
 	out := &s3.ListObjectsV2Output{
 		IsTruncated:           aws.Bool(truncated),
@@ -268,6 +404,7 @@ func (m *memoryS3) DeleteObject(
 ) (*s3.DeleteObjectOutput, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.ops = append(m.ops, "delete")
 	delete(m.objects, aws.ToString(in.Key))
 	return &s3.DeleteObjectOutput{}, nil
 }
@@ -279,6 +416,7 @@ func (m *memoryS3) DeleteObjects(
 ) (*s3.DeleteObjectsOutput, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.ops = append(m.ops, "delete_batch")
 	m.deleteBatches = append(m.deleteBatches, len(in.Delete.Objects))
 	if m.deleteError != nil {
 		return &s3.DeleteObjectsOutput{Errors: []types.Error{*m.deleteError}}, nil
@@ -306,16 +444,16 @@ func TestS3PaginationBatchDeleteValidationAndBrokenContinuationGuard(t *testing.
 		t.Fatalf("NewS3 valid config err=%v", err)
 	}
 
-	// 2. Multi-page List + >1000 keys DeletePrefix chunking + partial error reporting.
+	// 2. Multi-page ListPages + paged DeletePrefix (interleaved list/delete_batch) + partial error reporting.
 	objs := make(map[string][]byte, 1205)
 	for i := range 1205 {
 		objs[fmt.Sprintf("replay/proj/%04d.json.gz", i)] = []byte("x")
 	}
 	fake := &memoryS3{objects: objs, pageSize: 500}
 	s := NewS3WithClient(fake, "b")
-	listed, err := s.List(ctx, "replay/proj/")
-	if err != nil || len(listed) != 1205 || fake.listCalls != 3 {
-		t.Fatalf("List len=%d calls=%d err=%v", len(listed), fake.listCalls, err)
+	listed, pages, maxPage := listAllForTest(t, ctx, s, "replay/proj/", DefaultListPageSize)
+	if len(listed) != 1205 || fake.listCalls != 3 || pages != 3 || maxPage != 500 {
+		t.Fatalf("ListPages len=%d calls=%d pages=%d maxPage=%d", len(listed), fake.listCalls, pages, maxPage)
 	}
 
 	fake.listCalls = 0
@@ -326,26 +464,50 @@ func TestS3PaginationBatchDeleteValidationAndBrokenContinuationGuard(t *testing.
 
 	fake.listCalls = 0
 	fake.deleteBatches = nil
+	fake.ops = nil
 	fake.deleteError = nil
 	if err := s.DeletePrefix(ctx, "replay/proj/"); err != nil {
 		t.Fatalf("DeletePrefix err=%v", err)
 	}
-	if len(fake.deleteBatches) != 2 || fake.deleteBatches[0] != 1000 || fake.deleteBatches[1] != 205 {
-		t.Fatalf("deleteBatches=%v want [1000 205]", fake.deleteBatches)
+	if !slices.Equal(fake.deleteBatches, []int{500, 500, 205}) {
+		t.Fatalf("deleteBatches=%v want [500 500 205]", fake.deleteBatches)
+	}
+	// DeletePrefix must delete each page before listing the next page (never materialize all keys).
+	wantOps := []string{"list", "delete_batch", "list", "delete_batch", "list", "delete_batch"}
+	if !slices.Equal(fake.ops, wantOps) {
+		t.Fatalf("DeletePrefix ops=%v want %v", fake.ops, wantOps)
+	}
+	if len(fake.objects) != 0 {
+		t.Fatalf("DeletePrefix left %d objects behind", len(fake.objects))
 	}
 
-	// 3. Broken S3 compatible servers returning IsTruncated=true with empty or repeating NextContinuationToken must abort immediately on page 1/2 instead of looping until OOM.
+	// 3. Broken S3 compatible servers returning IsTruncated=true with empty or repeating
+	// NextContinuationToken must abort immediately on page 1/2 instead of looping until OOM.
 	emptyTokFake := &memoryS3{objects: map[string][]byte{"a/1": []byte("x")}, forceTrunc: true, brokenToken: nil}
-	if _, err := NewS3WithClient(emptyTokFake, "b").List(ctx, "a/"); err == nil || emptyTokFake.listCalls != 1 {
-		t.Fatalf("empty NextContinuationToken calls=%d err=%v, want 1 call and error", emptyTokFake.listCalls, err)
+	emptyPages := 0
+	if err := NewS3WithClient(emptyTokFake, "b").ListPages(ctx, "a/", 10, func([]Object) (bool, error) {
+		emptyPages++
+		return true, nil
+	}); err == nil || emptyTokFake.listCalls != 1 || emptyPages != 0 {
+		t.Fatalf(
+			"empty NextContinuationToken calls=%d pages=%d err=%v, want 1 call, 0 pages, and error",
+			emptyTokFake.listCalls,
+			emptyPages,
+			err,
+		)
 	}
 
 	repeatTok := aws.String("stuck-token")
 	repeatTokFake := &memoryS3{objects: map[string][]byte{"a/1": []byte("x")}, forceTrunc: true, brokenToken: repeatTok}
-	if _, err := NewS3WithClient(repeatTokFake, "b").List(ctx, "a/"); err == nil || repeatTokFake.listCalls != 2 {
+	repeatPages := 0
+	if err := NewS3WithClient(repeatTokFake, "b").ListPages(ctx, "a/", 10, func([]Object) (bool, error) {
+		repeatPages++
+		return true, nil
+	}); err == nil || repeatTokFake.listCalls != 2 || repeatPages != 1 {
 		t.Fatalf(
-			"repeating NextContinuationToken calls=%d err=%v, want 2 calls and error",
+			"repeating NextContinuationToken calls=%d pages=%d err=%v, want 2 calls, 1 page, and error",
 			repeatTokFake.listCalls,
+			repeatPages,
 			err,
 		)
 	}

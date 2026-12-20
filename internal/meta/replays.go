@@ -264,27 +264,38 @@ func (s *Store) ListReplaySegments(
 	return result, nil
 }
 
-// ListReplaySessionIDs returns the active replay session IDs for a project so
-// retention sweeps can detect orphaned session prefixes in blob storage.
-func (s *Store) ListReplaySessionIDs(ctx context.Context, projectID int) (map[string]bool, error) {
-	rows, err := s.db.QueryContext(
-		ctx,
-		bind(s.dialect, `SELECT session_id FROM replay_sessions WHERE project_id = ?`),
-		projectID,
-	)
-	if err != nil {
-		return nil, err
+// ReferencedReplaySessionIDs returns the subset of candidate sessionIDs that
+// currently exist in replay_sessions for projectID so retention sweeps can
+// detect orphaned session prefixes without scanning the whole project per page.
+// Queries are chunked and served by replay_sessions_project_session(project_id, session_id).
+func (s *Store) ReferencedReplaySessionIDs(
+	ctx context.Context,
+	projectID int,
+	sessionIDs []string,
+) (map[string]bool, error) {
+	unique := deduplicateNonEmptyStrings(sessionIDs)
+	result := make(map[string]bool, len(unique))
+	if len(unique) == 0 {
+		return result, nil
 	}
-	defer rows.Close()
-	result := make(map[string]bool)
-	for rows.Next() {
-		var sessionID string
-		if err := rows.Scan(&sessionID); err != nil {
+	for start := 0; start < len(unique); start += candidateLookupChunkSize {
+		chunk := unique[start:min(start+candidateLookupChunkSize, len(unique))]
+		if err := queryStringSetChunk(
+			ctx,
+			s.db,
+			bind(
+				s.dialect,
+				`SELECT session_id FROM replay_sessions WHERE project_id = ? AND session_id IN (`+
+					inPlaceholders(len(chunk))+`)`,
+			),
+			projectID,
+			chunk,
+			result,
+		); err != nil {
 			return nil, err
 		}
-		result[sessionID] = true
 	}
-	return result, rows.Err()
+	return result, nil
 }
 
 // ReferencedReplaySegmentSeqs returns the set of committed segment sequence

@@ -30,11 +30,19 @@ const (
 )
 
 var (
-	leaseTable = regexp.MustCompile(
-		`\b(alert_(engine_members|rule_leases)|source_map_upload_pins|platform_alert_transitions|telemetry_inbox|issue_lifecycle_events)\b`,
-	)
-	insertGuardedTable = regexp.MustCompile(
-		`(?i)\bINSERT\s+INTO\s+(?:[a-z_][a-z0-9_]*\.)?(alert_(?:engine_members|rule_leases)|source_map_upload_pins|platform_alert_transitions|telemetry_inbox|issue_lifecycle_events)\b`,
+	guardedLeaseTables = []string{
+		"alert_engine_members",
+		"alert_rule_leases",
+		"source_map_upload_pins",
+		"source_map_sweep_claims",
+		"platform_alert_transitions",
+		"telemetry_inbox",
+		"issue_lifecycle_events",
+	}
+	guardedTableAlternation = buildGuardedTableAlternation(guardedLeaseTables)
+	leaseTable              = regexp.MustCompile(`\b(` + guardedTableAlternation + `)\b`)
+	insertGuardedTable      = regexp.MustCompile(
+		`(?i)\bINSERT\s+INTO\s+(?:[a-z_][a-z0-9_]*\.)?(` + guardedTableAlternation + `)\b`,
 	)
 	secondOnlyTime     = regexp.MustCompile(`(?i)\bdatetime\(\s*'now'`)
 	secondOnlyTimeCall = regexp.MustCompile(`(?i)\bdatetime\(\s*'now'(?:\s*,\s*[^)]*)?\)`)
@@ -71,6 +79,14 @@ var (
 		"expires_at":   true,
 	}
 )
+
+func buildGuardedTableAlternation(tables []string) string {
+	escaped := make([]string, len(tables))
+	for i, name := range tables {
+		escaped[i] = regexp.QuoteMeta(name)
+	}
+	return strings.Join(escaped, "|")
+}
 
 type violation struct {
 	pos     token.Position

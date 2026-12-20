@@ -6,8 +6,11 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +26,7 @@ import (
 	"github.com/eimsound/lazy-observe/internal/janitor"
 	"github.com/eimsound/lazy-observe/internal/meta"
 	"github.com/eimsound/lazy-observe/internal/symbolicate"
+	"github.com/gofiber/fiber/v3"
 )
 
 type hookedBlobStore struct {
@@ -52,24 +56,31 @@ func (h *hookedBlobStore) Put(ctx context.Context, key string, r io.Reader) erro
 	return err
 }
 
-func (h *hookedBlobStore) List(ctx context.Context, prefix string) ([]blob.Object, error) {
-	objects, err := h.Store.List(ctx, prefix)
-	if err != nil {
-		return nil, err
-	}
+func (h *hookedBlobStore) ListPages(
+	ctx context.Context,
+	prefix string,
+	pageSize int,
+	fn func([]blob.Object) (bool, error),
+) error {
 	h.mu.Lock()
 	stale := h.staleModTime
 	onList := h.onList
 	h.mu.Unlock()
-	for i := range objects {
-		if ts, ok := stale[objects[i].Key]; ok {
-			objects[i].ModTime = ts
+	err := h.Store.ListPages(ctx, prefix, pageSize, func(page []blob.Object) (bool, error) {
+		for i := range page {
+			if ts, ok := stale[page[i].Key]; ok {
+				page[i].ModTime = ts
+			}
 		}
-	}
-	if onList != nil {
+		if fn == nil {
+			return false, nil
+		}
+		return fn(page)
+	})
+	if err == nil && onList != nil {
 		onList(ctx, prefix)
 	}
-	return objects, nil
+	return err
 }
 
 func (h *hookedBlobStore) Delete(ctx context.Context, key string) error {
@@ -140,8 +151,9 @@ func (h *hookedSourceMapStore) CommitPinnedSourceMapArtifacts(
 func (h *hookedSourceMapStore) ReferencedSourceMapDigests(
 	ctx context.Context,
 	projectID int,
+	candidates []string,
 ) (map[string]bool, error) {
-	refs, err := h.Store.ReferencedSourceMapDigests(ctx, projectID)
+	refs, err := h.Store.ReferencedSourceMapDigests(ctx, projectID, candidates)
 	if err == nil && h.onAfterReferencedDigests != nil {
 		h.onAfterReferencedDigests()
 	}
@@ -514,10 +526,11 @@ func TestSourceMapGCRaceConcurrentUploadWaitsForInProgressDelete(t *testing.T) {
 		},
 	}
 
+	var pinEnteredOnce sync.Once
 	uploadStore := &hookedSourceMapStore{
 		Store: store,
 		onBeforePin: func() {
-			close(pinEntered)
+			pinEnteredOnce.Do(func() { close(pinEntered) })
 		},
 		onAfterPin: func() {
 			record("pin_acquired")
@@ -800,4 +813,348 @@ func TestSourceMapGCRaceConcurrentUploadToExpiringRelease(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Scenario 6: The sweep lock must not be held while slow object-store deletions
+// execute. While janitor is paused inside Blobs.Delete for an orphan digest, a
+// concurrent upload for an unrelated digest in the same project must pin, put,
+// and commit without waiting for the orphan deletion to finish.
+func TestSourceMapSweepDoesNotHoldProjectLockDuringBlobDelete(t *testing.T) {
+	ctx := context.Background()
+	store := testStore(t)
+	project := createSourceMapRaceProject(t, store)
+	uploadToken := createUploadTokenTest(t, store, project.ID)
+	blobRoot := t.TempDir()
+	localBlobs, err := blob.NewLocal(blobRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	baseNow := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+	staleTime := baseNow.Add(-2 * time.Hour)
+	orphanDigest := strings.Repeat("c", 64)
+	orphanKey := symbolicate.RevisionKey(project.Slug, orphanDigest)
+	seedOldBlob(
+		t,
+		blobRoot,
+		localBlobs,
+		orphanKey,
+		[]byte(`{"version":3,"sources":[],"names":[],"mappings":""}`),
+		staleTime,
+	)
+
+	deleteEntered := make(chan struct{})
+	allowDeleteFinish := make(chan struct{})
+	var eventMu sync.Mutex
+	var events []string
+	record := func(e string) {
+		eventMu.Lock()
+		events = append(events, e)
+		eventMu.Unlock()
+	}
+
+	hookedBlobs := &hookedBlobStore{
+		Store: localBlobs,
+		onDelete: func(_ context.Context, key string) {
+			if key == orphanKey {
+				record("delete_entered")
+				close(deleteEntered)
+				<-allowDeleteFinish
+				record("delete_resumed")
+			}
+		},
+	}
+
+	gw := newMetadataTestGateway(store, Config{
+		Tokens:     store,
+		Store:      store,
+		Blobs:      hookedBlobs,
+		SourceMaps: store,
+		Now:        func() time.Time { return baseNow },
+	})
+	t.Cleanup(func() { _ = gw.Shutdown() })
+
+	cleanErrCh := make(chan error, 1)
+	go func() {
+		cleaner := &janitor.SourceMaps{
+			Metadata:    store,
+			Blobs:       hookedBlobs,
+			GracePeriod: janitor.DefaultSourceMapGracePeriod,
+			Now:         func() time.Time { return baseNow },
+		}
+		_, err := cleaner.Clean(ctx, baseNow.Add(-90*24*time.Hour))
+		cleanErrCh <- err
+	}()
+
+	waitSignal(t, deleteEntered, "janitor orphan delete entry")
+
+	type uploadResult struct {
+		status int
+		body   string
+	}
+	uploadDone := make(chan uploadResult, 1)
+	go func() {
+		status, body := uploadSourceMapBody(t, gw, uploadToken, "v-concurrent", "app.min.js", testSourceMap)
+		if status == http.StatusCreated {
+			record("unrelated_upload_committed")
+		}
+		uploadDone <- uploadResult{status: status, body: body}
+	}()
+
+	select {
+	case res := <-uploadDone:
+		if res.status != http.StatusCreated {
+			close(allowDeleteFinish)
+			t.Fatalf("unrelated concurrent upload status=%d body=%s want 201", res.status, res.body)
+		}
+	case <-time.After(2 * time.Second):
+		close(allowDeleteFinish)
+		<-cleanErrCh
+		t.Fatal("unrelated concurrent upload was blocked while janitor executed Blobs.Delete")
+	}
+
+	close(allowDeleteFinish)
+	if err := <-cleanErrCh; err != nil {
+		t.Fatalf("janitor Clean failed: %v", err)
+	}
+
+	eventMu.Lock()
+	gotEvents := slices.Clone(events)
+	eventMu.Unlock()
+	wantEvents := []string{"delete_entered", "unrelated_upload_committed", "delete_resumed"}
+	if !slices.Equal(gotEvents, wantEvents) {
+		t.Fatalf("event order=%v want %v", gotEvents, wantEvents)
+	}
+	if _, err := localBlobs.Get(ctx, orphanKey); !errors.Is(err, blob.ErrNotFound) {
+		t.Fatalf("orphan blob was not deleted: err=%v", err)
+	}
+	_, newDigest := normalizedTestSourceMap(t, testSourceMap)
+	if r, err := localBlobs.Get(ctx, symbolicate.RevisionKey(project.Slug, newDigest)); err != nil {
+		t.Fatalf("concurrently uploaded blob missing: %v", err)
+	} else {
+		_ = r.Close()
+	}
+}
+
+func uploadSourceMapFiles(t *testing.T, gw *Gateway, token, release string, files map[string]string) (int, string) {
+	t.Helper()
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, filename := range names {
+		part, err := w.CreateFormFile(filename, filename+".map")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := part.Write([]byte(files[filename])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/releases/"+release+"/sourcemaps", &body)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := gw.App().Test(req, fiber.TestConfig{Timeout: 10 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, string(readBody(resp))
+}
+
+func TestSourceMapUploadFenceWarningLogsBoundedShortDigestsWithoutClaimToken(t *testing.T) {
+	makePayload := func(idx int) (string, string) {
+		raw := fmt.Sprintf(`{"version":3,"sources":["src-%02d.ts"],"names":[],"mappings":"AAAA"}`, idx)
+		_, digest := normalizedTestSourceMap(t, raw)
+		return raw, digest
+	}
+
+	assertFenceWarnLog := func(
+		t *testing.T,
+		rawLogs string,
+		wantMsg string,
+		fencedDigests []string,
+		unfencedDigest string,
+		claimToken string,
+	) {
+		t.Helper()
+		if claimToken != "" && strings.Contains(rawLogs, claimToken) {
+			t.Fatalf("gateway warning log leaked claim token %q: %s", claimToken, rawLogs)
+		}
+		wantShortSet := make(map[string]bool, len(fencedDigests))
+		for _, d := range fencedDigests {
+			wantShortSet[d[:12]] = true
+		}
+		var matched map[string]any
+		for _, line := range strings.Split(strings.TrimSpace(rawLogs), "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			var rec map[string]any
+			if err := json.Unmarshal([]byte(line), &rec); err != nil {
+				t.Fatalf("unmarshal log line %q: %v", line, err)
+			}
+			if rec["msg"] == wantMsg && rec["level"] == "WARN" {
+				matched = rec
+				break
+			}
+		}
+		if matched == nil {
+			t.Fatalf("expected WARN log %q, got:\n%s", wantMsg, rawLogs)
+		}
+		gotCount, ok := matched["fenced_digest_count"].(float64)
+		if !ok || int(gotCount) != len(fencedDigests) {
+			t.Fatalf(
+				"fenced_digest_count=%v want %d (log=%+v)",
+				matched["fenced_digest_count"],
+				len(fencedDigests),
+				matched,
+			)
+		}
+		rawList, ok := matched["fenced_digests"].([]any)
+		if !ok || len(rawList) == 0 {
+			t.Fatalf("fenced_digests=%v want non-empty bounded slice (log=%+v)", matched["fenced_digests"], matched)
+		}
+		if len(rawList) >= len(fencedDigests) {
+			t.Fatalf(
+				"fenced_digests len=%d was not bounded below total=%d: %v",
+				len(rawList),
+				len(fencedDigests),
+				rawList,
+			)
+		}
+		for _, item := range rawList {
+			s, ok := item.(string)
+			if !ok {
+				t.Fatalf("fenced_digests entry %T is not string", item)
+			}
+			if len(s) != 12 {
+				t.Fatalf("fenced_digests entry %q length=%d want 12-char shortened digest", s, len(s))
+			}
+			if !wantShortSet[s] {
+				t.Fatalf("unexpected fenced_digests entry %q (not in fenced set)", s)
+			}
+			if s == unfencedDigest[:12] {
+				t.Fatalf("unfenced digest %q leaked into fenced_digests", s)
+			}
+		}
+	}
+
+	t.Run("pin_fenced", func(t *testing.T) {
+		ctx := context.Background()
+		store := testStore(t)
+		project := createSourceMapRaceProject(t, store)
+		uploadToken := createUploadTokenTest(t, store, project.ID)
+		localBlobs, err := blob.NewLocal(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		files := make(map[string]string, 8)
+		fencedDigests := make([]string, 0, 7)
+		var unfencedDigest string
+		for i := range 8 {
+			raw, digest := makePayload(i)
+			files[fmt.Sprintf("app-%02d.js", i)] = raw
+			if i < 7 {
+				fencedDigests = append(fencedDigests, digest)
+			} else {
+				unfencedDigest = digest
+			}
+		}
+		claimToken, claimed, err := store.ClaimSourceMapOrphans(ctx, project.ID, fencedDigests, 5*time.Minute)
+		if err != nil || len(claimed) != len(fencedDigests) {
+			t.Fatalf("ClaimSourceMapOrphans claimed=%d err=%v", len(claimed), err)
+		}
+
+		var logBuf bytes.Buffer
+		gw := newMetadataTestGateway(store, Config{
+			Tokens:     store,
+			Store:      store,
+			Blobs:      localBlobs,
+			SourceMaps: store,
+			Logger:     slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})),
+		})
+		gw.sourceMapPinSweepRetryWindow = 20 * time.Millisecond
+		t.Cleanup(func() { _ = gw.Shutdown() })
+
+		status, body := uploadSourceMapFiles(t, gw, uploadToken, "v-pin-fenced", files)
+		if status != http.StatusServiceUnavailable {
+			t.Fatalf("status=%d body=%s want 503", status, body)
+		}
+		assertFenceWarnLog(
+			t,
+			logBuf.String(),
+			"source map upload fenced by active orphan sweep",
+			fencedDigests,
+			unfencedDigest,
+			claimToken,
+		)
+	})
+
+	t.Run("commit_fenced", func(t *testing.T) {
+		ctx := context.Background()
+		store, dbPath := testStoreWithPath(t)
+		project := createSourceMapRaceProject(t, store)
+		uploadToken := createUploadTokenTest(t, store, project.ID)
+		localBlobs, err := blob.NewLocal(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		files := make(map[string]string, 8)
+		fencedDigests := make([]string, 0, 7)
+		var unfencedDigest string
+		for i := range 8 {
+			raw, digest := makePayload(i + 100)
+			files[fmt.Sprintf("chunk-%02d.js", i)] = raw
+			if i < 7 {
+				fencedDigests = append(fencedDigests, digest)
+			} else {
+				unfencedDigest = digest
+			}
+		}
+
+		var claimToken string
+		hookedStore := &hookedSourceMapStore{
+			Store: store,
+			onBeforeCommitPinnedArtifact: func() {
+				// Simulate pin expiry + sweeper claiming 7 of the 8 digests right before commit.
+				expireSourceMapUploadPinsSQLite(t, dbPath, project.ID)
+				tok, claimed, claimErr := store.ClaimSourceMapOrphans(ctx, project.ID, fencedDigests, 5*time.Minute)
+				if claimErr != nil || len(claimed) != len(fencedDigests) {
+					t.Errorf("ClaimSourceMapOrphans before commit: claimed=%d err=%v", len(claimed), claimErr)
+				}
+				claimToken = tok
+			},
+		}
+
+		var logBuf bytes.Buffer
+		gw := newMetadataTestGateway(store, Config{
+			Tokens:     store,
+			Store:      store,
+			Blobs:      localBlobs,
+			SourceMaps: hookedStore,
+			Logger:     slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})),
+		})
+		t.Cleanup(func() { _ = gw.Shutdown() })
+
+		status, body := uploadSourceMapFiles(t, gw, uploadToken, "v-commit-fenced", files)
+		if status != http.StatusServiceUnavailable {
+			t.Fatalf("status=%d body=%s want 503", status, body)
+		}
+		assertFenceWarnLog(
+			t,
+			logBuf.String(),
+			"source map upload commit fenced by active orphan sweep",
+			fencedDigests,
+			unfencedDigest,
+			claimToken,
+		)
+	})
 }
