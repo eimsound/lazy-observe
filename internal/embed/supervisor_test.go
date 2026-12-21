@@ -267,10 +267,11 @@ func startTestSupervisor(
 ) *Supervisor {
 	t.Helper()
 	cfg := Config{
-		Source:          testBinarySource{},
-		DataDir:         t.TempDir(),
-		StartupTimeout:  3 * time.Second,
-		ShutdownTimeout: 3 * time.Second,
+		Source:         testBinarySource{},
+		DataDir:        t.TempDir(),
+		StartupTimeout: 3 * time.Second,
+		// Keep the agent shutdown budget (ShutdownTimeout/3) above the ~1s -race helper exit teardown.
+		ShutdownTimeout: 6 * time.Second,
 		Output:          io.Discard,
 		PortOffset:      portOffset,
 		command:         factory.command,

@@ -141,6 +141,59 @@ type Supervisor struct {
 	shutdownErr     error
 }
 
+// vmagentEnvAllowlist defines the non-secret parent environment variables
+// forwarded to managed vmagent subprocesses so gateway secrets cannot be read
+// even if a %{VAR} placeholder were ever present in -promscrape.config.
+var vmagentEnvAllowlist = []string{
+	"PATH",
+	"TZ",
+	"SSL_CERT_FILE",
+	"SSL_CERT_DIR",
+	"TMPDIR",
+	"GOMAXPROCS",
+	"GOMEMLIMIT",
+}
+
+// buildVMAgentEnv filters parentEnv to only vmagentEnvAllowlist keys.
+// The returned slice is always non-nil (empty slice when none are set) so
+// os/exec never falls back to inheriting the full parent environment.
+func buildVMAgentEnv(parentEnv []string) []string {
+	values := make(map[string]string, len(vmagentEnvAllowlist))
+	for _, entry := range parentEnv {
+		key, val, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		if isAllowedVMAgentEnvKey(key) {
+			values[key] = val
+		}
+	}
+	env := make([]string, 0, len(values))
+	for _, key := range vmagentEnvAllowlist {
+		if val, ok := values[key]; ok {
+			env = append(env, key+"="+val)
+		}
+	}
+	return env
+}
+
+func isAllowedVMAgentEnvKey(key string) bool {
+	for _, allowed := range vmagentEnvAllowlist {
+		if key == allowed {
+			return true
+		}
+	}
+	return false
+}
+
+func defaultComponentCommand(name, binary string, args []string) *exec.Cmd {
+	cmd := exec.Command(binary, args...)
+	if name == "vmagent" {
+		cmd.Env = buildVMAgentEnv(os.Environ())
+	}
+	return cmd
+}
+
 func (s *Supervisor) logf(format string, args ...any) {
 	s.outputMu.Lock()
 	defer s.outputMu.Unlock()
@@ -167,9 +220,7 @@ func Start(ctx context.Context, cfg Config) (*Supervisor, error) {
 		cfg.Output = os.Stderr
 	}
 	if cfg.command == nil {
-		cfg.command = func(_ string, binary string, args []string) *exec.Cmd {
-			return exec.Command(binary, args...)
-		}
+		cfg.command = defaultComponentCommand
 	}
 	if cfg.restartJitter == nil {
 		cfg.restartJitter = rand.Float64
@@ -371,6 +422,9 @@ func (s *Supervisor) launch(
 	cmd := s.command(managed.name, managed.binary, args)
 	if cmd == nil {
 		return nil, errors.New("command factory returned nil")
+	}
+	if managed.name == "vmagent" && cmd.Env == nil {
+		cmd.Env = buildVMAgentEnv(os.Environ())
 	}
 	writer := &linePrefixWriter{prefix: "[" + managed.name + "] ", dst: s.output, dstMu: &s.outputMu}
 	cmd.Stdout, cmd.Stderr = writer, writer

@@ -799,3 +799,96 @@ func TestScrapeTargetHealthSurfacesCapacityRefusalReason(t *testing.T) {
 		t.Fatalf("capacity health=%#v want per-target concurrency limit reason", out)
 	}
 }
+
+func TestScrapeTargetHTTPRejectsEnvTemplatePlaceholders(t *testing.T) {
+	store := testStore(t)
+	proj, err := store.CreateProject(context.Background(), "Default", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	member := projectSessionCookie(t, store, proj.ID, "scrape-env-guard", "password", meta.ProjectRoleMember)
+	service := scrape.NewService(scrape.Config{
+		Store:         store,
+		ConfigPath:    filepath.Join(t.TempDir(), "scrape.yml"),
+		ProxySettings: testScrapeProxySettings,
+	})
+	app := newMetadataTestGateway(store, Config{Tokens: store, Store: store, Scrapes: service}).App()
+
+	send := func(method, path, body string) (int, string) {
+		t.Helper()
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(member)
+		resp, reqErr := app.Test(req)
+		if reqErr != nil {
+			t.Fatalf("%s %s: %v", method, path, reqErr)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(raw)
+	}
+
+	postRejects := []struct {
+		name string
+		body string
+	}{
+		{"raw-query", `{"name":"t","url":"http://exporter.example.com:9100/metrics?x=%{SECRET}"}`},
+		{"encoded-query-val", `{"name":"t","url":"http://exporter.example.com:9100/metrics?x=%25%7BSECRET%7D"}`},
+		{"encoded-query-key", `{"name":"t","url":"http://exporter.example.com:9100/metrics?%25%7BSECRET%7D=1"}`},
+		{"encoded-path", `{"name":"t","url":"http://exporter.example.com:9100/metrics/%25%7BSECRET%7D"}`},
+		{"label-value", `{"name":"t","url":"http://exporter.example.com:9100/metrics","labels":{"env":"%{SECRET}"}}`},
+	}
+	for _, tc := range postRejects {
+		t.Run("POST/"+tc.name, func(t *testing.T) {
+			status, raw := send(http.MethodPost, "/api/scrape-targets", tc.body)
+			if status != http.StatusBadRequest {
+				t.Fatalf("POST status=%d want 400 body=%s", status, raw)
+			}
+		})
+	}
+
+	validURL := "http://exporter.example.com:9100/metrics/a%20b/c%2Fd?ratio=50%25"
+	status, raw := send(
+		http.MethodPost,
+		"/api/scrape-targets",
+		fmt.Sprintf(`{"name":"valid","url":%q,"labels":{"pct":"50%%"}}`, validURL),
+	)
+	if status != http.StatusCreated {
+		t.Fatalf("valid POST status=%d want 201 body=%s", status, raw)
+	}
+	var created scrapeTargetResponse
+	if err := json.Unmarshal([]byte(raw), &created); err != nil {
+		t.Fatalf("decode created target: %v body=%s", err, raw)
+	}
+
+	updateRejects := []struct {
+		name string
+		body string
+	}{
+		{"raw-url", `{"url":"http://exporter.example.com:9100/metrics?x=%{SECRET}"}`},
+		{"encoded-url", `{"url":"http://exporter.example.com:9100/metrics?x=%25%7BSECRET%7D"}`},
+		{"label-value", `{"labels":{"env":"%{SECRET}"}}`},
+	}
+	for _, method := range []string{http.MethodPatch, http.MethodPut} {
+		for _, tc := range updateRejects {
+			t.Run(method+"/"+tc.name, func(t *testing.T) {
+				st, respBody := send(method, "/api/scrape-targets/"+created.ID, tc.body)
+				if st != http.StatusBadRequest {
+					t.Fatalf("%s status=%d want 400 body=%s", method, st, respBody)
+				}
+			})
+		}
+	}
+
+	getStatus, getRaw := send(http.MethodGet, "/api/scrape-targets/"+created.ID, "")
+	if getStatus != http.StatusOK {
+		t.Fatalf("GET status=%d want 200 body=%s", getStatus, getRaw)
+	}
+	var after scrapeTargetResponse
+	if err := json.Unmarshal([]byte(getRaw), &after); err != nil {
+		t.Fatalf("decode target: %v body=%s", err, getRaw)
+	}
+	if after.URL != validURL || after.Labels["pct"] != "50%" {
+		t.Fatalf("existing target mutated after rejected updates: got=%+v want url=%q pct=50%%", after, validURL)
+	}
+}
