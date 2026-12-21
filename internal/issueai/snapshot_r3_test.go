@@ -87,6 +87,8 @@ func TestSnapshotParseMetricTimestampMillisecondPrecision(t *testing.T) {
 		{"float64_999", float64(1797811148.999), time.Unix(1797811148, 999_000_000).UTC()},
 		{"subsecond_001", json.Number("0.001"), time.Unix(0, 1_000_000).UTC()},
 		{"whole_second", json.Number("1797811148"), time.Unix(1797811148, 0).UTC()},
+		{"json_number_ieee754_under_round", json.Number("2194857946.002"), time.Unix(2194857946, 2_000_000).UTC()},
+		{"json_number_subms_round_up", json.Number("1797811148.1236"), time.Unix(1797811148, 124_000_000).UTC()},
 		{"max_accepted", float64(maxMetricUnixTimestampSeconds), time.Unix(maxMetricUnixTimestampSeconds, 0).UTC()},
 	}
 	for _, tc := range validCases {
@@ -215,111 +217,204 @@ func TestSnapshotMetricCutoffMillisecondPrecision(t *testing.T) {
 			})
 		}
 
-		// 2. Microsecond cutoffs (both < 0.5ms and >= 0.5ms sub-millisecond offsets,
-		// as stored by PostgreSQL TIMESTAMPTZ): query end must be the latest whole
-		// millisecond strictly before cutoff (cutoff.Truncate(ms)), never rounding up
-		// to cutoff_ms + 1ms on VictoriaMetrics, while samples at cutoff_ms (< cutoff)
-		// remain included and samples at cutoff_ms + 1ms (> cutoff) are excluded.
-		microCutoffs := []struct {
-			name   string
-			cutoff time.Time
+		// 2. Fail-closed metric cutoff precision across sub-millisecond cutoffs
+		// (as stored by PostgreSQL TIMESTAMPTZ, plus nanosecond edge cases) and a
+		// whole-second cutoff. VictoriaMetrics floors sample timestamps to whole
+		// milliseconds, so a stored timestamp t represents [t, t + 1ms) and must
+		// satisfy t + 1ms <= cutoff. Test both query+post-filter and
+		// post-filter-only modes so the query end clamp and post-filter margin are
+		// each independently protected.
+		precisionCases := []struct {
+			name    string
+			cutoff  time.Time
+			wantEnd time.Time
+			samples []struct {
+				bucket string
+				ts     json.Number
+				val    string
+				kept   bool
+			}
 		}{
-			{"us_456", time.Unix(1797811148, 123_456_000).UTC()},
-			{"us_654", time.Unix(1797811148, 123_654_000).UTC()},
+			{
+				name:    "us_456",
+				cutoff:  time.Unix(1797811148, 123_456_000).UTC(),
+				wantEnd: time.Unix(1797811148, 122_000_000).UTC(),
+				samples: []struct {
+					bucket string
+					ts     json.Number
+					val    string
+					kept   bool
+				}{
+					{"minus_2ms", json.Number("1797811148.121"), "101.1", true},
+					{"minus_1ms", json.Number("1797811148.122"), "111.25", true},
+					{"at_ms", json.Number("1797811148.123"), "222.5", false},
+					{"plus_1ms", json.Number("1797811148.124"), "333.75", false},
+				},
+			},
+			{
+				name:    "us_654",
+				cutoff:  time.Unix(1797811148, 123_654_000).UTC(),
+				wantEnd: time.Unix(1797811148, 122_000_000).UTC(),
+				samples: []struct {
+					bucket string
+					ts     json.Number
+					val    string
+					kept   bool
+				}{
+					{"minus_2ms", json.Number("1797811148.121"), "101.1", true},
+					{"minus_1ms", json.Number("1797811148.122"), "111.25", true},
+					{"at_ms", json.Number("1797811148.123"), "222.5", false},
+					{"plus_1ms", json.Number("1797811148.124"), "333.75", false},
+				},
+			},
+			{
+				name:    "ns_000001",
+				cutoff:  time.Unix(1797811148, 123_000_001).UTC(),
+				wantEnd: time.Unix(1797811148, 122_000_000).UTC(),
+				samples: []struct {
+					bucket string
+					ts     json.Number
+					val    string
+					kept   bool
+				}{
+					{"minus_1ms", json.Number("1797811148.122"), "111.25", true},
+					{"at_ms", json.Number("1797811148.123"), "222.5", false},
+				},
+			},
+			{
+				name:    "ns_999999",
+				cutoff:  time.Unix(1797811148, 123_999_999).UTC(),
+				wantEnd: time.Unix(1797811148, 122_000_000).UTC(),
+				samples: []struct {
+					bucket string
+					ts     json.Number
+					val    string
+					kept   bool
+				}{
+					{"minus_1ms", json.Number("1797811148.122"), "111.25", true},
+					{"at_ms", json.Number("1797811148.123"), "222.5", false},
+				},
+			},
+			{
+				name:    "whole_second",
+				cutoff:  time.Unix(1797811148, 0).UTC(),
+				wantEnd: time.Unix(1797811147, 999_000_000).UTC(),
+				samples: []struct {
+					bucket string
+					ts     json.Number
+					val    string
+					kept   bool
+				}{
+					{"minus_2ms", json.Number("1797811147.998"), "101.1", true},
+					{"minus_1ms", json.Number("1797811147.999"), "111.25", true},
+					{"at_sec", json.Number("1797811148.000"), "222.5", false},
+					{"plus_1ms", json.Number("1797811148.001"), "333.75", false},
+				},
+			},
 		}
-		for _, tc := range microCutoffs {
-			t.Run("us_cutoff/"+tc.name, func(t *testing.T) {
-				clock := newSnapshotAtomicClock(tc.cutoff)
-				fp := "fp-met-" + tc.name
-				proj, _, claim := createIssueAndClaimJob(
-					t, env, clock, "met-"+tc.name, fp, "MetricUsErr",
-					testDefaultContextBudgetBytes, "idem-met-"+tc.name, "agent-met-us",
-				)
-				job := claim.Job
-				job.ContextCutoffAt = tc.cutoff
-				if env.isPG {
-					rawDB := openRawTestDB(t, env)
-					if _, err := rawDB.ExecContext(
-						ctx,
-						`UPDATE issue_ai_jobs SET context_cutoff_at = $1 WHERE id = $2`,
-						tc.cutoff,
-						job.ID,
-					); err != nil {
-						t.Fatalf("update pg microsecond cutoff: %v", err)
+		for _, tc := range precisionCases {
+			for _, ignoreEnd := range []bool{false, true} {
+				mode := "query_and_post_filter"
+				if ignoreEnd {
+					mode = "post_filter_only"
+				}
+				t.Run("precision/"+tc.name+"/"+mode, func(t *testing.T) {
+					clock := newSnapshotAtomicClock(tc.cutoff)
+					slug := "met-" + tc.name + "-" + mode
+					fp := "fp-" + slug
+					owner := "agent-" + slug
+					proj, _, claim := createIssueAndClaimJob(
+						t, env, clock, slug, fp, "MetricPrecisionErr",
+						testDefaultContextBudgetBytes, "idem-"+slug, owner,
+					)
+					job := claim.Job
+					job.ContextCutoffAt = tc.cutoff
+					if env.isPG {
+						rawDB := openRawTestDB(t, env)
+						if _, err := rawDB.ExecContext(
+							ctx,
+							`UPDATE issue_ai_jobs SET context_cutoff_at = $1 WHERE id = $2`,
+							tc.cutoff,
+							job.ID,
+						); err != nil {
+							t.Fatalf("update pg cutoff: %v", err)
+						}
 					}
-				}
 
-				backend := newSnapshotTestBackend()
-				querier, writer := newTestStorageQuerierAndWriter(t, backend)
+					backend := newSnapshotTestBackend()
+					backend.ignoreQueryEnd = ignoreEnd
+					querier, writer := newTestStorageQuerierAndWriter(t, backend)
 
-				writeSingleEvent(t, writer, proj, fp, errortrack.Event{
-					EventID:   "ev-met-" + tc.name,
-					Timestamp: tc.cutoff.Add(-time.Second),
-					Level:     "error",
-					Exception: errortrack.Exception{Type: "MetricUsErr", Value: "boom"},
-				}, nil)
+					writeSingleEvent(t, writer, proj, fp, errortrack.Event{
+						EventID:   "ev-" + slug,
+						Timestamp: tc.cutoff.Add(-time.Second),
+						Level:     "error",
+						Exception: errortrack.Exception{Type: "MetricPrecisionErr", Value: "boom"},
+					}, nil)
 
-				// Store samples at cutoff_ms - 1ms (.122), cutoff_ms (.123, strictly < .123456),
-				// and cutoff_ms + 1ms (.124, strictly > cutoff).
-				backend.setMetrics(proj.Slug, "error_rate", []testMetricSeries{
-					{
-						Metric: map[string]string{"bucket": "before_ms"},
-						Values: [][]any{{json.Number("1797811148.122"), "111.25"}},
-					},
-					{
-						Metric: map[string]string{"bucket": "at_ms"},
-						Values: [][]any{{json.Number("1797811148.123"), "222.5"}},
-					},
-					{
-						Metric: map[string]string{"bucket": "after_ms"},
-						Values: [][]any{{json.Number("1797811148.124"), "333.75"}},
-					},
-				})
-
-				builder := mustNewSnapshotBuilder(t, ContextSnapshotBuilderConfig{
-					Store:          env.store,
-					Querier:        querier,
-					VisibilityWait: &zeroWait,
-				})
-				res, err := builder.EnsureContextSnapshot(ctx, job, claim.ClaimOwner, claim.ClaimEpoch)
-				if err != nil {
-					t.Fatalf("EnsureContextSnapshot err=%v", err)
-				}
-				m := assertManifestInvariants(
-					t, res.Snapshot, testDefaultContextBudgetBytes, tc.cutoff, "agent-met-us", claim.ClaimEpoch,
-				)
-
-				// Query end must be cutoff.Truncate(ms) == 1797811148.123Z (strictly before
-				// the microsecond cutoff and immune to VictoriaMetrics nearest-ms rounding).
-				backend.mu.Lock()
-				gotEnd := backend.lastMetricsEndParam
-				backend.mu.Unlock()
-				parsedEnd, parseErr := time.Parse(time.RFC3339Nano, gotEnd)
-				wantEnd := tc.cutoff.Truncate(time.Millisecond)
-				if parseErr != nil || !parsedEnd.Equal(wantEnd) {
-					t.Fatalf("metrics end=%q want exact %s", gotEnd, wantEnd.Format(time.RFC3339Nano))
-				}
-				if !parsedEnd.Round(time.Millisecond).Before(tc.cutoff) {
-					t.Fatalf("rounded metrics end %s is not strictly before cutoff %s",
-						parsedEnd.Round(time.Millisecond).Format(time.RFC3339Nano),
-						tc.cutoff.Format(time.RFC3339Nano))
-				}
-
-				// Both .122 and .123 are strictly before .123456/.123654; .124 is excluded.
-				for _, want := range []string{`"111.25"`, `"222.5"`} {
-					if !strings.Contains(res.Snapshot.ContextText, want) {
-						t.Fatalf("missing pre-cutoff metric value %s:\n%s", want, res.Snapshot.ContextText)
+					series := make([]testMetricSeries, 0, len(tc.samples))
+					wantKeptCount := 0
+					for _, s := range tc.samples {
+						if s.kept {
+							wantKeptCount++
+						}
+						series = append(series, testMetricSeries{
+							Metric: map[string]string{"bucket": s.bucket},
+							Values: [][]any{{s.ts, s.val}},
+						})
 					}
-				}
-				if strings.Contains(res.Snapshot.ContextText, `"333.75"`) ||
-					strings.Contains(res.Snapshot.ContextText, `"after_ms"`) {
-					t.Fatalf("leaked post-cutoff metric value 333.75:\n%s", res.Snapshot.ContextText)
-				}
-				if m.Categories[4].CandidateItems != 2 || m.Categories[4].IncludedItems != 2 {
-					t.Fatalf("Cat5 candidate/included=%d/%d want 2/2",
-						m.Categories[4].CandidateItems, m.Categories[4].IncludedItems)
-				}
-			})
+					backend.setMetrics(proj.Slug, "error_rate", series)
+
+					builder := mustNewSnapshotBuilder(t, ContextSnapshotBuilderConfig{
+						Store:          env.store,
+						Querier:        querier,
+						VisibilityWait: &zeroWait,
+					})
+					res, err := builder.EnsureContextSnapshot(ctx, job, claim.ClaimOwner, claim.ClaimEpoch)
+					if err != nil {
+						t.Fatalf("EnsureContextSnapshot err=%v", err)
+					}
+					m := assertManifestInvariants(
+						t, res.Snapshot, testDefaultContextBudgetBytes, tc.cutoff, owner, claim.ClaimEpoch,
+					)
+
+					backend.mu.Lock()
+					gotEnd := backend.lastMetricsEndParam
+					backend.mu.Unlock()
+					parsedEnd, parseErr := time.Parse(time.RFC3339Nano, gotEnd)
+					if parseErr != nil || !parsedEnd.Equal(tc.wantEnd) {
+						t.Fatalf("metrics end=%q want exact %s", gotEnd, tc.wantEnd.Format(time.RFC3339Nano))
+					}
+					if parsedEnd.Round(time.Millisecond).Add(snapshotMetricCutoffMargin).After(tc.cutoff) {
+						t.Fatalf("rounded metrics end %s + margin exceeds cutoff %s",
+							parsedEnd.Round(time.Millisecond).Format(time.RFC3339Nano),
+							tc.cutoff.Format(time.RFC3339Nano))
+					}
+
+					for _, s := range tc.samples {
+						quotedVal := `"` + s.val + `"`
+						quotedBucket := `"` + s.bucket + `"`
+						if s.kept {
+							if !strings.Contains(res.Snapshot.ContextText, quotedVal) {
+								t.Fatalf("missing kept metric value %s (%s):\n%s",
+									quotedVal, s.bucket, res.Snapshot.ContextText)
+							}
+						} else {
+							if strings.Contains(res.Snapshot.ContextText, quotedVal) ||
+								strings.Contains(res.Snapshot.ContextText, quotedBucket) {
+								t.Fatalf("leaked excluded metric sample %s (%s):\n%s",
+									quotedVal, s.bucket, res.Snapshot.ContextText)
+							}
+						}
+					}
+					if m.Categories[4].CandidateItems != wantKeptCount ||
+						m.Categories[4].IncludedItems != wantKeptCount {
+						t.Fatalf("Cat5 candidate/included=%d/%d want %d/%d",
+							m.Categories[4].CandidateItems, m.Categories[4].IncludedItems,
+							wantKeptCount, wantKeptCount)
+					}
+				})
+			}
 		}
 	})
 }

@@ -31,6 +31,9 @@ const (
 	testMinContextBudgetBytes     = 4 << 10
 	testDefaultContextBudgetBytes = 24 << 10
 	testMaxContextBudgetBytes     = 1 << 20
+
+	// Real VictoriaTraces v0.13.0 HTTP 404 body for a missing trace.
+	testRealVictoriaTracesNotFoundBody = `{"data":[],"errors":[{"code":404,"msg":"trace not found"}],"limit": 0,"offset": 0,"total":0}`
 )
 
 var (
@@ -85,6 +88,8 @@ type snapshotTestBackend struct {
 	traceLogQueryCalls  atomic.Int64
 	metricsQueryCalls   atomic.Int64
 	eventsVisibleAfter  int64 // visibility wait testing
+	tracesVisibleAfter  int64 // visibility wait phase-2 testing
+	onTraceCall         func(callNum int64, w http.ResponseWriter, r *http.Request) bool
 	lastEventsQuery     string
 	lastEventsEndParam  string
 	lastTraceLogsEnd    string
@@ -334,7 +339,7 @@ func (b *snapshotTestBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 
 	case strings.HasPrefix(r.URL.Path, "/select/jaeger/api/traces/"):
 		b.queryCalls.Add(1)
-		b.traceQueryCalls.Add(1)
+		traceCallNum := b.traceQueryCalls.Add(1)
 		if r.Header.Get("AccountID") != "0" || r.Header.Get("ProjectID") == "" {
 			http.Error(w, "missing tenant header", http.StatusBadRequest)
 			return
@@ -345,6 +350,8 @@ func (b *snapshotTestBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		rawBody := b.rawTraceBody
 		rawStatus := b.rawTraceStatus
 		onQuery := b.onQuery
+		onTraceCall := b.onTraceCall
+		tracesVisibleAfter := b.tracesVisibleAfter
 		var found testTraceData
 		var ok bool
 		if byTrace := b.traces[r.Header.Get("ProjectID")]; byTrace != nil {
@@ -356,8 +363,18 @@ func (b *snapshotTestBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		if onQuery != nil {
 			onQuery("trace", r.URL.Path, r.URL.Query())
 		}
+		if onTraceCall != nil && onTraceCall(traceCallNum, w, r) {
+			return
+		}
 		if failErr != nil {
 			http.Error(w, failErr.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		if tracesVisibleAfter > 0 && traceCallNum < tracesVisibleAfter {
+			// Real VictoriaTraces v0.13.0 answers a missing trace with HTTP 404 JSON.
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(testRealVictoriaTracesNotFoundBody))
 			return
 		}
 		if rawBody != nil {
@@ -368,10 +385,10 @@ func (b *snapshotTestBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		if !ok {
-			// Real VictoriaTraces answers a missing trace with HTTP 404 JSON.
+			// Real VictoriaTraces v0.13.0 answers a missing trace with HTTP 404 JSON.
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"errors":[{"code":404,"msg":"trace not found"}]}`))
+			_, _ = w.Write([]byte(testRealVictoriaTracesNotFoundBody))
 			return
 		}
 		spansCopy := append([]testTraceSpan(nil), found.Spans...)

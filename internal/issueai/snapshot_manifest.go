@@ -115,6 +115,16 @@ const (
 	// Requiring endTime + 2us < cutoff guarantees no post-cutoff span leaks in.
 	snapshotSpanCutoffMargin = 2 * time.Microsecond
 
+	// snapshotMetricCutoffMargin is the fail-closed safety margin applied to
+	// VictoriaMetrics sample timestamps before comparing against
+	// context_cutoff_at. VictoriaMetrics floors ingested sample timestamps to
+	// whole milliseconds, so a stored timestamp t stands for a real instant in
+	// [t, t + 1 ms). Requiring t + 1 ms <= cutoff guarantees the real instant is
+	// strictly before cutoff, and clamping query_range end to the latest whole
+	// millisecond m with m + 1 ms <= cutoff prevents post-cutoff samples from
+	// being fetched.
+	snapshotMetricCutoffMargin = time.Millisecond
+
 	// snapshotTraceHeaderItems is the single trace summary header line emitted
 	// before trace span items in Category 2.
 	snapshotTraceHeaderItems = 1
