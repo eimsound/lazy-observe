@@ -142,9 +142,12 @@ type ContextSnapshotBuilderConfig struct {
 	Querier TelemetryQuerier
 
 	// VisibilityWait overrides the maximum pre-snapshot index visibility wait.
-	// nil defaults to DefaultSnapshotVisibilityWait (5s); a pointer to 0
-	// disables waiting; a negative duration is rejected by
-	// NewContextSnapshotBuilder.
+	// One shared bound covers both phases: phase 1 polls until an occurrence is
+	// visible before cutoff, and phase 2 (when that latest occurrence carries a
+	// valid trace ID) polls that exact trace until at least one span is visible
+	// or the trace store reports an outage. nil defaults to
+	// DefaultSnapshotVisibilityWait (5s); a pointer to 0 disables both phases; a
+	// negative duration is rejected by NewContextSnapshotBuilder.
 	VisibilityWait *time.Duration
 
 	// VisibilityPollInterval overrides the polling cadence inside the visibility
@@ -266,11 +269,14 @@ func NewContextSnapshotBuilder(cfg ContextSnapshotBuilderConfig) (*ContextSnapsh
 
 // EnsureContextSnapshot returns the immutable context snapshot for job,
 // reusing an existing persisted snapshot without querying telemetry again.
-// When no snapshot exists yet, it optionally waits up to VisibilityWait for
-// freshly ingested evidence to become visible, aggregates all five evidence
-// categories strictly before job.ContextCutoffAt (observed_at < cutoff), trims
-// deterministically to job.ContextBudgetBytes, cleans untrusted telemetry for
-// cross-dialect safety, and saves atomically under (owner, claimEpoch).
+// When no snapshot exists yet, it optionally waits up to one shared
+// VisibilityWait bound across two phases—first for an occurrence visible before
+// job.ContextCutoffAt, then (when that latest occurrence carries a valid trace
+// ID) for its exact trace to become visible—before aggregating all five
+// evidence categories strictly before job.ContextCutoffAt (observed_at <
+// cutoff), trimming deterministically to job.ContextBudgetBytes, cleaning
+// untrusted telemetry for cross-dialect safety, and saving atomically under
+// (owner, claimEpoch).
 //
 // Callers MUST check res.Outcome == meta.IssueAIFenceOutcomeOK before using
 // res.Snapshot. When SaveIssueAIContextSnapshot rejects the write due to
@@ -422,6 +428,15 @@ func validateSnapshotJobInput(job meta.IssueAIJob, owner string, claimEpoch int6
 	return nil
 }
 
+// waitForVisibleEvidence runs a bounded two-phase index visibility wait under
+// one shared deadline (b.visibilityWait). Phase 1 polls until an occurrence is
+// visible before cutoff. If that latest occurrence carries a valid trace ID and
+// time remains before the shared deadline, phase 2 polls only that exact trace
+// until at least one span is visible for it (regardless of span cutoff
+// filtering), the trace store reports an unavailable-source error, or the
+// shared deadline passes. A zero VisibilityWait skips both phases. Polling
+// never updates cleaning counters and returns an error only on caller context
+// cancellation or deadline expiry.
 func (b *ContextSnapshotBuilder) waitForVisibleEvidence(
 	ctx context.Context,
 	project meta.ProjectInfo,
@@ -432,16 +447,52 @@ func (b *ContextSnapshotBuilder) waitForVisibleEvidence(
 		return ctx.Err()
 	}
 	deadline := b.now().Add(b.visibilityWait)
+
+	// Phase 1: poll until at least one occurrence is visible before cutoff.
+	var latestEvents []Event
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		events, err := b.fetchBoundedEventsSingle(ctx, project, fingerprint, cutoff, 1, nil)
 		if err == nil && len(events) > 0 {
-			return nil
+			latestEvents = events
+			break
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
+		}
+		remaining := deadline.Sub(b.now())
+		if remaining <= 0 {
+			return nil
+		}
+		step := min(b.visibilityPoll, remaining)
+		if err := b.waiter.Wait(ctx, step); err != nil {
+			return err
+		}
+	}
+
+	// Phase 2: poll the visible latest occurrence's exact trace under the same
+	// shared deadline.
+	traceID, hasTrace := extractLatestEventTraceID(latestEvents)
+	if !hasTrace {
+		return nil
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if deadline.Sub(b.now()) <= 0 {
+			return nil
+		}
+		status := b.probeTraceVisibility(ctx, project, traceID)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		switch status {
+		case traceVisibilityVisible, traceVisibilityUnavailable:
+			return nil
+		case traceVisibilityNotYet:
 		}
 		remaining := deadline.Sub(b.now())
 		if remaining <= 0 {
@@ -906,6 +957,21 @@ func (b *ContextSnapshotBuilder) fetchBoundedEventsSingle(
 	return result, nil
 }
 
+func extractLatestEventTraceID(events []Event) (string, bool) {
+	if len(events) == 0 {
+		return "", false
+	}
+	latest := events[0].Event
+	if latest.Contexts == nil || latest.Contexts.Trace == nil {
+		return "", false
+	}
+	traceID := strings.TrimSpace(latest.Contexts.Trace.TraceID)
+	if traceID == "" || !query.ValidateTraceID(traceID) {
+		return "", false
+	}
+	return traceID, true
+}
+
 func (b *ContextSnapshotBuilder) collectTraceAndLogs(
 	ctx context.Context,
 	project meta.ProjectInfo,
@@ -914,19 +980,12 @@ func (b *ContextSnapshotBuilder) collectTraceAndLogs(
 	cleaning *ContextCleaningSummary,
 ) (categoryCandidates, error) {
 	cat := categoryCandidates{category: ContextCategoryTraceAndLogs}
-	if len(events) == 0 {
+	traceID, ok := extractLatestEventTraceID(events)
+	if !ok {
 		cat.noTrace = true
 		return cat, nil
 	}
 	latest := events[0].Event
-	traceID := ""
-	if latest.Contexts != nil && latest.Contexts.Trace != nil {
-		traceID = strings.TrimSpace(latest.Contexts.Trace.TraceID)
-	}
-	if traceID == "" || !query.ValidateTraceID(traceID) {
-		cat.noTrace = true
-		return cat, nil
-	}
 
 	spanItems, traceErr := b.fetchBoundedTraceSpans(ctx, project, traceID, cutoff, cleaning)
 	if traceErr != nil {
@@ -990,13 +1049,46 @@ func isTraceNotFoundError(err error) bool {
 	return entry.Code == http.StatusNotFound && strings.EqualFold(strings.TrimSpace(entry.Msg), "trace not found")
 }
 
-func (b *ContextSnapshotBuilder) fetchBoundedTraceSpans(
+type snapshotJaegerTrace struct {
+	TraceID   string `json:"traceID"`
+	Processes map[string]struct {
+		ServiceName string `json:"serviceName"`
+	} `json:"processes"`
+	Spans []struct {
+		SpanID        string `json:"spanID"`
+		OperationName string `json:"operationName"`
+		ProcessID     string `json:"processID"`
+		StartTime     int64  `json:"startTime"`
+		Duration      int64  `json:"duration"`
+		References    []struct {
+			RefType string `json:"refType"`
+			SpanID  string `json:"spanID"`
+		} `json:"references"`
+		Tags []struct {
+			Key   string `json:"key"`
+			Value any    `json:"value"`
+		} `json:"tags"`
+	} `json:"spans"`
+}
+
+type traceVisibilityState uint8
+
+const (
+	traceVisibilityNotYet traceVisibilityState = iota
+	traceVisibilityVisible
+	traceVisibilityUnavailable
+)
+
+func traceMatchesID(traceObj snapshotJaegerTrace, traceID string) bool {
+	return traceObj.TraceID == "" || strings.EqualFold(strings.TrimSpace(traceObj.TraceID), traceID)
+}
+
+func (b *ContextSnapshotBuilder) fetchJaegerTraces(
 	ctx context.Context,
 	project meta.ProjectInfo,
 	traceID string,
-	cutoff time.Time,
 	cleaning *ContextCleaningSummary,
-) ([]string, error) {
+) ([]snapshotJaegerTrace, error) {
 	body, err := b.querier.Query(
 		ctx,
 		project,
@@ -1009,27 +1101,6 @@ func (b *ContextSnapshotBuilder) fetchBoundedTraceSpans(
 			return nil, nil
 		}
 		return nil, err
-	}
-	type jaegerTrace struct {
-		TraceID   string `json:"traceID"`
-		Processes map[string]struct {
-			ServiceName string `json:"serviceName"`
-		} `json:"processes"`
-		Spans []struct {
-			SpanID        string `json:"spanID"`
-			OperationName string `json:"operationName"`
-			ProcessID     string `json:"processID"`
-			StartTime     int64  `json:"startTime"`
-			Duration      int64  `json:"duration"`
-			References    []struct {
-				RefType string `json:"refType"`
-				SpanID  string `json:"spanID"`
-			} `json:"references"`
-			Tags []struct {
-				Key   string `json:"key"`
-				Value any    `json:"value"`
-			} `json:"tags"`
-		} `json:"spans"`
 	}
 	var envelope struct {
 		Data   *json.RawMessage `json:"data"`
@@ -1057,10 +1128,47 @@ func (b *ContextSnapshotBuilder) fetchBoundedTraceSpans(
 	if envelope.Data == nil {
 		return nil, errors.New("trace response missing data field")
 	}
-	var traces []jaegerTrace
+	var traces []snapshotJaegerTrace
 	dataDec := json.NewDecoder(bytes.NewReader(*envelope.Data))
 	dataDec.UseNumber()
 	if err := dataDec.Decode(&traces); err != nil {
+		return nil, err
+	}
+	if len(traces) == 0 {
+		return nil, nil
+	}
+	return traces, nil
+}
+
+func (b *ContextSnapshotBuilder) probeTraceVisibility(
+	ctx context.Context,
+	project meta.ProjectInfo,
+	traceID string,
+) traceVisibilityState {
+	traces, err := b.fetchJaegerTraces(ctx, project, traceID, nil)
+	if err != nil {
+		return traceVisibilityUnavailable
+	}
+	for _, traceObj := range traces {
+		if !traceMatchesID(traceObj, traceID) {
+			continue
+		}
+		if len(traceObj.Spans) > 0 {
+			return traceVisibilityVisible
+		}
+	}
+	return traceVisibilityNotYet
+}
+
+func (b *ContextSnapshotBuilder) fetchBoundedTraceSpans(
+	ctx context.Context,
+	project meta.ProjectInfo,
+	traceID string,
+	cutoff time.Time,
+	cleaning *ContextCleaningSummary,
+) ([]string, error) {
+	traces, err := b.fetchJaegerTraces(ctx, project, traceID, cleaning)
+	if err != nil {
 		return nil, err
 	}
 	if len(traces) == 0 {
@@ -1078,7 +1186,7 @@ func (b *ContextSnapshotBuilder) fetchBoundedTraceSpans(
 	}
 	parsed := make([]parsedSpan, 0)
 	for _, traceObj := range traces {
-		if traceObj.TraceID != "" && !strings.EqualFold(strings.TrimSpace(traceObj.TraceID), traceID) {
+		if !traceMatchesID(traceObj, traceID) {
 			continue
 		}
 		for _, sp := range traceObj.Spans {
@@ -1484,13 +1592,12 @@ func (b *ContextSnapshotBuilder) collectRelatedMetrics(
 	cat := categoryCandidates{category: ContextCategoryRelatedMetrics}
 	start := anchor.UTC().Add(-DefaultSnapshotMetricsHalfWindow)
 	end := anchor.UTC().Add(DefaultSnapshotMetricsHalfWindow)
-	// Prometheus/VictoriaMetrics query_range treats end as inclusive and rounds
-	// end to the nearest millisecond, so clamp to the latest whole millisecond
-	// strictly before cutoff (observed_at < cutoff).
-	maxEnd := cutoff.UTC().Truncate(time.Millisecond)
-	if !maxEnd.Before(cutoff.UTC()) {
-		maxEnd = maxEnd.Add(-time.Millisecond)
-	}
+	// VictoriaMetrics floors ingested sample timestamps to whole milliseconds
+	// and query_range treats end as inclusive (rounding end to nearest ms).
+	// Because a stored sample timestamp t stands for a real instant in
+	// [t, t + 1 ms), fail closed by clamping end to the latest whole
+	// millisecond m with m + snapshotMetricCutoffMargin <= cutoff.
+	maxEnd := cutoff.UTC().Add(-snapshotMetricCutoffMargin).Truncate(time.Millisecond)
 	if end.After(maxEnd) {
 		end = maxEnd
 	}
@@ -1603,7 +1710,7 @@ func parseBoundedMetricSeries(
 				continue
 			}
 			ts, ok := parseMetricTimestamp(pair[0])
-			if !ok || !ts.Before(cutoff) {
+			if !ok || ts.Add(snapshotMetricCutoffMargin).After(cutoff) {
 				continue
 			}
 			valStr, ok := parseMetricValue(pair[1])
