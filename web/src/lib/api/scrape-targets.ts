@@ -2,10 +2,12 @@ import { apiGet, apiSend, IS_MOCK, API_ROOT } from "./client";
 import {
   normalizeScrapeTargetListResponse,
   normalizeScrapeTargetResponse,
+  normalizeTargetHealthBatchResponse,
   normalizeTargetHealthResponse,
   type ScrapeTarget,
   type ScrapeTargetInput,
   type TargetHealth,
+  type TargetHealthBatchItem,
 } from "./scrape-target-contract";
 
 // Mock data is only for VITE_MOCK builds; load it lazily so it never ships with real chunks.
@@ -15,13 +17,15 @@ export type {
   ScrapeTarget,
   ScrapeTargetInput,
   TargetHealth,
+  TargetHealthBatchItem,
   TargetHealthStatus,
 } from "./scrape-target-contract";
 
 /**
  * vmagent scrape-target management API. Endpoints under /api:
  *   /api/scrape-targets                CRUD
- *   GET /api/scrape-targets/:id/health -> { status, last_scrape_at, scrape_job }
+ *   GET /api/scrape-targets/health     -> { items: [{ target_id, status, last_scrape_at, scrape_job, last_error? }] }
+ *   GET /api/scrape-targets/:id/health -> { status, last_scrape_at, scrape_job, last_error? }
  * In VITE_MOCK mode an in-memory store backs every operation so the whole
  * surface is interactive offline.
  */
@@ -67,6 +71,16 @@ export async function deleteScrapeTarget(id: string, project?: string): Promise<
     return delay(undefined);
   }
   await apiSend<void>("DELETE", `/scrape-targets/${id}`, undefined, { base: API_ROOT, project });
+}
+
+export async function listTargetHealth(
+  signal?: AbortSignal,
+  project?: string,
+): Promise<TargetHealthBatchItem[]> {
+  if (IS_MOCK) return delay((await loadMockInfra()).mockTargetHealthBatch(), 150);
+  return normalizeTargetHealthBatchResponse(
+    await apiGet<unknown>("/scrape-targets/health", { base: API_ROOT, signal, project }),
+  );
 }
 
 export async function getTargetHealth(

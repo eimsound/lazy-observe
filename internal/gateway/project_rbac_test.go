@@ -174,6 +174,7 @@ func TestUnassignedUserProjectIsolationAndReadOnlyEndpoints(t *testing.T) {
 		{http.MethodGet, "/api/v1/performance/vitals", ""},
 		{http.MethodGet, "/api/hosts", ""},
 		{http.MethodGet, "/api/scrape-targets", ""},
+		{http.MethodGet, "/api/scrape-targets/health", ""},
 		{http.MethodGet, "/api/alerts", ""},
 		{http.MethodGet, "/api/channels", ""},
 		{http.MethodPost, "/api/ai/assistant/query", `{"question":"q"}`},

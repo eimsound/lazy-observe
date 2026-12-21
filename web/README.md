@@ -272,7 +272,7 @@ web/
 
 - **主机页（`hosts-page.tsx`，`/infrastructure/hosts`）**：调用 `GET /api/hosts` 渲染主机卡片网格。每张卡片显示 `hostname`、up/down/unknown 状态点、`instance`、CPU 核数、按 load/核分档着色的负载，以及内存和磁盘使用率条形微图；后端暂无样本时字段为 `null`，界面显示 `—`。点击卡片进入主机详情。
 - **主机详情（`host-detail-page.tsx`，`/infrastructure/hosts/$instance`）**：展示主机基本信息与 CPU、内存、磁盘、网络、负载 5 张指标图。图表直接调用 `queryRange` 和 `TimeSeriesChart`，通过 `useTimeWindow("1h")` 使用最近 1 小时窗口与 30 秒步长（3600 秒 / 120 个采样点）。
-- **抓取目标（`scrape-targets-page.tsx`，`/infrastructure/scrape-targets`）**：`/api/scrape-targets` CRUD 与 `GET /:id/health`。表格展示名称、URL、抓取间隔、按需加载的健康状态点（启用目标按 `staleTime: 60_000` 缓存且无定时轮询，附 `last_scrape_at` 相对时间，可通过顶部刷新按钮失效重拉）和行内 `enabled` 开关。新建与编辑弹窗使用 `new URL()` 校验 http(s) 协议。写操作按 `hasCapability(role, "scrape:write")`（`admin` / `member`）控制，viewer 为只读（禁用新建按钮并附只读提示）。
+- **抓取目标（`scrape-targets-page.tsx`，`/infrastructure/scrape-targets`）**：`/api/scrape-targets` CRUD 与 `GET /api/scrape-targets/health` 批量健康查询。表格展示名称、URL、抓取间隔、单次批量拉取的健康状态点（仅在存在启用目标时请求，按 `staleTime: 60_000` 缓存且无定时轮询，附 `last_scrape_at` 相对时间；非 `up` 且启用目标存在 `last_error` 时展示截断错误与可聚焦提示框，可通过顶部刷新按钮失效重拉）和行内 `enabled` 开关。新建与编辑弹窗使用 `new URL()` 校验 http(s) 协议。写操作按 `hasCapability(role, "scrape:write")`（`admin` / `member`）控制，viewer 为只读（禁用新建按钮并附只读提示）。
 
 ## 项目告警设置（`/alerts/settings`）
 

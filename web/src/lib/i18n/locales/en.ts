@@ -1422,6 +1422,14 @@ export const en: typeof zh = {
     status_up: "Up",
     status_down: "Down",
     status_unknown: "Unknown",
+    lastErrorLabel: "Last scrape error",
+    lastErrorAria: "Last scrape error: {{error}}",
+    healthLoadErrorTitle: "Failed to load target health",
+    healthLoadErrorDesc:
+      "Health statuses could not be loaded and are currently shown as Unknown. Target management remains available.",
+    healthStaleTitle: "Showing the last loaded health statuses",
+    healthStaleDesc:
+      "Refreshing target health failed, so the displayed statuses and errors may be stale.",
     empty: "No scrape targets",
     emptyDesc: "No scrape targets configured yet — create one from the top right.",
     deleteConfirm: "Delete target “{{name}}”?",
