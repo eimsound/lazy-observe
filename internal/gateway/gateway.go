@@ -1352,6 +1352,12 @@ func (g *Gateway) registerSessionAPI() {
 	)
 	g.route(
 		fiber.MethodGet,
+		"/api/scrape-targets/health",
+		routePolicy{auth: authUser, projectScope: true},
+		g.scrapeTargetsHealth,
+	)
+	g.route(
+		fiber.MethodGet,
 		"/api/scrape-targets/:id",
 		routePolicy{auth: authUser, projectScope: true},
 		g.getScrapeTarget,

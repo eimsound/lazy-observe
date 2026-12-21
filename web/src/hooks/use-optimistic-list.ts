@@ -23,6 +23,7 @@ export interface OptimisticListContext<TData> {
   hasPrevious: boolean;
   targetQueryKey: QueryKey;
   targetInvalidateKey: QueryKey;
+  targetExtraInvalidateKeys: readonly QueryKey[];
 }
 
 export interface UseOptimisticListOptions<TData, TVariables, TResult = unknown> {
@@ -30,6 +31,8 @@ export interface UseOptimisticListOptions<TData, TVariables, TResult = unknown> 
   queryKey: QueryKey;
   /** Broader prefix key invalidated on settle (defaults to `queryKey`). */
   invalidateKey?: QueryKey;
+  /** Additional query keys snapshotted on mutate and invalidated on settle. */
+  extraInvalidateKeys?: readonly QueryKey[];
   /** Performs the backend mutation. */
   mutationFn: (variables: TVariables) => Promise<TResult>;
   /** Produces the next cached value synchronously before the request settles. */
@@ -51,10 +54,12 @@ export function createOptimisticListHandlers<TData, TVariables, TResult = unknow
 ) {
   return {
     onMutate: (variables: TVariables): OptimisticListContext<TData> => {
-      const { queryKey, invalidateKey, optimisticUpdate, onErrorMessage } = getOptions();
+      const { queryKey, invalidateKey, extraInvalidateKeys, optimisticUpdate, onErrorMessage } =
+        getOptions();
       onErrorMessage?.(null);
       const targetQueryKey = queryKey;
       const targetInvalidateKey = invalidateKey ?? queryKey;
+      const targetExtraInvalidateKeys = extraInvalidateKeys ? [...extraInvalidateKeys] : [];
       const previous = queryClient.getQueryData<TData>(targetQueryKey);
       const hasPrevious = previous !== undefined;
       queryClient.setQueryData<TData>(targetQueryKey, (old) =>
@@ -65,6 +70,7 @@ export function createOptimisticListHandlers<TData, TVariables, TResult = unknow
         hasPrevious,
         targetQueryKey,
         targetInvalidateKey,
+        targetExtraInvalidateKeys,
       };
     },
     onError: (
@@ -78,16 +84,26 @@ export function createOptimisticListHandlers<TData, TVariables, TResult = unknow
       }
       onErrorMessage?.(formatErrorMessage(err, fallbackError));
     },
-    onSettled: (
+    onSettled: async (
       _data: TResult | undefined,
       _err: unknown,
       _variables: TVariables,
       context: OptimisticListContext<TData> | undefined,
     ) => {
-      const { queryKey, invalidateKey } = getOptions();
-      return queryClient.invalidateQueries({
-        queryKey: context?.targetInvalidateKey ?? invalidateKey ?? queryKey,
-      });
+      const { queryKey, invalidateKey, extraInvalidateKeys } = getOptions();
+      const primaryKey = context?.targetInvalidateKey ?? invalidateKey ?? queryKey;
+      const extras = context?.targetExtraInvalidateKeys ?? extraInvalidateKeys ?? [];
+      if (extras.length === 0) {
+        await queryClient.invalidateQueries({ queryKey: primaryKey });
+        return;
+      }
+      await Promise.all(
+        extras.map((key) => queryClient.cancelQueries({ queryKey: key })),
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: primaryKey }),
+        ...extras.map((key) => queryClient.invalidateQueries({ queryKey: key })),
+      ]);
     },
   };
 }
@@ -100,6 +116,7 @@ export function createOptimisticListHandlers<TData, TVariables, TResult = unknow
 export function useOptimisticList<TData, TVariables, TResult = unknown>({
   queryKey,
   invalidateKey,
+  extraInvalidateKeys,
   mutationFn,
   optimisticUpdate,
   onErrorMessage,
@@ -116,6 +133,7 @@ export function useOptimisticList<TData, TVariables, TResult = unknown>({
     () => ({
       queryKey,
       invalidateKey,
+      extraInvalidateKeys,
       optimisticUpdate,
       onErrorMessage,
       fallbackError,

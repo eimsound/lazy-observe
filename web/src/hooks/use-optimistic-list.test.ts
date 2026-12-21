@@ -91,3 +91,61 @@ test("createOptimisticListHandlers rolls back and invalidates the snapshotted pr
   assert.deepEqual(invalidated, [["issues", "alpha"]]);
   assert.deepEqual(errors, [null, "conflict"]);
 });
+
+test("createOptimisticListHandlers cancels and then invalidates snapshotted extraInvalidateKeys on settle across project switch", async () => {
+  const queryClient = new QueryClient();
+  const alphaTargetsKey = ["scrape-targets", "alpha"] as const;
+  const alphaHealthKey = ["scrape-targets-health", "alpha"] as const;
+  const alphaInitial = [{ id: "1", enabled: true }];
+  queryClient.setQueryData(alphaTargetsKey, alphaInitial);
+
+  const events: string[] = [];
+  const cancelled: unknown[] = [];
+  const invalidated: unknown[] = [];
+  let releaseCancel: (() => void) | undefined;
+  const cancelGate = new Promise<void>((resolve) => {
+    releaseCancel = resolve;
+  });
+
+  const origCancel = queryClient.cancelQueries.bind(queryClient);
+  queryClient.cancelQueries = ((filters: { queryKey?: unknown }) => {
+    events.push("cancel");
+    cancelled.push(filters?.queryKey);
+    return origCancel(filters as Parameters<typeof origCancel>[0]).then(() => cancelGate);
+  }) as typeof queryClient.cancelQueries;
+
+  const origInvalidate = queryClient.invalidateQueries.bind(queryClient);
+  queryClient.invalidateQueries = ((filters: { queryKey?: unknown }) => {
+    events.push("invalidate");
+    invalidated.push(filters?.queryKey);
+    return origInvalidate(filters as Parameters<typeof origInvalidate>[0]);
+  }) as typeof queryClient.invalidateQueries;
+
+  let activeProject = "alpha";
+  const handlers = createOptimisticListHandlers<
+    typeof alphaInitial,
+    { id: string }
+  >(queryClient, () => ({
+    queryKey: ["scrape-targets", activeProject],
+    extraInvalidateKeys: [["scrape-targets-health", activeProject]],
+    optimisticUpdate: (old, { id }) =>
+      old.map((item) => (item.id === id ? { ...item, enabled: !item.enabled } : item)),
+    fallbackError: "save failed",
+  }));
+
+  const context = handlers.onMutate({ id: "1" });
+  activeProject = "beta";
+  const settledPromise = handlers.onSettled(undefined, null, { id: "1" }, context);
+
+  // cancelQueries must run synchronously on the snapshotted key before any invalidation.
+  assert.deepEqual(cancelled, [alphaHealthKey]);
+  assert.deepEqual(invalidated, []);
+  await Promise.resolve();
+  assert.deepEqual(invalidated, []);
+
+  releaseCancel?.();
+  await settledPromise;
+
+  assert.deepEqual(events, ["cancel", "invalidate", "invalidate"]);
+  assert.deepEqual(invalidated, [alphaTargetsKey, alphaHealthKey]);
+});

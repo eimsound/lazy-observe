@@ -46,6 +46,8 @@ func TestProjectTokenCannotQuery(t *testing.T) {
 		{http.MethodGet, "/api/alerts"},
 		{http.MethodGet, "/api/hosts"},
 		{http.MethodGet, "/api/scrape-targets"},
+		{http.MethodGet, "/api/scrape-targets/health"},
+		{http.MethodGet, "/api/scrape-targets/1/health"},
 		{http.MethodGet, "/api/projects"},
 		{http.MethodGet, "/api/auth/me"},
 		{http.MethodGet, "/api/audit"},

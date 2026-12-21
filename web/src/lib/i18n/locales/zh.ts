@@ -1402,6 +1402,13 @@ export const zh = {
     status_up: "在线",
     status_down: "离线",
     status_unknown: "未知",
+    lastErrorLabel: "最近抓取错误",
+    lastErrorAria: "最近抓取错误：{{error}}",
+    healthLoadErrorTitle: "抓取目标健康状态加载失败",
+    healthLoadErrorDesc:
+      "暂时无法获取各目标的健康状态，当前显示为“未知”；目标列表与管理操作仍可正常使用。",
+    healthStaleTitle: "正在显示上次成功获取的健康状态",
+    healthStaleDesc: "刷新健康状态失败，当前展示的状态与最近抓取错误可能已过期。",
     empty: "暂无抓取目标",
     emptyDesc: "尚未配置任何抓取目标，点击右上角新建。",
     deleteConfirm: "确认删除目标 “{{name}}”？",

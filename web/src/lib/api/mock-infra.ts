@@ -3,6 +3,7 @@ import type {
   ScrapeTarget,
   ScrapeTargetInput,
   TargetHealth,
+  TargetHealthBatchItem,
 } from "./scrape-targets";
 import type { AlertConfig } from "./alert-config";
 import { hexId } from "./mock-random";
@@ -128,23 +129,39 @@ export function deleteMockTarget(id: string): void {
   if (idx >= 0) mockScrapeTargets.splice(idx, 1);
 }
 
+const MOCK_DOWN_LAST_ERROR = "outbound target address is blocked by policy";
+
 /**
  * Derive a stable health for a target: disabled -> unknown (never scraped);
- * otherwise up, except a deterministic subset (by id hash) that reports down so
- * the down state is exercised. last_scrape_at is a few seconds ago for scraped
- * targets.
+ * otherwise up, except the seeded mysql exporter (and a deterministic subset
+ * by id hash) that reports down with a realistic sanitized egress error.
  */
 export function mockTargetHealth(id: string): TargetHealth {
   const target = mockScrapeTargets.find((t) => t.id === id);
   if (!target || !target.enabled) {
     return { status: "unknown", last_scrape_at: null, scrape_job: `scrape-${id}` };
   }
-  const down = parseInt(hexId(id, 4), 16) % 5 === 0;
+  const down = id === "tgt_mysql_primary" || parseInt(hexId(id, 4), 16) % 5 === 0;
+  if (down) {
+    return {
+      status: "down",
+      last_scrape_at: ago(120),
+      scrape_job: `scrape-${id}`,
+      last_error: MOCK_DOWN_LAST_ERROR,
+    };
+  }
   return {
-    status: down ? "down" : "up",
-    last_scrape_at: ago(down ? 120 : 8),
+    status: "up",
+    last_scrape_at: ago(8),
     scrape_job: `scrape-${id}`,
   };
+}
+
+export function mockTargetHealthBatch(): TargetHealthBatchItem[] {
+  return mockScrapeTargets.map((target) => ({
+    target_id: target.id,
+    ...mockTargetHealth(target.id),
+  }));
 }
 
 // ── project alert config ─────────────────────────────────────────────────────

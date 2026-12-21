@@ -1,16 +1,16 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { Loader2, Pencil, Plus, RefreshCw, Target, Trash2 } from "lucide-react";
 import {
   listScrapeTargets,
   createScrapeTarget,
   updateScrapeTarget,
   deleteScrapeTarget,
-  getTargetHealth,
+  listTargetHealth,
   type ScrapeTarget,
   type ScrapeTargetInput,
-  type TargetHealthStatus,
+  type TargetHealthBatchItem,
 } from "@/lib/api/scrape-targets";
 import { useEffectiveRole } from "@/lib/auth/use-effective-role";
 import { hasCapability } from "@/lib/auth/permissions";
@@ -48,12 +48,8 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { queryViewState } from "./query-view-state";
-
-const STATUS_DOT: Record<TargetHealthStatus, string> = {
-  up: "bg-vital-good",
-  down: "bg-vital-poor",
-  unknown: "bg-muted-foreground/50",
-};
+import { resolveTargetHealthView } from "./scrape-target-health";
+import { ScrapeTargetHealthCell } from "./scrape-target-health-cell";
 
 function isValidUrl(url: string): boolean {
   try {
@@ -62,6 +58,16 @@ function isValidUrl(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+async function invalidateTargetsAndHealth(queryClient: QueryClient, project: string) {
+  const targetsKey = projectQueryKey(project, ["scrape-targets"]);
+  const healthKey = projectQueryKey(project, ["scrape-targets-health"]);
+  await queryClient.cancelQueries({ queryKey: healthKey });
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: targetsKey }),
+    queryClient.invalidateQueries({ queryKey: healthKey }),
+  ]);
 }
 
 export function ScrapeTargetsPage() {
@@ -83,8 +89,16 @@ export function ScrapeTargetsPage() {
   const [toggleError, setToggleError] = useState<string | null>(null);
 
   const targetsQueryKey = projectQueryKey(project, ["scrape-targets"]);
+  const healthQueryKey = projectQueryKey(project, ["scrape-targets-health"]);
+  const rows = targets.data ?? [];
+  const hasEnabledTargets = useMemo(
+    () => targets.data?.some((row) => row.enabled) ?? false,
+    [targets.data],
+  );
+
   const toggle = useOptimisticList<ScrapeTarget[], ScrapeTarget, ScrapeTarget>({
     queryKey: targetsQueryKey,
+    extraInvalidateKeys: [healthQueryKey],
     mutationFn: (target: ScrapeTarget) => {
       const { id, ...rest } = target;
       return updateScrapeTarget(id, { ...rest, enabled: !target.enabled }, project);
@@ -95,12 +109,33 @@ export function ScrapeTargetsPage() {
     fallbackError: t("scrapeTargets.saveError"),
   });
 
+  const targetHealth = useProjectQuery({
+    queryKey: ["scrape-targets-health"],
+    queryFn: ({ signal, project: activeProject }) => listTargetHealth(signal, activeProject),
+    enabled: hasEnabledTargets && !toggle.isPending,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+
+  const healthById = useMemo(() => {
+    const map = new Map<string, TargetHealthBatchItem>();
+    for (const item of targetHealth.data ?? []) {
+      map.set(item.target_id, item);
+    }
+    return map;
+  }, [targetHealth.data]);
+
+  const showHealthErrorNotice =
+    targets.data !== undefined && hasEnabledTargets && targetHealth.isError;
+  const isHealthInitialError = targetHealth.data === undefined;
+
   function refreshAll() {
     void queryClient.invalidateQueries({ queryKey: targetsQueryKey });
-    void queryClient.invalidateQueries({ queryKey: projectQueryKey(project, ["target-health"]) });
+    void queryClient.invalidateQueries({ queryKey: healthQueryKey });
   }
 
-  const rows = targets.data ?? [];
+  const isRefreshing = targets.isFetching || targetHealth.isFetching;
   const viewState = queryViewState({
     hasData: targets.data !== undefined,
     isLoading: targets.isLoading,
@@ -111,8 +146,8 @@ export function ScrapeTargetsPage() {
   return (
     <PageContainer>
       <PageActions>
-        <Button variant="outline" size="sm" onClick={refreshAll} disabled={targets.isFetching}>
-          {targets.isFetching ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+        <Button variant="outline" size="sm" onClick={refreshAll} disabled={isRefreshing}>
+          {isRefreshing ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
           {t("common.refresh")}
         </Button>
         {canManage ? (
@@ -151,6 +186,25 @@ export function ScrapeTargetsPage() {
         <QueryStaleNotice
           isRetrying={targets.isFetching}
           onRetry={() => void targets.refetch()}
+        />
+      )}
+
+      {showHealthErrorNotice && (
+        <QueryStaleNotice
+          testId="scrape-targets-health-notice"
+          variant={isHealthInitialError ? "error" : "warning"}
+          title={t(
+            isHealthInitialError
+              ? "scrapeTargets.healthLoadErrorTitle"
+              : "scrapeTargets.healthStaleTitle",
+          )}
+          description={t(
+            isHealthInitialError
+              ? "scrapeTargets.healthLoadErrorDesc"
+              : "scrapeTargets.healthStaleDesc",
+          )}
+          isRetrying={targetHealth.isFetching}
+          onRetry={() => void targetHealth.refetch()}
         />
       )}
 
@@ -206,7 +260,7 @@ export function ScrapeTargetsPage() {
                         )}
                       </td>
                       <td className="px-4 py-3">
-                        <HealthCell target={target} />
+                        <HealthCell target={target} health={healthById.get(target.id)} />
                       </td>
                       <td className="hidden px-4 py-3 font-mono text-xs text-muted-foreground md:table-cell">
                         {target.interval}
@@ -271,7 +325,7 @@ export function ScrapeTargetsPage() {
           confirmLabel={t("scrapeTargets.deleteTarget")}
           onConfirm={async () => {
             await deleteScrapeTarget(deleting.id, project);
-            void queryClient.invalidateQueries({ queryKey: targetsQueryKey });
+            void invalidateTargetsAndHealth(queryClient, project);
             setDeleting(null);
           }}
         />
@@ -280,32 +334,32 @@ export function ScrapeTargetsPage() {
   );
 }
 
-function HealthCell({ target }: { target: ScrapeTarget }) {
+function HealthCell({
+  target,
+  health,
+}: {
+  target: ScrapeTarget;
+  health?: TargetHealthBatchItem;
+}) {
   const { t, i18n } = useTranslation();
-  const health = useProjectQuery({
-    queryKey: ["target-health", target.id, target.enabled, target.url],
-    queryFn: ({ signal, project }) => getTargetHealth(target.id, signal, project),
-    enabled: target.enabled,
-    staleTime: 60_000,
-    refetchOnWindowFocus: false,
-    retry: false,
-  });
-
-  const status: TargetHealthStatus = target.enabled ? (health.data?.status ?? "unknown") : "unknown";
-  const lastScrape = target.enabled ? health.data?.last_scrape_at : undefined;
+  const view = resolveTargetHealthView(target, health);
+  const lastScrapeText = view.lastScrapeAt
+    ? formatRelativeTime(dayjs(view.lastScrapeAt).valueOf(), i18n.language)
+    : undefined;
 
   return (
-    <div className="flex items-center gap-2">
-      <span className={cn("size-2.5 shrink-0 rounded-full", STATUS_DOT[status])} aria-hidden="true" />
-      <div className="flex flex-col">
-        <span className="text-xs font-medium">{t(`scrapeTargets.status_${status}`)}</span>
-        {lastScrape && (
-          <span className="text-[11px] text-muted-foreground">
-            {formatRelativeTime(dayjs(lastScrape).valueOf(), i18n.language)}
-          </span>
-        )}
-      </div>
-    </div>
+    <ScrapeTargetHealthCell
+      status={view.status}
+      statusLabel={t(`scrapeTargets.status_${view.status}`)}
+      lastScrapeText={lastScrapeText}
+      lastError={view.lastError}
+      lastErrorLabel={t("scrapeTargets.lastErrorLabel")}
+      lastErrorAria={
+        view.lastError
+          ? t("scrapeTargets.lastErrorAria", { error: view.lastError })
+          : undefined
+      }
+    />
   );
 }
 
@@ -348,7 +402,7 @@ function TargetFormDialog({
         ? updateScrapeTarget(editing.id, input, project)
         : createScrapeTarget(input, project),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: projectQueryKey(project, ["scrape-targets"]) });
+      void invalidateTargetsAndHealth(queryClient, project);
       onOpenChange(false);
     },
     onError: (e) => setError((e as Error).message || t("scrapeTargets.saveError")),

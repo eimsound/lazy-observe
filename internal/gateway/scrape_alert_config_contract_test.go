@@ -118,6 +118,92 @@ func TestScrapeTargetHTTPContract(t *testing.T) {
 	if _, exists := health["last_scrape"]; exists {
 		t.Fatalf("legacy last_scrape leaked into response: %#v", health)
 	}
+
+	status, raw = request(http.MethodGet, "/api/scrape-targets/health", "")
+	batchEnv, ok := raw.(map[string]any)
+	if status != http.StatusOK || !ok {
+		t.Fatalf("batch health status=%d response=%#v", status, raw)
+	}
+	items, ok := batchEnv["items"].([]any)
+	if !ok || len(items) != 1 {
+		t.Fatalf("batch health items=%#v", batchEnv["items"])
+	}
+	disabledItem, ok := items[0].(map[string]any)
+	if !ok || disabledItem["target_id"] != float64(mustAtoi(t, id)) ||
+		disabledItem["status"] != "unknown" ||
+		disabledItem["last_scrape_at"] != nil ||
+		disabledItem["scrape_job"] != "scrape-"+id {
+		t.Fatalf("disabled batch health item=%#v", disabledItem)
+	}
+	if _, exists := disabledItem["last_error"]; exists {
+		t.Fatalf("disabled batch health item must omit last_error: %#v", disabledItem)
+	}
+	if _, exists := disabledItem["last_scrape"]; exists {
+		t.Fatalf("legacy last_scrape leaked into batch health item: %#v", disabledItem)
+	}
+
+	status, raw = request(http.MethodPatch, "/api/scrape-targets/"+id, `{"enabled":true}`)
+	if status != http.StatusOK || requireScrapeTargetContract(t, raw)["enabled"] != true {
+		t.Fatalf("re-enable patch status=%d response=%#v", status, raw)
+	}
+	job := "scrape-" + id
+	enabledMetrics := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Query().Get("query"), "timestamp(") {
+			fmt.Fprintf(
+				w,
+				`{"status":"success","data":{"resultType":"vector","result":[{"metric":{"scrape_job":%q},"value":[1752762010,"1752762000.25"]}]}}`,
+				job,
+			)
+			return
+		}
+		fmt.Fprintf(
+			w,
+			`{"status":"success","data":{"resultType":"vector","result":[{"metric":{"scrape_job":%q},"value":[1752762010,"1"]}]}}`,
+			job,
+		)
+	}))
+	defer enabledMetrics.Close()
+	enabledApp := newMetadataTestGateway(
+		store,
+		Config{Tokens: store, Store: store, Scrapes: service, Metrics: enabledMetrics.URL},
+	).App()
+	enabledReq := httptest.NewRequest(http.MethodGet, "/api/scrape-targets/health", nil)
+	enabledReq.AddCookie(member)
+	enabledResp, err := enabledApp.Test(enabledReq, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer enabledResp.Body.Close()
+	var enabledBatch map[string]any
+	if err := json.NewDecoder(enabledResp.Body).Decode(&enabledBatch); err != nil {
+		t.Fatal(err)
+	}
+	enabledItems, ok := enabledBatch["items"].([]any)
+	if enabledResp.StatusCode != http.StatusOK || !ok || len(enabledItems) != 1 {
+		t.Fatalf("enabled batch health status=%d body=%#v", enabledResp.StatusCode, enabledBatch)
+	}
+	enabledItem, ok := enabledItems[0].(map[string]any)
+	if !ok || enabledItem["target_id"] != float64(mustAtoi(t, id)) ||
+		enabledItem["status"] != "up" ||
+		enabledItem["last_scrape_at"] != "2025-07-17T14:20:00.25Z" ||
+		enabledItem["scrape_job"] != job {
+		t.Fatalf("enabled batch health item=%#v", enabledItem)
+	}
+	if _, exists := enabledItem["last_error"]; exists {
+		t.Fatalf("up batch health item must omit last_error: %#v", enabledItem)
+	}
+	if _, exists := enabledItem["last_scrape"]; exists {
+		t.Fatalf("legacy last_scrape leaked into enabled batch health item: %#v", enabledItem)
+	}
+}
+
+func mustAtoi(t *testing.T, s string) int {
+	t.Helper()
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		t.Fatalf("atoi(%q): %v", s, err)
+	}
+	return n
 }
 
 func requireScrapeTargetContract(t *testing.T, raw any) map[string]any {
