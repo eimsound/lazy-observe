@@ -2,9 +2,11 @@ package gateway
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -97,27 +99,422 @@ func isBrowserDocumentNavigation(c fiber.Ctx) bool {
 	if mode := strings.TrimSpace(c.Get("Sec-Fetch-Mode")); mode != "" && !strings.EqualFold(mode, "navigate") {
 		return false
 	}
-	if !acceptHeaderListsHTML(c) {
+	accept := joinedAcceptHeader(c)
+	if !acceptHeaderListsHTML(accept) {
 		return false
 	}
-	return c.Accepts(selfmetrics.ContentType, fiber.MIMETextHTMLCharsetUTF8) == fiber.MIMETextHTMLCharsetUTF8
+	return negotiateAcceptOffer(accept, metricsNegotiationOffers) == fiber.MIMETextHTMLCharsetUTF8
 }
 
-// acceptHeaderListsHTML reports whether any Accept header line explicitly lists
-// a text/html media range (not merely matched by */* or text/*).
-func acceptHeaderListsHTML(c fiber.Ctx) bool {
-	for _, raw := range c.Request().Header.PeekAll(fiber.HeaderAccept) {
-		s := string(raw)
-		for len(s) > 0 {
-			var elem string
-			elem, s = nextAcceptElement(s)
-			mediaType, _, _ := strings.Cut(elem, ";")
-			if strings.EqualFold(strings.TrimSpace(mediaType), fiber.MIMETextHTML) {
-				return true
+const (
+	acceptSpecificityNone        = 0
+	acceptSpecificityAny         = 1 // "*/*"
+	acceptSpecificityTypeAny     = 2 // "type/*"
+	acceptSpecificityTypeSubtype = 3 // "type/subtype"
+)
+
+type acceptSpecificity struct {
+	coarse int
+	params int
+}
+
+func (s acceptSpecificity) compare(other acceptSpecificity) int {
+	return cmp.Or(cmp.Compare(s.coarse, other.coarse), cmp.Compare(s.params, other.params))
+}
+
+type acceptMediaOffer struct {
+	raw     string
+	typ     string
+	subtype string
+	params  map[string]string
+}
+
+type acceptMediaRange struct {
+	typ     string
+	subtype string
+	coarse  int
+	quality float64
+	order   int
+	params  map[string]string
+}
+
+// metricsNegotiationOffers defines the /metrics offers in server priority order
+// using the canonical media type constants directly.
+var metricsNegotiationOffers = []acceptMediaOffer{
+	parseAcceptOffer(selfmetrics.ContentType),
+	parseAcceptOffer(fiber.MIMETextHTMLCharsetUTF8),
+}
+
+// joinedAcceptHeader copies all Accept header lines into an immutable Go string
+// joined with commas per RFC 9110 §5.3 so negotiation never aliases fasthttp's
+// pooled request header buffers.
+func joinedAcceptHeader(c fiber.Ctx) string {
+	rawLines := c.Request().Header.PeekAll(fiber.HeaderAccept)
+	switch len(rawLines) {
+	case 0:
+		return ""
+	case 1:
+		return string(rawLines[0])
+	default:
+		total := len(rawLines) - 1
+		for _, line := range rawLines {
+			total += len(line)
+		}
+		var b strings.Builder
+		b.Grow(total)
+		for i, line := range rawLines {
+			if i > 0 {
+				b.WriteByte(',')
 			}
+			b.Write(line)
+		}
+		return b.String()
+	}
+}
+
+// acceptHeaderListsHTML reports whether an Accept header value explicitly lists
+// a text/html media range (not merely matched by */* or text/*).
+func acceptHeaderListsHTML(acceptHeader string) bool {
+	s := acceptHeader
+	for len(s) > 0 {
+		var elem string
+		elem, s = nextAcceptElement(s)
+		mediaType, _, _ := strings.Cut(elem, ";")
+		if strings.EqualFold(strings.TrimSpace(mediaType), fiber.MIMETextHTML) {
+			return true
 		}
 	}
 	return false
+}
+
+func parseAcceptOffer(raw string) acceptMediaOffer {
+	mediaType, rawParams, hasParams := strings.Cut(raw, ";")
+	typ, subtype, _ := strings.Cut(strings.TrimSpace(mediaType), "/")
+	offer := acceptMediaOffer{
+		raw:     raw,
+		typ:     strings.ToLower(typ),
+		subtype: strings.ToLower(subtype),
+	}
+	if hasParams {
+		params, _, _ := parseAcceptParams(rawParams)
+		offer.params = params
+	}
+	return offer
+}
+
+// negotiateAcceptOffer selects the best offer for acceptHeader using immutable
+// Go strings only, matching RFC 9110 §12.5.1 and the /metrics negotiation
+// contract without pooled maps or unsafe header-buffer aliasing.
+func negotiateAcceptOffer(acceptHeader string, offers []acceptMediaOffer) string {
+	if len(offers) == 0 {
+		return ""
+	}
+	if acceptHeader == "" {
+		return offers[0].raw
+	}
+
+	var ranges []acceptMediaRange
+	s := acceptHeader
+	order := 0
+	for len(s) > 0 {
+		var elem string
+		elem, s = nextAcceptElement(s)
+		order++
+		if r, ok := parseAcceptRange(elem, order); ok {
+			ranges = append(ranges, r)
+		}
+	}
+	if len(ranges) == 0 {
+		return ""
+	}
+
+	if len(ranges) > 1 {
+		slices.SortFunc(ranges, func(a, b acceptMediaRange) int {
+			return cmp.Or(
+				cmp.Compare(b.quality, a.quality),
+				cmp.Compare(b.coarse, a.coarse),
+				cmp.Compare(len(b.params), len(a.params)),
+				cmp.Compare(a.order, b.order),
+			)
+		})
+	}
+
+	bestOffer := ""
+	bestQuality := 0.0
+	bestRank := 0
+	for _, offer := range offers {
+		quality, rank, ok := resolveAcceptOfferQuality(ranges, offer)
+		if !ok {
+			continue
+		}
+		if bestOffer == "" || quality > bestQuality || (quality == bestQuality && rank < bestRank) {
+			bestOffer, bestQuality, bestRank = offer.raw, quality, rank
+		}
+	}
+	return bestOffer
+}
+
+// resolveAcceptOfferQuality resolves offer against ranges sorted in client
+// preference order. rank records the index of the first matching range so ties
+// on equal non-zero quality follow the documented tie-break contract, while the
+// most specific match determines quality (with q=0 winning equal specificity).
+func resolveAcceptOfferQuality(ranges []acceptMediaRange, offer acceptMediaOffer) (float64, int, bool) {
+	var bestSpec acceptSpecificity
+	quality := 0.0
+	rank := 0
+	for i := range ranges {
+		spec := matchAcceptRange(ranges[i], offer)
+		if spec.coarse == acceptSpecificityNone {
+			continue
+		}
+		if bestSpec.coarse == acceptSpecificityNone {
+			rank = i
+		}
+		diff := spec.compare(bestSpec)
+		if diff > 0 || (diff == 0 && ranges[i].quality == 0) {
+			bestSpec = spec
+			quality = ranges[i].quality
+		}
+	}
+	return quality, rank, bestSpec.coarse != acceptSpecificityNone && quality > 0
+}
+
+func parseAcceptRange(elem string, order int) (acceptMediaRange, bool) {
+	mediaType, rawParams, hasParams := strings.Cut(elem, ";")
+	mediaType = strings.TrimSpace(mediaType)
+	typ, subtype, ok := strings.Cut(mediaType, "/")
+	if !ok || typ == "" || subtype == "" {
+		return acceptMediaRange{}, false
+	}
+
+	typ = strings.ToLower(typ)
+	subtype = strings.ToLower(subtype)
+	var coarse int
+	switch {
+	case typ == "*" && subtype == "*":
+		coarse = acceptSpecificityAny
+	case typ == "*":
+		return acceptMediaRange{}, false
+	case subtype == "*":
+		coarse = acceptSpecificityTypeAny
+	default:
+		coarse = acceptSpecificityTypeSubtype
+	}
+
+	quality := 1.0
+	var params map[string]string
+	if hasParams {
+		var paramsOK bool
+		params, quality, paramsOK = parseAcceptParams(rawParams)
+		if !paramsOK {
+			return acceptMediaRange{}, false
+		}
+	}
+
+	return acceptMediaRange{
+		typ:     typ,
+		subtype: subtype,
+		coarse:  coarse,
+		quality: quality,
+		order:   order,
+		params:  params,
+	}, true
+}
+
+func parseAcceptParams(s string) (map[string]string, float64, bool) {
+	quality := 1.0
+	var params map[string]string
+
+	for len(s) > 0 {
+		s = strings.TrimLeft(s, " \t")
+		if len(s) == 0 {
+			break
+		}
+		if s[0] == ';' {
+			s = s[1:]
+			continue
+		}
+
+		eqIdx := -1
+		semiIdx := -1
+		for i := range len(s) {
+			if s[i] == ';' {
+				semiIdx = i
+				break
+			}
+			if s[i] == '=' && eqIdx == -1 {
+				eqIdx = i
+			}
+		}
+		if eqIdx == -1 {
+			return nil, 0, false
+		}
+		name := strings.TrimSpace(s[:eqIdx])
+		if name == "" {
+			return nil, 0, false
+		}
+
+		valStart := strings.TrimLeft(s[eqIdx+1:], " \t")
+		var val string
+		var validVal bool
+		if len(valStart) > 0 && valStart[0] == '"' {
+			val, s, validVal = consumeQuotedParamValue(valStart)
+		} else {
+			rawLen := len(valStart)
+			if semiIdx != -1 {
+				rawLen = semiIdx - (len(s) - len(valStart))
+			}
+			val = strings.TrimSpace(valStart[:rawLen])
+			validVal = true
+			if semiIdx != -1 {
+				s = s[semiIdx+1:]
+			} else {
+				s = ""
+			}
+		}
+		if !validVal {
+			return nil, 0, false
+		}
+
+		if strings.EqualFold(name, "q") {
+			if q, ok := parseAcceptQuality(val); ok {
+				quality = q
+			}
+			// Parameters after q are accept-ext per RFC 9110 §12.5.1.
+			break
+		}
+		if params == nil {
+			params = make(map[string]string)
+		}
+		params[strings.ToLower(name)] = val
+	}
+
+	return params, quality, true
+}
+
+func consumeQuotedParamValue(s string) (string, string, bool) {
+	if len(s) == 0 || s[0] != '"' {
+		return "", "", false
+	}
+	closeIdx := -1
+	hasEscape := false
+	escaped := false
+	for i := 1; i < len(s); i++ {
+		if escaped {
+			escaped = false
+			continue
+		}
+		switch s[i] {
+		case '\\':
+			hasEscape = true
+			escaped = true
+		case '"':
+			closeIdx = i
+		}
+		if closeIdx != -1 {
+			break
+		}
+	}
+	if closeIdx == -1 {
+		return "", "", false
+	}
+
+	after := strings.TrimLeft(s[closeIdx+1:], " \t")
+	var rest string
+	switch {
+	case after == "":
+		rest = ""
+	case after[0] == ';':
+		rest = after[1:]
+	default:
+		return "", "", false
+	}
+
+	raw := s[1:closeIdx]
+	if !hasEscape {
+		return raw, rest, true
+	}
+
+	var b strings.Builder
+	b.Grow(len(raw))
+	escaped = false
+	for i := range len(raw) {
+		ch := raw[i]
+		if escaped {
+			b.WriteByte(ch)
+			escaped = false
+			continue
+		}
+		if ch == '\\' {
+			escaped = true
+			continue
+		}
+		b.WriteByte(ch)
+	}
+	return b.String(), rest, true
+}
+
+func parseAcceptQuality(s string) (float64, bool) {
+	if s == "" {
+		return 0, false
+	}
+	hasDigit := false
+	hasDot := false
+	for i := range len(s) {
+		ch := s[i]
+		switch {
+		case ch >= '0' && ch <= '9':
+			hasDigit = true
+		case ch == '.' && !hasDot:
+			hasDot = true
+		default:
+			return 0, false
+		}
+	}
+	if !hasDigit {
+		return 0, false
+	}
+	q, err := strconv.ParseFloat(s, 64)
+	if err != nil || q < 0 || q > 1 {
+		return 0, false
+	}
+	return q, true
+}
+
+func matchAcceptRange(r acceptMediaRange, offer acceptMediaOffer) acceptSpecificity {
+	switch r.coarse {
+	case acceptSpecificityAny:
+	case acceptSpecificityTypeAny:
+		if r.typ != offer.typ {
+			return acceptSpecificity{}
+		}
+	case acceptSpecificityTypeSubtype:
+		if r.typ != offer.typ || r.subtype != offer.subtype {
+			return acceptSpecificity{}
+		}
+	default:
+		return acceptSpecificity{}
+	}
+	if !acceptParamsMatch(r.params, offer.params) {
+		return acceptSpecificity{}
+	}
+	return acceptSpecificity{coarse: r.coarse, params: len(r.params)}
+}
+
+func acceptParamsMatch(rangeParams, offerParams map[string]string) bool {
+	if len(rangeParams) == 0 {
+		return true
+	}
+	if len(rangeParams) > len(offerParams) {
+		return false
+	}
+	for k, wantVal := range rangeParams {
+		offerVal, ok := offerParams[k]
+		if !ok || !strings.EqualFold(offerVal, wantVal) {
+			return false
+		}
+	}
+	return true
 }
 
 func nextAcceptElement(s string) (string, string) {
