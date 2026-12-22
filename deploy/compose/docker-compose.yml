@@ -224,7 +224,7 @@ services:
   # Overriding LO_SEAWEEDFS_IMAGE to <4.57 may require adjusting these flags (`weed mini -h`).
   seaweedfs:
     profiles: ["standalone"]
-    image: ${LO_SEAWEEDFS_IMAGE:-chrislusf/seaweedfs:4.57}
+    image: ${LO_SEAWEEDFS_IMAGE:-chrislusf/seaweedfs:4.58}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
