@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eimsound/lazy-observe/internal/db/ent/issue"
 	"github.com/eimsound/lazy-observe/internal/errortrack"
 )
 
@@ -419,6 +420,37 @@ func TestPostgresIssueWritesBypassProcessIssueMutexAndAvoidMultiDeltaDeadlock(t 
 			case <-time.After(3 * time.Second):
 				t.Fatal("PostgreSQL ApplyIssueDeltas blocked on process-wide issueMu")
 			}
+		}
+	})
+}
+
+func TestSaveIssueAnalysisClearsJobID(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, store *Store) {
+		ctx := t.Context()
+		p, err := store.CreateProject(ctx, "Projection", "projection")
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().UTC().Truncate(time.Second)
+		id := seedIssueForAITest(t, store, p.ID, "projection", issue.StatusOpen, now)
+		jobID, _ := seedFullIssueAIJobGraph(t, store, p.ID, id, "projection", nil, now)
+		save := func(at time.Time) {
+			t.Helper()
+			if _, err := store.SaveIssueAnalysis(ctx, p.ID, id, map[string]any{"summary": "manual"}, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// The succeeded job published at now + 1s.
+		save(now)
+		row, err := store.client.Issue.Get(ctx, id)
+		if err != nil || row.AiAnalysisJobID == nil || *row.AiAnalysisJobID != jobID ||
+			row.AiAnalysis["summary"] != "null deref" {
+			t.Fatalf("stale write changed the projection: %+v err=%v", row, err)
+		}
+		save(now.Add(2 * time.Second))
+		row, err = store.client.Issue.Get(ctx, id)
+		if err != nil || row.AiAnalysisJobID != nil || row.AiAnalysis["summary"] != "manual" {
+			t.Fatalf("manual projection should have no job: %+v err=%v", row, err)
 		}
 	})
 }

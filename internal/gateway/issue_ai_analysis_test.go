@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eimsound/lazy-observe/internal/account"
 	"github.com/eimsound/lazy-observe/internal/ai"
 	"github.com/eimsound/lazy-observe/internal/errortrack"
 	"github.com/eimsound/lazy-observe/internal/meta"
-	"github.com/eimsound/lazy-observe/internal/secret"
 )
 
 func TestParseIssueAIAnalysisToleranceAndValidation(t *testing.T) {
@@ -112,18 +112,18 @@ func TestIssueAIRateLimitPerProject(t *testing.T) {
 	now := time.Unix(1000, 0)
 	g := newTestGateway(Config{Now: func() time.Time { return now }})
 	for i := 0; i < issueAIRateLimit; i++ {
-		if !g.issueAI.allow(context.Background(), 1) {
+		if !g.issueAI.AllowManual(context.Background(), 1) {
 			t.Fatalf("request %d unexpectedly limited", i+1)
 		}
 	}
-	if g.issueAI.allow(context.Background(), 1) {
+	if g.issueAI.AllowManual(context.Background(), 1) {
 		t.Fatal("seventh request should be limited")
 	}
-	if !g.issueAI.allow(context.Background(), 2) {
+	if !g.issueAI.AllowManual(context.Background(), 2) {
 		t.Fatal("second project should have an independent limit")
 	}
 	now = now.Add(time.Minute)
-	if !g.issueAI.allow(context.Background(), 1) {
+	if !g.issueAI.AllowManual(context.Background(), 1) {
 		t.Fatal("limit should reset after one minute")
 	}
 }
@@ -132,31 +132,6 @@ type issueAIFake struct {
 	mu       sync.Mutex
 	requests []ai.ChatRequest
 	output   string
-}
-
-type blockingIssueAIFake struct {
-	started chan struct{}
-	once    sync.Once
-}
-
-func (f *blockingIssueAIFake) Chat(ctx context.Context, _ ai.ChatRequest) (ai.ChatResponse, error) {
-	f.once.Do(func() { close(f.started) })
-	<-ctx.Done()
-	return ai.ChatResponse{}, ctx.Err()
-}
-
-func (*blockingIssueAIFake) ChatStream(context.Context, ai.ChatRequest) (ai.Stream, error) {
-	return nil, fmt.Errorf("not implemented")
-}
-
-func disableIssueAIAutomation(t *testing.T, g *Gateway) {
-	t.Helper()
-	g.issueAI.svc.SetAutomationEnabled(false)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if err := g.issueAI.Close(ctx); err != nil {
-		t.Fatalf("stop automatic Issue AI worker: %v", err)
-	}
 }
 
 func (f *issueAIFake) Chat(_ context.Context, request ai.ChatRequest) (ai.ChatResponse, error) {
@@ -251,237 +226,6 @@ func (b *issueAIBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func TestAutomaticIssueAIAnalysisStoresNewIssueSummary(t *testing.T) {
-	store := testStore(t)
-	project, err := store.CreateProject(context.Background(), "Automatic AI", "automatic-ai")
-	if err != nil {
-		t.Fatal(err)
-	}
-	token, err := store.CreateProjectAPIToken(context.Background(), project.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	backend := httptest.NewServer(&issueAIBackend{})
-	defer backend.Close()
-	fake := &issueAIFake{
-		output: `{"summary":"new issue summarized automatically","probable_causes":[{"cause":"request failure","confidence":"medium","evidence":"new issue metadata"}],"suggested_actions":["inspect the failing request"]}`,
-	}
-	gw := newMetadataTestGateway(store,
-		Config{
-			Tokens:    store,
-			Store:     store,
-			Logs:      backend.URL,
-			Metrics:   backend.URL,
-			Traces:    backend.URL,
-			AIEnabled: true,
-			AIClient:  fake,
-		},
-	)
-	t.Cleanup(func() { _ = gw.Shutdown() })
-
-	now := time.Now().UTC()
-	event := map[string]any{
-		"event_id":  "automatic-event",
-		"timestamp": now.Format(time.RFC3339Nano),
-		"platform":  "go",
-		"level":     "error",
-		"exception": map[string]any{
-			"type":  "AutomaticError",
-			"value": "boom",
-			"stacktrace": map[string]any{
-				"frames": []any{map[string]any{"function": "automatic", "filename": "automatic.go", "in_app": true}},
-			},
-		},
-	}
-	postErrorsTest(t, gw.App(), token, []any{event}, http.StatusOK)
-	var rows []meta.IssueView
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		rows, err = store.ListIssues(context.Background(), project.ID, meta.IssueListOptions{})
-		if err != nil || len(rows) == 1 || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if err != nil || len(rows) != 1 {
-		t.Fatalf("issues=%#v err=%v", rows, err)
-	}
-
-	deadline = time.Now().Add(2 * time.Second)
-	for {
-		row, getErr := store.GetIssue(context.Background(), project.ID, rows[0].ID)
-		if getErr != nil {
-			t.Fatal(getErr)
-		}
-		if row.AIAnalysisAt != nil && row.AIAnalysis["summary"] == "new issue summarized automatically" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("automatic analysis was not stored: %#v", row)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	fake.mu.Lock()
-	calls := len(fake.requests)
-	fake.mu.Unlock()
-	if calls != 1 {
-		t.Fatalf("automatic AI calls=%d", calls)
-	}
-}
-
-func TestAutomaticIssueAIAnalysisStartsAfterDynamicEnable(t *testing.T) {
-	store := testStore(t)
-	project, err := store.CreateProject(context.Background(), "Dynamic AI", "dynamic-ai")
-	if err != nil {
-		t.Fatal(err)
-	}
-	token, err := store.CreateProjectAPIToken(context.Background(), project.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	admin := sessionCookie(t, store, "dynamic-ai-admin", "password", "admin")
-	box, err := secret.LoadOrCreate(t.TempDir() + "/secret.key")
-	if err != nil {
-		t.Fatal(err)
-	}
-	backend := httptest.NewServer(&issueAIBackend{})
-	defer backend.Close()
-	fake := &issueAIFake{
-		output: `{"summary":"dynamically enabled analysis","probable_causes":[{"cause":"request failure","confidence":"medium","evidence":"new issue metadata"}],"suggested_actions":["inspect the failing request"]}`,
-	}
-	gw := newMetadataTestGateway(store,
-		Config{
-			Tokens:          store,
-			Store:           store,
-			Logs:            backend.URL,
-			Metrics:         backend.URL,
-			Traces:          backend.URL,
-			AISettingsStore: store,
-			AISecretBox:     box,
-			AIBuildClient: func(ai.Config) (ai.Client, error) {
-				return fake, nil
-			},
-		},
-	)
-	t.Cleanup(func() { _ = gw.Shutdown() })
-
-	resp, body := requestJSON(t, gw, http.MethodPut, "/api/ai/settings", admin, map[string]any{
-		"enabled": true, "provider": "openai", "model": "dynamic-model", "api_key": "dynamic-key",
-	})
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("enable dynamic AI status=%d body=%s", resp.StatusCode, body)
-	}
-
-	event := map[string]any{
-		"event_id":  "dynamic-ai-event",
-		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
-		"platform":  "go",
-		"level":     "error",
-		"exception": map[string]any{
-			"type":  "DynamicAIError",
-			"value": "boom",
-			"stacktrace": map[string]any{
-				"frames": []any{map[string]any{"function": "dynamic", "filename": "dynamic.go", "in_app": true}},
-			},
-		},
-	}
-	postErrorsTest(t, gw.App(), token, []any{event}, http.StatusOK)
-
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		rows, listErr := store.ListIssues(context.Background(), project.ID, meta.IssueListOptions{})
-		if listErr != nil {
-			t.Fatal(listErr)
-		}
-		if len(rows) == 1 && rows[0].AIAnalysisAt != nil &&
-			rows[0].AIAnalysis["summary"] == "dynamically enabled analysis" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("automatic analysis did not start after dynamic enable: %#v", rows)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-func TestAutomaticIssueAIDoesNotBlockErrorIngest(t *testing.T) {
-	store := testStore(t)
-	project, err := store.CreateProject(context.Background(), "Nonblocking AI", "nonblocking-ai")
-	if err != nil {
-		t.Fatal(err)
-	}
-	token, err := store.CreateProjectAPIToken(context.Background(), project.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	backend := httptest.NewServer(&issueAIBackend{})
-	defer backend.Close()
-	fake := &blockingIssueAIFake{started: make(chan struct{})}
-	gw := newMetadataTestGateway(store,
-		Config{
-			Tokens:    store,
-			Store:     store,
-			Logs:      backend.URL,
-			Metrics:   backend.URL,
-			Traces:    backend.URL,
-			AIEnabled: true,
-			AIClient:  fake,
-		},
-	)
-
-	now := time.Now().UTC()
-	payload, _ := json.Marshal(map[string]any{"events": []any{
-		map[string]any{
-			"event_id":  "nonblocking-event",
-			"timestamp": now.Format(time.RFC3339Nano),
-			"platform":  "go",
-			"level":     "error",
-			"exception": map[string]any{
-				"type":  "NonblockingError",
-				"value": "boom",
-				"stacktrace": map[string]any{
-					"frames": []any{map[string]any{"function": "main", "filename": "main.go", "in_app": true}},
-				},
-			},
-		},
-	}})
-	type responseResult struct {
-		status int
-		err    error
-	}
-	result := make(chan responseResult, 1)
-	go func() {
-		req := httptest.NewRequest(http.MethodPost, "/api/events/errors", bytes.NewReader(payload))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+token)
-		resp, requestErr := gw.App().Test(req)
-		if requestErr != nil {
-			result <- responseResult{err: requestErr}
-			return
-		}
-		resp.Body.Close()
-		result <- responseResult{status: resp.StatusCode}
-	}()
-	select {
-	case got := <-result:
-		if got.err != nil || got.status != http.StatusOK {
-			t.Fatalf("ingest status=%d err=%v", got.status, got.err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("error ingest waited for the configured LLM")
-	}
-	select {
-	case <-fake.started:
-	case <-time.After(3 * time.Second):
-		t.Fatal("automatic AI worker did not start")
-	}
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if err := gw.Drain(shutdownCtx); err != nil {
-		t.Fatalf("gateway drain: %v", err)
-	}
-}
-
 func TestIssueAIAnalysisE2ECacheStaleRefreshIsolationAndGuards(t *testing.T) {
 	store := testStore(t)
 	ctx := context.Background()
@@ -510,7 +254,6 @@ func TestIssueAIAnalysisE2ECacheStaleRefreshIsolationAndGuards(t *testing.T) {
 			Now:       func() time.Time { return now },
 		},
 	)
-	disableIssueAIAutomation(t, gw)
 	t.Cleanup(func() { _ = gw.Shutdown() })
 	app := gw.App()
 
@@ -693,7 +436,6 @@ func TestIssueAIInvalidOutputRetriesThenReturns422(t *testing.T) {
 			AIClient:  fake,
 		},
 	)
-	disableIssueAIAutomation(t, gw)
 	t.Cleanup(func() { _ = gw.Shutdown() })
 	now := time.Now().UTC()
 	event := map[string]any{
@@ -765,110 +507,7 @@ func (*slowIssueAIFake) ChatStream(context.Context, ai.ChatRequest) (ai.Stream, 
 	return nil, fmt.Errorf("not implemented")
 }
 
-func TestIssueAIProjectSwitchDailyBudgetAndSplitRateLimits(t *testing.T) {
-	store := testStore(t)
-	ctx := context.Background()
-	p1, err := store.CreateProject(ctx, "P1", "p1-auto")
-	if err != nil {
-		t.Fatal(err)
-	}
-	member := projectSessionCookie(t, store, p1.ID, "p1-member", "password", meta.ProjectRoleMember)
-	backend := httptest.NewServer(&issueAIBackend{})
-	defer backend.Close()
-	var nowMu sync.Mutex
-	now := time.Date(2026, 7, 17, 10, 0, 0, 0, time.UTC)
-	getNow := func() time.Time {
-		nowMu.Lock()
-		defer nowMu.Unlock()
-		return now
-	}
-	fake := &issueAIFake{
-		output: `{"summary":"ok","probable_causes":[{"cause":"c","confidence":"high","evidence":"e"}],"suggested_actions":["a"]}`,
-	}
-	gw := newMetadataTestGateway(store, Config{
-		Tokens:                 store,
-		Store:                  store,
-		Logs:                   backend.URL,
-		Metrics:                backend.URL,
-		Traces:                 backend.URL,
-		AIEnabled:              true,
-		AIClient:               fake,
-		Now:                    getNow,
-		IssueAIAutoDailyBudget: 2,
-	})
-	t.Cleanup(func() { _ = gw.Shutdown() })
-
-	// Exhaust automatic rate limit bucket; manual bucket must remain completely independent.
-	for i := range issueAIAutoRateLimit {
-		if !gw.issueAI.allowAuto(ctx, p1.ID) {
-			t.Fatalf("auto limit %d unexpectedly denied", i+1)
-		}
-	}
-	if gw.issueAI.allowAuto(ctx, p1.ID) {
-		t.Fatal("auto limit should be exhausted")
-	}
-	if !gw.issueAI.allowManual(ctx, p1.ID) {
-		t.Fatal("exhausting automatic limit starved manual limit bucket")
-	}
-
-	// Daily budget caps automatic calls at 2/day.
-	for i := range 2 {
-		if !gw.issueAI.allowAutoDaily(ctx, p1.ID, 2) {
-			t.Fatalf("daily budget call %d should pass", i+1)
-		}
-	}
-	if gw.issueAI.allowAutoDaily(ctx, p1.ID, 2) {
-		t.Fatal("third daily budget call should be denied")
-	}
-	// Advancing to the next UTC day restores budget.
-	nowMu.Lock()
-	now = now.Add(24 * time.Hour)
-	curNow := now
-	nowMu.Unlock()
-	if !gw.issueAI.allowAutoDaily(ctx, p1.ID, 2) {
-		t.Fatal("daily budget did not reset on next UTC day")
-	}
-
-	// Disable automatic Issue AI on project p1 via API.
-	resp, body := requestJSON(
-		t,
-		gw,
-		http.MethodPut,
-		fmt.Sprintf("/api/projects/%d/ai-config", p1.ID),
-		member,
-		map[string]any{
-			"auto_analysis_enabled": false,
-			"daily_budget":          5,
-		},
-	)
-	if resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte(`"auto_analysis_enabled":false`)) ||
-		!bytes.Contains(body, []byte(`"daily_budget":5`)) {
-		t.Fatalf("PUT ai-config status=%d body=%s", resp.StatusCode, body)
-	}
-	resp, body = requestJSON(t, gw, http.MethodGet, fmt.Sprintf("/api/projects/%d/ai-config", p1.ID), member, nil)
-	if resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte(`"auto_analysis_enabled":false`)) {
-		t.Fatalf("GET ai-config status=%d body=%s", resp.StatusCode, body)
-	}
-
-	// Emitting new_issue for disabled project must not invoke LLM.
-	changes, err := store.ApplyIssueDeltas(ctx, []errortrack.IssueDelta{{
-		ProjectID: p1.ID, Fingerprint: "fp-disabled", Title: "DisabledAuto", Level: "error",
-		Count: 1, FirstSeen: curNow, LastSeen: curNow, LastEventID: "e-dis", AcceptedAt: curNow, AppliedAt: curNow,
-	}})
-	if err != nil || len(changes) != 1 {
-		t.Fatalf("seed issue changes=%#v err=%v", changes, err)
-	}
-	_ = gw.HandleIssueChange(ctx, changes[0])
-	time.Sleep(80 * time.Millisecond)
-	fake.mu.Lock()
-	calls := len(fake.requests)
-	fake.mu.Unlock()
-	if calls != 0 {
-		t.Fatalf("disabled project still triggered automatic AI calls=%d", calls)
-	}
-}
-
-func TestIssueAIConcurrentCoalescingManualTimeoutGracefulDrainAndPromptIsolation(t *testing.T) {
+func TestIssueAIConcurrentCoalescingManualTimeoutAndPromptIsolation(t *testing.T) {
 	store := testStore(t)
 	ctx := context.Background()
 	p, err := store.CreateProject(ctx, "Coalesce", "coalesce")
@@ -896,7 +535,6 @@ func TestIssueAIConcurrentCoalescingManualTimeoutGracefulDrainAndPromptIsolation
 		AIClient:  slow,
 		Now:       func() time.Time { return now },
 	})
-	disableIssueAIAutomation(t, gw)
 	t.Cleanup(func() { _ = gw.Shutdown() })
 
 	changes, err := store.ApplyIssueDeltas(ctx, []errortrack.IssueDelta{{
@@ -950,8 +588,7 @@ func TestIssueAIConcurrentCoalescingManualTimeoutGracefulDrainAndPromptIsolation
 		Tokens: store, Store: store, Logs: backend.URL, Metrics: backend.URL, Traces: backend.URL,
 		AIEnabled: true, AIClient: timeoutFake,
 	})
-	disableIssueAIAutomation(t, gwTimeout)
-	gwTimeout.issueAI.svc.SetManualTimeout(50 * time.Millisecond)
+	gwTimeout.issueAI.SetManualTimeout(50 * time.Millisecond)
 	t.Cleanup(func() { _ = gwTimeout.Shutdown() })
 
 	req := httptest.NewRequest(http.MethodPost, "/api/issues/"+strconv.Itoa(issueID)+"/ai-analysis?refresh=1", nil)
@@ -976,43 +613,6 @@ func TestIssueAIConcurrentCoalescingManualTimeoutGracefulDrainAndPromptIsolation
 		t.Fatalf("untrusted telemetry delimiter not isolated/escaped:\n%s", isolated)
 	}
 
-	// Graceful Close drains already-queued automatic jobs instead of dropping them.
-	drainFake := &slowIssueAIFake{delay: 15 * time.Millisecond, output: validOut}
-	gwDrain := newMetadataTestGateway(store, Config{
-		Tokens: store, Store: store, Logs: backend.URL, Metrics: backend.URL, Traces: backend.URL,
-		AIEnabled: true, AIClient: drainFake,
-	})
-	gwDrain.issueAI.svc.SetEvidenceWait(10 * time.Millisecond)
-	drainChanges, err := store.ApplyIssueDeltas(ctx, []errortrack.IssueDelta{
-		{
-			ProjectID: p.ID, Fingerprint: "fp-drain-1", Title: "Drain1", Level: "error",
-			Count: 1, FirstSeen: now, LastSeen: now, LastEventID: "d1", AcceptedAt: now, AppliedAt: now,
-		},
-		{
-			ProjectID: p.ID, Fingerprint: "fp-drain-2", Title: "Drain2", Level: "error",
-			Count: 1, FirstSeen: now, LastSeen: now, LastEventID: "d2", AcceptedAt: now, AppliedAt: now,
-		},
-	})
-	if err != nil || len(drainChanges) != 2 {
-		t.Fatalf("seed drain issues err=%v", err)
-	}
-	for _, ch := range drainChanges {
-		_ = gwDrain.HandleIssueChange(ctx, ch)
-	}
-	drainCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := gwDrain.Drain(drainCtx); err != nil {
-		t.Fatalf("graceful drain failed: %v", err)
-	}
-	for _, ch := range drainChanges {
-		row, getErr := store.GetIssue(ctx, p.ID, ch.IssueID)
-		if getErr != nil {
-			t.Fatal(getErr)
-		}
-		if row.AIAnalysisAt == nil || row.AIAnalysis == nil {
-			t.Fatalf("queued issue %d dropped on graceful shutdown", ch.IssueID)
-		}
-	}
 }
 
 func TestIssueAITraceRejectsNonHexTraceID(t *testing.T) {
@@ -1032,5 +632,180 @@ func TestIssueAITraceRejectsNonHexTraceID(t *testing.T) {
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("invalid trace_ids reached traces upstream %d times", hits.Load())
+	}
+}
+
+func TestIssueAIProjectConfig(t *testing.T) {
+	store := testStore(t)
+	ctx := t.Context()
+	p, err := store.CreateProject(ctx, "Config", "ai-config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := sessionCookie(t, store, "config-admin", "password", meta.RoleAdmin)
+	viewer := projectSessionCookie(t, store, p.ID, "config-viewer", "password", meta.ProjectRoleViewer)
+	member := projectSessionCookie(t, store, p.ID, "config-member", "password", meta.ProjectRoleMember)
+	path := fmt.Sprintf("/api/projects/%d/ai-config", p.ID)
+	cfg := Config{Tokens: store, Store: store}
+	gw := newMetadataTestGateway(store, cfg)
+	read := func(g *Gateway, cookie *http.Cookie) map[string]any {
+		t.Helper()
+		resp, body := requestJSON(t, g, http.MethodGet, path, cookie, nil)
+		var data map[string]any
+		if resp.StatusCode != 200 || json.Unmarshal(body, &data) != nil || data["project_id"] != float64(p.ID) ||
+			bytes.Contains(body, []byte("notify_on_automatic_analysis")) {
+			t.Fatalf("GET status=%d body=%s", resp.StatusCode, body)
+		}
+		return data
+	}
+	for _, cookie := range []*http.Cookie{viewer, member} {
+		got := read(gw, cookie)
+		if len(got) != 3 || got["automatic_issue_analysis_enabled"] != false ||
+			got["automatic_daily_limit"] != float64(20) {
+			t.Fatalf("defaults=%v", got)
+		}
+		resp, _ := requestJSON(t, gw, http.MethodPut, path, cookie, map[string]any{"automatic_daily_limit": 2})
+		if resp.StatusCode != 403 {
+			t.Fatalf("non-admin PUT status=%d", resp.StatusCode)
+		}
+	}
+	seed := meta.DefaultProjectAIConfig(p.ID)
+	seed.NotifyOnAutomaticAnalysis = true
+	if _, err := store.UpsertProjectAIConfig(ctx, seed); err != nil {
+		t.Fatal(err)
+	}
+	invalid := []string{
+		`{"notify_on_automatic_analysis":false}`,
+		`{"auto_` + `analysis_enabled":true}`, `{"daily_` + `budget":20}`, `{"unknown":false}`,
+		`{"automatic_daily_limit":null}`, `{"automatic_issue_analysis_enabled":null}`,
+		`{"automatic_daily_limit":0}`, `{"automatic_daily_limit":-1}`, `{"automatic_daily_limit":10001}`,
+		`{"automatic_daily_limit":2} {}`, `{"automatic_daily_limit":2} garbage`, `null`,
+	}
+	for _, body := range invalid {
+		req := httptest.NewRequest(http.MethodPut, path, strings.NewReader(body))
+		req.AddCookie(admin)
+		req.Header.Set("Content-Type", "application/json")
+		resp := mustTestRequest(t, gw.App(), req)
+		_ = resp.Body.Close()
+		if resp.StatusCode != 400 {
+			t.Errorf("invalid PUT %s status=%d", body, resp.StatusCode)
+		}
+	}
+	for _, payload := range []map[string]any{
+		{"automatic_daily_limit": 1}, {"automatic_issue_analysis_enabled": true}, {"automatic_daily_limit": 10000},
+	} {
+		resp, body := requestJSON(t, gw, http.MethodPut, path, admin, payload)
+		var data map[string]any
+		if resp.StatusCode != 200 || json.Unmarshal(body, &data) != nil || len(data) != 5 ||
+			data["updated_by"] != "config-admin" ||
+			data["updated_at"] == nil ||
+			bytes.Contains(body, []byte("notify_on_automatic_analysis")) {
+			t.Fatalf("PUT status=%d body=%s", resp.StatusCode, body)
+		}
+		if payload["automatic_issue_analysis_enabled"] == true && data["automatic_daily_limit"] != float64(1) {
+			t.Fatalf("lost limit: %s", body)
+		}
+	}
+	saved, err := store.GetProjectAIConfig(ctx, p.ID)
+	if err != nil || !saved.NotifyOnAutomaticAnalysis || !saved.AutomaticIssueAnalysisEnabled ||
+		saved.AutomaticDailyLimit != 10000 {
+		t.Fatalf("saved=%+v err=%v", saved, err)
+	}
+	if err := gw.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	restarted := newMetadataTestGateway(store, cfg)
+	defer func() { _ = restarted.Shutdown() }()
+	got := read(restarted, viewer)
+	if got["automatic_issue_analysis_enabled"] != true || got["automatic_daily_limit"] != float64(10000) ||
+		got["updated_by"] != "config-admin" ||
+		got["updated_at"] == nil {
+		t.Fatalf("after restart=%v", got)
+	}
+	audits, err := store.ListAudit(
+		ctx,
+		meta.AuditListOptions{Action: "project_ai_config.update", ProjectID: p.ID, Limit: 100},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	successes, failures := 0, 0
+	for _, a := range audits {
+		if a.TargetType != "project_ai_config" || a.TargetID != p.ID || a.ProjectSlug != p.Slug ||
+			a.ActorUsername != "config-admin" {
+			t.Fatalf("audit=%+v", a)
+		}
+		if a.Success &&
+			(a.ChangedFields == "automatic_daily_limit" || a.ChangedFields == "automatic_issue_analysis_enabled") {
+			successes++
+		}
+		if !a.Success && a.FailureReason != "" {
+			failures++
+		}
+	}
+	if successes != 3 || failures != len(invalid) {
+		t.Fatalf("audits=%+v", audits)
+	}
+}
+
+type failingProjectAIConfigStore struct {
+	ProjectAIConfigStore
+	readErr, writeErr error
+}
+
+func (s failingProjectAIConfigStore) GetProjectAIConfig(ctx context.Context, id int) (meta.ProjectAIConfig, error) {
+	if s.readErr != nil {
+		return meta.ProjectAIConfig{}, s.readErr
+	}
+	return s.ProjectAIConfigStore.GetProjectAIConfig(ctx, id)
+}
+
+func (s failingProjectAIConfigStore) UpsertProjectAIConfig(
+	context.Context,
+	meta.ProjectAIConfig,
+) (meta.ProjectAIConfig, error) {
+	return meta.ProjectAIConfig{}, s.writeErr
+}
+
+func TestIssueAIProjectConfigStorageErrors(t *testing.T) {
+	store := testStore(t)
+	p, err := store.CreateProject(t.Context(), "Unavailable", "unavailable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := sessionCookie(t, store, "config-admin", "password", meta.RoleAdmin)
+	path := fmt.Sprintf("/api/projects/%d/ai-config", p.ID)
+	missing := &meta.NotFoundError{Label: "project"}
+	unavailable := fmt.Errorf("private detail")
+	for _, tc := range []struct {
+		store    ProjectAIConfigStore
+		get, put int
+	}{
+		{nil, 503, 503},
+		{failingProjectAIConfigStore{readErr: missing}, 404, 404},
+		{failingProjectAIConfigStore{readErr: unavailable}, 503, 503},
+		{failingProjectAIConfigStore{ProjectAIConfigStore: store, writeErr: missing}, 200, 404},
+		{failingProjectAIConfigStore{ProjectAIConfigStore: store, writeErr: unavailable}, 200, 503},
+	} {
+		gw := newTestGateway(
+			Config{
+				Store:            store,
+				Tokens:           store,
+				Account:          testAccount(store, account.Options{}),
+				ProjectAIConfigs: tc.store,
+			},
+		)
+		for method, want := range map[string]int{http.MethodGet: tc.get, http.MethodPut: tc.put} {
+			var payload any
+			if method == http.MethodPut {
+				payload = map[string]any{"automatic_daily_limit": 10}
+			}
+			resp, body := requestJSON(t, gw, method, path, admin, payload)
+			if resp.StatusCode != want || bytes.Contains(body, []byte("private detail")) ||
+				want == 503 && !bytes.Contains(body, []byte("project AI configuration unavailable")) {
+				t.Fatalf("%s status=%d want=%d body=%s", method, resp.StatusCode, want, body)
+			}
+		}
+		_ = gw.Shutdown()
 	}
 }

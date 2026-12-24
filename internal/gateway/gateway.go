@@ -26,6 +26,7 @@ import (
 	"github.com/eimsound/lazy-observe/internal/embed"
 	"github.com/eimsound/lazy-observe/internal/errortrack"
 	"github.com/eimsound/lazy-observe/internal/ingestlimit"
+	"github.com/eimsound/lazy-observe/internal/issueai"
 	"github.com/eimsound/lazy-observe/internal/llmcost"
 	"github.com/eimsound/lazy-observe/internal/management"
 	observemcp "github.com/eimsound/lazy-observe/internal/mcp"
@@ -149,6 +150,13 @@ type SourceMapStore interface {
 	DeleteSourceMapArtifacts(context.Context, int, string) error
 }
 
+type ProjectAIConfigStore interface {
+	GetProjectAIConfig(context.Context, int) (meta.ProjectAIConfig, error)
+	UpsertProjectAIConfig(context.Context, meta.ProjectAIConfig) (meta.ProjectAIConfig, error)
+}
+
+type IssueAIAutoJobStore = issueai.AutomaticJobCreator
+
 type Config struct {
 	// InstanceID identifies one running gateway process to authenticated
 	// operational probes. Empty generates a fresh 128-bit value in New.
@@ -199,9 +207,8 @@ type Config struct {
 	// AISettingsRefreshInterval controls HA polling of persisted AI settings;
 	// defaults to 5s when unset.
 	AISettingsRefreshInterval time.Duration
-	// IssueAIAutoDailyBudget sets the default per-project daily automatic
-	// Issue AI budget; defaults to 20 when unset.
-	IssueAIAutoDailyBudget int
+	ProjectAIConfigs          ProjectAIConfigStore
+	IssueAIAutoJobs           IssueAIAutoJobStore
 	// OutboundPolicy restricts outbound destinations for BYO AI requests.
 	OutboundPolicy      outbound.Policy
 	LLMPricing          *llmcost.Table
@@ -306,12 +313,14 @@ type domainStores struct {
 }
 
 type gatewayAI struct {
-	ai             *aiManager
-	aiAssistant    *assistantService
-	issueAI        *issueAIService
-	issueRuntimeMu sync.Mutex
-	issueRuntime   IssueAIRuntime
-	llmPricing     *llmcost.Table
+	ai               *aiManager
+	aiAssistant      *assistantService
+	issueAI          *issueai.Service
+	projectAIConfigs ProjectAIConfigStore
+	issueAIIntake    *issueai.AutomaticIntake
+	issueRuntimeMu   sync.Mutex
+	issueRuntime     IssueAIRuntime
+	llmPricing       *llmcost.Table
 }
 
 type Gateway struct {
@@ -570,7 +579,8 @@ func New(cfg Config) *Gateway {
 			scrapeUnavailableReason: cfg.ScrapeUnavailableReason,
 		},
 		gatewayAI: gatewayAI{
-			llmPricing: cfg.LLMPricing,
+			llmPricing:       cfg.LLMPricing,
+			projectAIConfigs: cfg.ProjectAIConfigs,
 		},
 		proxy:           proxy,
 		client:          cfg.Client,
@@ -640,7 +650,22 @@ func New(cfg Config) *Gateway {
 		}
 	}
 	g.aiAssistant = newAssistantService(g)
-	g.issueAI = newIssueAIService(g, cfg.IssueAIAutoDailyBudget)
+	g.issueAI = issueai.New(issueai.Config{
+		Issues:            g.issues,
+		Querier:           g.querier,
+		Limits:            g.limits,
+		MaxErrorLineBytes: maxVLogsErrorLineBytes,
+		Now:               g.now,
+		Logger:            g.logger,
+	})
+	if cfg.IssueAIAutoJobs != nil {
+		g.issueAIIntake = issueai.NewAutomaticIntake(issueai.AutomaticIntakeConfig{
+			Store:         cfg.IssueAIAutoJobs,
+			OnCreated:     g.wakeIssueAIRuntime,
+			Logger:        g.logger,
+			MeterProvider: cfg.MeterProvider,
+		})
+	}
 	g.startAuthInvalidation()
 	g.routes()
 	return g
@@ -1141,7 +1166,7 @@ func (g *Gateway) registerSessionAPI() {
 	g.route(
 		fiber.MethodPut,
 		"/api/projects/:id/ai-config",
-		routePolicy{auth: authUser, role: roleMember, csrf: true, projectIDParam: true},
+		routePolicy{auth: authUser, role: roleAdmin, csrf: true, projectIDParam: true},
 		g.putProjectAIConfig,
 	)
 	g.route(
@@ -1735,6 +1760,12 @@ func (g *Gateway) issueAIRuntime() IssueAIRuntime {
 	g.issueRuntimeMu.Lock()
 	defer g.issueRuntimeMu.Unlock()
 	return g.issueRuntime
+}
+
+func (g *Gateway) wakeIssueAIRuntime() {
+	if rt := g.issueAIRuntime(); rt != nil {
+		rt.Wake()
+	}
 }
 
 func (g *Gateway) notifyGlobalAIDisabled() {

@@ -367,7 +367,7 @@ func (s *Store) SaveIssueAnalysis(
 	// and HA replicas on PostgreSQL cannot overwrite a newer analysis.
 	if _, err := s.db.ExecContext(
 		ctx,
-		bind(s.dialect, `UPDATE issues SET ai_analysis = ?, ai_analysis_at = ?
+		bind(s.dialect, `UPDATE issues SET ai_analysis = ?, ai_analysis_at = ?, ai_analysis_job_id = NULL
 			WHERE project_id = ? AND id = ? AND (ai_analysis_at IS NULL OR ai_analysis_at <= ?)`),
 		string(payload),
 		at,

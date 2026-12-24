@@ -444,7 +444,7 @@ func TestProjectMembershipAPIAndLazyObserveAccess(t *testing.T) {
 	if status, _, _ = send(
 		http.MethodPut,
 		"/api/projects/"+strconv.Itoa(selfProj.ID)+"/ai-config",
-		"", `{"auto_analysis_enabled":false,"daily_budget":3}`, bobCookie, true,
+		"", `{"automatic_issue_analysis_enabled":false,"automatic_daily_limit":3}`, bobCookie, true,
 	); status != http.StatusForbidden {
 		t.Fatalf("bob viewer PUT ai-config status=%d want=403", status)
 	}
@@ -464,8 +464,8 @@ func TestProjectMembershipAPIAndLazyObserveAccess(t *testing.T) {
 	if status, _, body = send(
 		http.MethodPut,
 		"/api/projects/"+strconv.Itoa(selfProj.ID)+"/ai-config",
-		"", `{"auto_analysis_enabled":false,"daily_budget":3}`, bobCookie, true,
-	); status != http.StatusOK {
+		"", `{"automatic_issue_analysis_enabled":false,"automatic_daily_limit":3}`, bobCookie, true,
+	); status != http.StatusForbidden {
 		t.Fatalf("bob member PUT ai-config status=%d body=%s", status, body)
 	}
 	if status, _, body = send(

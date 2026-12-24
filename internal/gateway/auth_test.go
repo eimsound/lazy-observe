@@ -230,6 +230,12 @@ func wireMetadataCapabilities(cfg *Config) {
 }
 
 func newMetadataTestGateway(store *meta.Store, cfg Config) *Gateway {
+	if cfg.ProjectAIConfigs == nil {
+		cfg.ProjectAIConfigs = store
+	}
+	if cfg.IssueAIAutoJobs == nil {
+		cfg.IssueAIAutoJobs = store
+	}
 	wireMetadataCapabilities(&cfg)
 	if cfg.Account == nil {
 		cfg.Account = account.New(store, account.NewMetadataSessions(store), account.Options{
