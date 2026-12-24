@@ -233,6 +233,7 @@ export const GATEWAY_ROUTE_CAPABILITIES: readonly GatewayRouteCapability[] = [
   { method: "GET", path: "/api/scrape-targets/:id/health", capability: "scrape:read" },
   { method: "GET", path: "/api/issues", capability: "issues:read" },
   { method: "GET", path: "/api/issues/:id", capability: "issues:read" },
+  { method: "GET", path: "/api/issue-ai/jobs/:job_id", capability: "issues:read" },
   { method: "GET", path: "/api/issues/:id/ai-analysis", capability: "issues:read" },
   { method: "POST", path: "/api/issues/:id/ai-analysis", capability: "ai:analyze" },
   { method: "PATCH", path: "/api/issues/:id", capability: "issues:write" },

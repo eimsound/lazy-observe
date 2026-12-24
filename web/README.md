@@ -321,7 +321,8 @@ web/
 ### 2. Issue AI 分析卡（`components/ai/issue-ai-analysis-card.tsx`）
 
 - 嵌入在 `routes/issue-detail-page.tsx` 的头部与事件切换器之间。
-- 尚未生成（GET 返回 404）时显示「AI 分析」按钮（需要 `member` 及以上，`permissions.ts#canUseAi`）；生成中显示 loading；生成后展示 summary、`probable_causes`（confidence 通过 `ai/confidence-badge.tsx` 复用 `--vital-{good,ni,poor}` 映射 high/medium/low）、`suggested_actions` 以及相对生成时间；结果为 stale 时提示有新事件并提供刷新按钮（`POST ?refresh=1`）。
+- 读取最近成功的分析与当前任务。`analysis` 为空时，成员和管理员可以发起分析。生成与刷新均携带新的 `Idempotency-Key`，收到 `202 Accepted` 后按 `job_id` 轮询任务，进入终态后重新读取分析和 Issue 详情。
+- 刷新期间、失败或取消后保留已有摘要、可能原因与建议措施。`stale` 表示分析后有新事件。
 - AI 未启用或当前角色为 `viewer` 时禁用按钮并给出 tooltip 说明。
 
 ### 3. AI 设置页（`routes/ai-settings-page.tsx`，`/settings/ai`）
@@ -333,9 +334,9 @@ web/
 
 ### API 与 mock 扩展（AI）
 
-- **`api/ai.ts`**（`base = /api`）：导出 `getAiStatus`、`testAi`、`getAiSettings`、`updateAiSettings`、`assistantQuery`、`assistantExplain`、`getIssueAiAnalysis` 和 `generateIssueAiAnalysis`。领域层将 assistant 原始结果归一化为 `AssistantResult = { kind: "metrics", series } | { kind: "logs", rows }`，并将分析接口的 404 归一化为 `null`。
-- **`api/mock-ai.ts`**：保持确定性行为。配置读写落盘到 `lo-mock-ai-settings`；assistant 按问句哈希派生稳定的查询、解释和内联结果（指标复用 `mockQueryRange`，日志复用 `mockQueryLogs`）；Issue 分析按 ID 生成一次并缓存在内存中，半数 ID（`hash % 2`）标记为 stale 以演示刷新流程，刷新后清除 stale 标记；生成文本跟随当前界面语言。禁用状态下 `test`、`query` 和 `generate` 返回 409。
-- **入口与权限**：`config/nav.ts` 系统分组通过 `capability: "ai:manage"` 控制 AI 设置入口；`permissions.ts#canUseAi` 控制 `admin` 和 `member` 使用分析能力。
+- **`api/ai.ts`**（`base = /api`）：导出 `getAiStatus`、`testAi`、`getAiSettings`、`updateAiSettings`、`assistantQuery`、`assistantExplain`、`getIssueAiAnalysis`、`requestIssueAiAnalysis` 和 `getIssueAiJob`。领域层将 assistant 原始结果归一化为 `AssistantResult = { kind: "metrics", series } | { kind: "logs", rows }`。
+- **`api/mock-ai.ts`**：保持确定性行为。配置读写落盘到 `lo-mock-ai-settings`；assistant 按问句哈希派生稳定的查询、解释和内联结果（指标复用 `mockQueryRange`，日志复用 `mockQueryLogs`）；Issue 分析按项目和 Issue 隔离，模拟任务排队、执行和成功，支持幂等重放、键冲突和活动任务合并。首次分析按 ID 哈希将半数结果标为 stale，刷新成功后清除标记。生成文本跟随当前界面语言。禁用时，连接测试、查询和新分析请求返回 409。
+- **入口与权限**：`config/nav.ts` 系统分组通过 `capability: "ai:manage"` 控制 AI 设置入口；`ai:analyze` 允许 `admin` 和 `member` 发起分析。
 
 ## 新增页面的自测约定
 

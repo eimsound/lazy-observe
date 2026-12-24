@@ -1,4 +1,4 @@
-import { apiGet, apiSend, ApiError, IS_MOCK, API_ROOT } from "./client";
+import { ApiError, apiGet, apiSend, IS_MOCK, API_ROOT } from "./client";
 import {
   AI_CONFIDENCES,
   buildAssistantQueryPayload,
@@ -7,7 +7,10 @@ import {
   normalizeAiTestResult,
   normalizeAssistantAnswer,
   normalizeAssistantExplain,
-  normalizeIssueAiAnalysis,
+  normalizeIssueAiAnalysisStatus,
+  normalizeIssueAiAnalysisAccepted,
+  normalizeIssueAiJob,
+  isIssueAiJobActive,
   validateAiSettingsUpdate,
   type AiConfidence,
   type AiSettings,
@@ -20,13 +23,16 @@ import {
   type AssistantResult,
   type AssistantTimeRange,
   type IssueAiAnalysis,
+  type IssueAiAnalysisStatus,
+  type IssueAiAnalysisAccepted,
+  type IssueAiJob,
   type ProbableCause,
 } from "./ai-contract";
 
 // Mock data is only for VITE_MOCK builds; load it lazily so it never ships with real chunks.
 const loadMockAi = () => import("./mock-ai");
 
-export { AI_CONFIDENCES };
+export { AI_CONFIDENCES, isIssueAiJobActive };
 export type {
   AiConfidence,
   AiSettings,
@@ -39,6 +45,9 @@ export type {
   AssistantResult,
   AssistantTimeRange,
   IssueAiAnalysis,
+  IssueAiAnalysisStatus,
+  IssueAiAnalysisAccepted,
+  IssueAiJob,
   ProbableCause,
 };
 
@@ -48,8 +57,9 @@ export type {
  *   POST /api/ai/test           (admin)       -> { latency_ms, model?, echo } (409 when disabled)
  *   POST /api/ai/assistant/query              -> generated query + explanation + inline result
  *   POST /api/ai/assistant/explain            -> { explanation }
- *   GET  /api/issues/:id/ai-analysis          -> analysis | 404 (not generated)
- *   POST /api/issues/:id/ai-analysis[?refresh]-> generate + return analysis
+ *   GET  /api/issues/:id/ai-analysis          -> latest analysis and active job
+ *   POST /api/issues/:id/ai-analysis          -> accepted job
+ *   GET  /api/issue-ai/jobs/:job_id           -> job status
  */
 
 /** Providers the admin UI offers; each has a default base URL. */
@@ -118,36 +128,64 @@ export async function assistantExplain(
   );
 }
 
-/** Returns the stored analysis, or null (HTTP 404) when none has been generated. */
 export async function getIssueAiAnalysis(
   id: string,
   signal?: AbortSignal,
   project?: string,
-): Promise<IssueAiAnalysis | null> {
-  if (IS_MOCK) return (await loadMockAi()).mockGetIssueAnalysis(id);
-  try {
-    const raw = await apiGet<unknown>(
-      `/issues/${encodeURIComponent(id)}/ai-analysis`,
-      { base: API_ROOT, signal, project },
-    );
-    return normalizeIssueAiAnalysis(raw);
-  } catch (e) {
-    if (e instanceof ApiError && e.status === 404) return null;
-    throw e;
-  }
+): Promise<IssueAiAnalysisStatus> {
+  if (IS_MOCK) return (await loadMockAi()).mockGetIssueAnalysis(id, project);
+  const raw = await apiGet<unknown>(`/issues/${encodeURIComponent(id)}/ai-analysis`, {
+    base: API_ROOT, signal, project,
+  });
+  return normalizeIssueAiAnalysisStatus(raw);
 }
 
-export async function generateIssueAiAnalysis(
+function issueAiIdempotencyKey(): string {
+  const crypto = globalThis.crypto;
+  if (crypto?.randomUUID) return crypto.randomUUID();
+  // Plain HTTP origins still expose getRandomValues. The legacy fallback is
+  // only for deduplicating actions in runtimes without Web Crypto.
+  const bytes = new Uint8Array(16);
+  if (crypto) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
+
+export async function requestIssueAiAnalysis(
   id: string,
-  refresh = false,
-  project?: string,
-): Promise<IssueAiAnalysis> {
-  if (IS_MOCK) return (await loadMockAi()).mockGenerateIssueAnalysis(id, refresh);
+  opts: { idempotencyKey?: string; project?: string } = {},
+): Promise<IssueAiAnalysisAccepted> {
+  const key = opts.idempotencyKey ?? issueAiIdempotencyKey();
+  if (IS_MOCK) return (await loadMockAi()).mockRequestIssueAnalysis(id, key, opts.project);
   const raw = await apiSend<unknown>(
     "POST",
     `/issues/${encodeURIComponent(id)}/ai-analysis`,
     undefined,
-    { base: API_ROOT, params: refresh ? { refresh: "1" } : undefined, project },
+    { base: API_ROOT, headers: { "Idempotency-Key": key }, project: opts.project },
   );
-  return normalizeIssueAiAnalysis(raw);
+  return normalizeIssueAiAnalysisAccepted(raw);
+}
+
+export function shouldPollIssueAiJob(status: IssueAiJob["status"] | undefined, error: unknown): boolean {
+  if (error instanceof ApiError && [401, 403, 404].includes(error.status)) return false;
+  return status === undefined || isIssueAiJobActive(status);
+}
+
+export async function getIssueAiJob(
+  jobId: number | string,
+  signal?: AbortSignal,
+  project?: string,
+): Promise<IssueAiJob> {
+  if (IS_MOCK) return (await loadMockAi()).mockGetIssueAiJob(jobId, project);
+  const raw = await apiGet<unknown>(`/issue-ai/jobs/${encodeURIComponent(jobId)}`, {
+    base: API_ROOT, signal, project,
+  });
+  return normalizeIssueAiJob(raw);
 }

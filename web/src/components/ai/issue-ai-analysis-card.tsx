@@ -1,10 +1,16 @@
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Loader2, RefreshCw, Sparkles } from "lucide-react";
 import {
   getAiStatus,
   getIssueAiAnalysis,
-  generateIssueAiAnalysis,
+  requestIssueAiAnalysis,
+  getIssueAiJob,
+  isIssueAiJobActive,
+  shouldPollIssueAiJob,
+  type IssueAiAnalysisStatus,
+  type IssueAiJob,
   type IssueAiAnalysis,
 } from "@/lib/api/ai";
 import { ApiError } from "@/lib/api/client";
@@ -45,33 +51,48 @@ export function IssueAiAnalysisCard({ issueId }: { issueId: string }) {
     staleTime: 10_000,
   });
 
-  const analysisQuery = useProjectQuery<IssueAiAnalysis | null, ApiError>({
+  const analysisQuery = useProjectQuery<IssueAiAnalysisStatus, ApiError>({
     queryKey: ["issue-ai", issueId],
     queryFn: ({ signal, project: activeProject }) =>
       getIssueAiAnalysis(issueId, signal, activeProject),
     retry: false,
   });
 
+  // The detail page keys this card by project and issue. Remember the run after
+  // it leaves active_job so a failed refresh can still report its outcome.
+  const [trackedId, setTrackedId] = useState<number>();
   const generate = useMutation({
-    mutationFn: ({
-      refresh,
-      targetProject,
-      targetIssueId,
-    }: {
-      refresh: boolean;
-      targetProject: string;
-      targetIssueId: string;
-    }) => generateIssueAiAnalysis(targetIssueId, refresh, targetProject),
-    onSuccess: (data, { targetProject, targetIssueId }) =>
-      queryClient.setQueryData(
-        projectQueryKey(targetProject, ["issue-ai", targetIssueId]),
-        data,
-      ),
+    mutationFn: () => requestIssueAiAnalysis(issueId, { project }),
+    onSuccess: ({ job_id }) => setTrackedId(job_id),
   });
+  const active = analysisQuery.data?.active_job;
+  const jobId = Math.max(active?.id ?? 0, trackedId ?? 0);
+  if (active && active.id > (trackedId ?? 0)) setTrackedId(active.id);
+  const jobQuery = useProjectQuery<IssueAiJob, ApiError>({
+    queryKey: ["issue-ai-job", jobId],
+    enabled: jobId > 0,
+    staleTime: ({ state }) => state.data && !isIssueAiJobActive(state.data.status) ? Infinity : 0,
+    queryFn: ({ signal, project: activeProject }) => getIssueAiJob(jobId, signal, activeProject),
+    refetchInterval: ({ state }) => shouldPollIssueAiJob(state.data?.status, state.error) ? 1500 : false,
+    retry: false,
+  });
+  const run = jobQuery.data ?? (active?.id === jobId ? active : undefined);
+  const terminal = run && !isIssueAiJobActive(run.status) ? run.id : undefined;
+  useEffect(() => {
+    if (!terminal) return;
+    for (const key of ["issue-ai", "issue"]) {
+      void queryClient.invalidateQueries({ queryKey: projectQueryKey(project, [key, issueId]) });
+    }
+  }, [terminal, project, issueId, queryClient]);
 
+  const analysis = analysisQuery.data?.analysis;
+  // Include the render before the invalidation effect starts the first result fetch.
+  const awaitingResult = run?.status === "succeeded" && !analysis &&
+    (analysisQuery.isFetching || (!analysisQuery.isError && analysisQuery.dataUpdatedAt <= jobQuery.dataUpdatedAt));
+  const busy = generate.isPending || awaitingResult ||
+    (jobId > 0 && shouldPollIssueAiJob(run?.status, jobQuery.error));
   const aiEnabled = statusQuery.data?.enabled ?? true;
   const allowed = hasCapability(role, "ai:analyze");
-  const analysis = analysisQuery.data;
   const viewState = queryViewState({
     hasData: analysis !== undefined,
     isLoading: analysisQuery.isLoading,
@@ -81,25 +102,19 @@ export function IssueAiAnalysisCard({ issueId }: { issueId: string }) {
 
   return (
     <Card>
-      <CardContent className="space-y-4 p-4">
-        <div className="flex items-start justify-between gap-3">
+      <CardContent className="min-w-0 space-y-4 p-4 wrap-anywhere">
+        <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <div className="flex size-7 items-center justify-center rounded-md bg-primary/10 text-primary">
-              <Sparkles className="size-4" />
+              <Sparkles className="size-3.5" />
             </div>
             <h3 className="text-sm font-semibold">{t("aiAnalysis.title")}</h3>
           </div>
           {analysis && (
             <RefreshButton
-              busy={generate.isPending}
+              busy={busy}
               disabled={!aiEnabled || !allowed}
-              onClick={() =>
-                generate.mutate({
-                  refresh: true,
-                  targetProject: project,
-                  targetIssueId: issueId,
-                })
-              }
+              onClick={() => generate.mutate()}
               enabledHint={aiEnabled ? (allowed ? undefined : t("aiAnalysis.permissionHint")) : t("aiAnalysis.disabledHint")}
             />
           )}
@@ -112,7 +127,22 @@ export function IssueAiAnalysisCard({ issueId }: { issueId: string }) {
           />
         )}
 
-        {/* Loading existing analysis */}
+        {busy && (
+          <div role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
+            {!analysis && <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden />}
+            {run?.status === "running" || awaitingResult ? t("aiAnalysis.generating") : t("aiAnalysis.pending")}
+          </div>
+        )}
+        {jobQuery.isError && (
+          <QueryErrorState error={jobQuery.error} onRetry={() => void jobQuery.refetch()} />
+        )}
+        {!busy && !generate.isError && (run?.status === "failed" || run?.status === "cancelled") && (
+          <div role="alert" className="flex items-center gap-2 text-xs text-destructive">
+            <AlertCircle className="size-3.5" aria-hidden />
+            {run.status === "failed" ? t("aiAnalysis.error") : t("aiAnalysis.cancelled")}
+          </div>
+        )}
+
         {viewState === "pending" ? (
           <div className="space-y-2">
             <Skeleton className="h-4 w-2/3" />
@@ -120,28 +150,16 @@ export function IssueAiAnalysisCard({ issueId }: { issueId: string }) {
           </div>
         ) : viewState === "error" ? (
           <QueryErrorState error={analysisQuery.error} onRetry={() => void analysisQuery.refetch()} />
-        ) : generate.isPending && !analysis ? (
-          <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" />
-            {t("aiAnalysis.generating")}
-          </div>
-        ) : viewState === "empty" || !analysis ? (
+        ) : analysis ? (
+          <AnalysisBody analysis={analysis} stale={analysis.stale} />
+        ) : !busy ? (
           <NotGenerated
             aiEnabled={aiEnabled}
             allowed={allowed}
-            busy={generate.isPending}
             error={generate.error}
-            onGenerate={() =>
-              generate.mutate({
-                refresh: false,
-                targetProject: project,
-                targetIssueId: issueId,
-              })
-            }
+            onGenerate={() => generate.mutate()}
           />
-        ) : (
-          <AnalysisBody analysis={analysis} stale={analysis.stale} />
-        )}
+        ) : null}
 
         {/* Generation error (when an analysis already exists but refresh failed) */}
         {analysis && generate.isError && (
@@ -158,18 +176,16 @@ export function IssueAiAnalysisCard({ issueId }: { issueId: string }) {
 function NotGenerated({
   aiEnabled,
   allowed,
-  busy,
   error,
   onGenerate,
 }: {
   aiEnabled: boolean;
   allowed: boolean;
-  busy: boolean;
   error: unknown;
   onGenerate: () => void;
 }) {
   const { t } = useTranslation();
-  const disabled = !aiEnabled || !allowed || busy;
+  const disabled = !aiEnabled || !allowed;
   const hint = !aiEnabled
     ? t("aiAnalysis.disabledHint")
     : !allowed
@@ -177,9 +193,9 @@ function NotGenerated({
       : undefined;
 
   const button = (
-    <Button size="sm" disabled={disabled} onClick={onGenerate}>
-      {busy ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
-      {busy ? t("aiAnalysis.generating") : t("aiAnalysis.generate")}
+    <Button disabled={disabled} onClick={onGenerate}>
+      <Sparkles className="size-3.5" />
+      {t("aiAnalysis.generate")}
     </Button>
   );
 
@@ -196,10 +212,10 @@ function NotGenerated({
       ) : (
         button
       )}
-      {error instanceof ApiError && (
-        <span className="flex items-center gap-1.5 text-xs text-destructive">
+      {error != null && (
+        <span role="alert" className="flex items-center gap-1.5 text-xs text-destructive">
           <AlertCircle className="size-3.5" />
-          {error.message}
+          {error instanceof ApiError ? error.message : t("aiAnalysis.error")}
         </span>
       )}
     </div>
@@ -219,8 +235,8 @@ function RefreshButton({
 }) {
   const { t } = useTranslation();
   const button = (
-    <Button variant="outline" size="sm" disabled={disabled || busy} onClick={onClick}>
-      {busy ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
+    <Button variant="outline" disabled={disabled || busy} onClick={onClick}>
+      {busy ? <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" /> : <RefreshCw className="size-3.5" />}
       {t("aiAnalysis.refresh")}
     </Button>
   );

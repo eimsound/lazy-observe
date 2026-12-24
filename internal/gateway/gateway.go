@@ -126,7 +126,13 @@ type IssueStore interface {
 	IssueIDForErrorEvent(context.Context, int, string) (int, bool, error)
 	SetIssueStatus(context.Context, int, int, string, time.Time) (meta.IssueView, error)
 	SetIssuesStatus(context.Context, int, []int, string, time.Time) (int, error)
-	SaveIssueAnalysis(context.Context, int, int, map[string]any, time.Time) (meta.IssueView, error)
+}
+
+// IssueAIJobStore owns manual admission and reader-visible job state.
+type IssueAIJobStore interface {
+	CreateManualIssueAIJob(context.Context, meta.CreateManualIssueAIJobInput) (meta.CreateIssueAIJobResult, error)
+	GetIssueAIJob(context.Context, int) (meta.IssueAIJob, error)
+	GetActiveIssueAIJob(context.Context, int, int) (meta.IssueAIJob, bool, error)
 }
 
 // ErrorIntake is the durable error Inbox as the gateway uses it: it accepts
@@ -209,6 +215,7 @@ type Config struct {
 	AISettingsRefreshInterval time.Duration
 	ProjectAIConfigs          ProjectAIConfigStore
 	IssueAIAutoJobs           IssueAIAutoJobStore
+	IssueAIJobs               IssueAIJobStore
 	// OutboundPolicy restricts outbound destinations for BYO AI requests.
 	OutboundPolicy      outbound.Policy
 	LLMPricing          *llmcost.Table
@@ -313,14 +320,16 @@ type domainStores struct {
 }
 
 type gatewayAI struct {
-	ai               *aiManager
-	aiAssistant      *assistantService
-	issueAI          *issueai.Service
-	projectAIConfigs ProjectAIConfigStore
-	issueAIIntake    *issueai.AutomaticIntake
-	issueRuntimeMu   sync.Mutex
-	issueRuntime     IssueAIRuntime
-	llmPricing       *llmcost.Table
+	ai                        *aiManager
+	aiAssistant               *assistantService
+	issueAIJobs               IssueAIJobStore
+	issueAIManualActorLimit   *ingestlimit.Window
+	issueAIManualProjectLimit *ingestlimit.Window
+	projectAIConfigs          ProjectAIConfigStore
+	issueAIIntake             *issueai.AutomaticIntake
+	issueRuntimeMu            sync.Mutex
+	issueRuntime              IssueAIRuntime
+	llmPricing                *llmcost.Table
 }
 
 type Gateway struct {
@@ -579,6 +588,13 @@ func New(cfg Config) *Gateway {
 			scrapeUnavailableReason: cfg.ScrapeUnavailableReason,
 		},
 		gatewayAI: gatewayAI{
+			issueAIJobs: cfg.IssueAIJobs,
+			issueAIManualActorLimit: ingestlimit.NewWindow(
+				ingestlimit.WindowConfig{Limit: 6, Window: time.Minute, Now: cfg.Now},
+			),
+			issueAIManualProjectLimit: ingestlimit.NewWindow(
+				ingestlimit.WindowConfig{Limit: 10, Window: time.Minute, Now: cfg.Now},
+			),
 			llmPricing:       cfg.LLMPricing,
 			projectAIConfigs: cfg.ProjectAIConfigs,
 		},
@@ -650,14 +666,6 @@ func New(cfg Config) *Gateway {
 		}
 	}
 	g.aiAssistant = newAssistantService(g)
-	g.issueAI = issueai.New(issueai.Config{
-		Issues:            g.issues,
-		Querier:           g.querier,
-		Limits:            g.limits,
-		MaxErrorLineBytes: maxVLogsErrorLineBytes,
-		Now:               g.now,
-		Logger:            g.logger,
-	})
 	if cfg.IssueAIAutoJobs != nil {
 		g.issueAIIntake = issueai.NewAutomaticIntake(issueai.AutomaticIntakeConfig{
 			Store:         cfg.IssueAIAutoJobs,
@@ -828,16 +836,12 @@ func (g *Gateway) Drain(ctx context.Context) error {
 	if g.errorTracker != nil {
 		errorTrackErr = g.errorTracker.Close(ctx)
 	}
-	var aiErr error
-	if g.issueAI != nil {
-		aiErr = g.issueAI.Close(ctx)
-	}
 	var aiSyncErr error
 	if g.ai != nil {
 		aiSyncErr = g.ai.Close(ctx)
 	}
 	workers.Wait()
-	return errors.Join(shutdownErr, errorTrackErr, aiErr, aiSyncErr, runtimeErr)
+	return errors.Join(shutdownErr, errorTrackErr, aiSyncErr, runtimeErr)
 }
 
 func (g *Gateway) Shutdown() error {
@@ -1462,6 +1466,12 @@ func (g *Gateway) registerSessionAPI() {
 		"/api/issues/:id/ai-analysis",
 		routePolicy{auth: authUser, projectScope: true},
 		g.getIssueAIAnalysis,
+	)
+	g.route(
+		fiber.MethodGet,
+		"/api/issue-ai/jobs/:job_id",
+		routePolicy{auth: authUser, projectScope: true},
+		g.getIssueAIJob,
 	)
 	g.route(
 		fiber.MethodPost,

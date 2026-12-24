@@ -463,6 +463,8 @@ export const en: typeof zh = {
     you: "You",
   },
   aiAnalysis: {
+    pending: "Queued…",
+    cancelled: "Analysis cancelled",
     title: "AI analysis",
     generate: "AI analysis",
     generating: "Analyzing…",

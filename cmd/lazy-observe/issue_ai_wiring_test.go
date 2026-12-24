@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -10,6 +13,7 @@ import (
 
 	"go.opentelemetry.io/otel/metric"
 
+	"github.com/eimsound/lazy-observe/internal/account"
 	"github.com/eimsound/lazy-observe/internal/ai"
 	"github.com/eimsound/lazy-observe/internal/blob"
 	appconfig "github.com/eimsound/lazy-observe/internal/config"
@@ -95,6 +99,12 @@ func TestIssueAIEmbeddedGatewayHA(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.SetDatabaseClockForTest(nil)
+	listener, err := openPublicListener(cfg, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	base := "http://" + listener.listener.Addr().String()
 	gw, err := startGateway(
 		cfg,
 		slog.Default(),
@@ -105,7 +115,7 @@ func TestIssueAIEmbeddedGatewayHA(t *testing.T) {
 		&selfMonitoring{},
 		&serverServices{},
 		&internalLoopback{},
-		nil,
+		listener,
 		nil,
 		nil,
 		nil,
@@ -120,6 +130,37 @@ func TestIssueAIEmbeddedGatewayHA(t *testing.T) {
 			t.Error(err)
 		}
 	}()
+	t.Run("job and analysis routes", func(t *testing.T) {
+		admin, err := s.CreateUser(ctx, "reader", "password", meta.RoleAdmin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, err := account.NewMetadataSessions(s).Create(ctx, admin.ID, time.Now(), time.Now().Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for path, field := range map[string]string{
+			fmt.Sprintf("/api/issues/%d/ai-analysis", changes[0].IssueID): "analysis",
+			fmt.Sprintf("/api/issue-ai/jobs/%d", created.Job.ID):          "status",
+		} {
+			req, err := http.NewRequestWithContext(drain, http.MethodGet, base+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.AddCookie(&http.Cookie{Name: "lo_session", Value: token})
+			req.Header.Set("X-LO-Project", p.Slug)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var body map[string]any
+			err = json.NewDecoder(resp.Body).Decode(&body)
+			resp.Body.Close()
+			if _, ok := body[field]; !ok || err != nil || resp.StatusCode != 200 {
+				t.Fatal(path, resp.StatusCode, body, err)
+			}
+		}
+	})
 	for drain.Err() == nil {
 		rows, err := s.ListAIAgents(ctx)
 		if err != nil {

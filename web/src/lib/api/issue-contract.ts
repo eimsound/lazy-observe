@@ -1,3 +1,5 @@
+import { normalizeIssueAiJob, type IssueAiJob } from "./ai-contract.ts";
+
 export type IssueLevel = "error" | "warning" | "info";
 export const ISSUE_LEVELS: IssueLevel[] = ["error", "warning", "info"];
 
@@ -32,6 +34,7 @@ export interface IssueEventSummaryDTO {
 
 export interface IssueDetailDTO extends IssueSummaryDTO {
   culprit: string;
+  active_ai_job?: IssueAiJob;
   events: IssueEventSummaryDTO[];
 }
 
@@ -89,6 +92,7 @@ export type IssueEventSummary = IssueEventSummaryDTO;
 
 export interface IssueDetail extends IssueSummary {
   culprit: string;
+  active_ai_job?: IssueAiJob;
   events: IssueEventSummary[];
 }
 
@@ -216,6 +220,7 @@ export function normalizeIssueDetail(dto: IssueDetailDTO): IssueDetail {
     ...normalizeIssueSummary(dto),
     culprit: text(row.culprit, "issue culprit"),
     events: row.events.map(normalizeEventSummary),
+    ...(row.active_ai_job === undefined ? {} : { active_ai_job: normalizeIssueAiJob(row.active_ai_job) }),
   };
 }
 

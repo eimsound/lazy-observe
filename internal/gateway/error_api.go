@@ -584,6 +584,7 @@ type issueEventSummaryDTO struct {
 }
 
 type issueDetailDTO struct {
+	ActiveAIJob *issueAIJobDTO `json:"active_ai_job,omitempty"`
 	issueSummaryDTO
 	Culprit string                 `json:"culprit"`
 	Events  []issueEventSummaryDTO `json:"events"`
@@ -727,11 +728,18 @@ func (g *Gateway) getIssue(c fiber.Ctx) error {
 		}
 		summaries = append(summaries, summary)
 	}
-	return c.JSON(issueDetailDTO{
+	detail := issueDetailDTO{
 		issueSummaryDTO: issueSummary(row, trends[row.Fingerprint]),
 		Culprit:         issueCulprit(row, events),
 		Events:          summaries,
-	})
+	}
+	if g.issueAIJobs != nil {
+		job, err := g.activeIssueAIJob(c, id)
+		if err == nil {
+			detail.ActiveAIJob = job
+		}
+	}
+	return c.JSON(detail)
 }
 
 func (g *Gateway) patchIssue(c fiber.Ctx) error {

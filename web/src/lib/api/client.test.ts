@@ -268,3 +268,28 @@ test("malformed percent-encoding in lo_csrf cookie does not throw URIError and 2
     (err: unknown) => err instanceof ApiError && err.status === 200,
   );
 });
+
+test("JSON requests forward custom headers and protect project and CSRF even with mixed case", async () => {
+  const calls: Headers[] = [];
+  globalThis.fetch = async (_input, init) => {
+    calls.push(new Headers(init?.headers));
+    return Response.json({});
+  };
+  const options = {
+    project: "active",
+    headers: {
+      "Idempotency-Key": "action-1", "X-LO-Project": "wrong", "x-lo-project": "other",
+      "X-Lo-Project": "mixed", "X-Csrf-Token": "mixed",
+      "X-CSRF-Token": "wrong", "x-csrf-token": "other",
+    },
+  };
+  await apiGet("/status", options);
+  await apiSend("POST", "/issue", undefined, options);
+  assert.equal(calls.length, 2);
+  for (const headers of calls) {
+    assert.equal(headers.get("Idempotency-Key"), "action-1");
+    assert.equal(headers.get("X-LO-Project"), "active");
+  }
+  assert.equal(calls[0].has("X-CSRF-Token"), false);
+  assert.equal(calls[1].get("X-CSRF-Token"), "csrf-token-123");
+});

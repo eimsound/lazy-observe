@@ -1012,25 +1012,31 @@ func TestStorageGatewayE2E(t *testing.T) {
 		return response.StatusCode == http.StatusOK
 	})
 	aiEndpoint := fmt.Sprintf("%s/api/issues/%d/ai-analysis", base, aiIssues.Issues[0].ID)
-	var analysis map[string]any
-	// Allow for the 10s settling window, up to 30s for the embedded Agent poll and 5s for visibility.
-	waitFor(t, 60*time.Second, func() bool {
-		req, _ := http.NewRequest(http.MethodGet, aiEndpoint, nil)
-		addSessionCookies(req, adminCookie)
-		req.Header.Set("X-LO-Project", "default")
-		response, requestErr := client.Do(req)
-		if requestErr != nil {
-			return false
+	readAnalysis := func() map[string]any {
+		t.Helper()
+		var status map[string]any
+		jsonProjectAPI(t, client, http.MethodGet, aiEndpoint, adminCookie, "default", nil, &status, 200)
+		if _, ok := status["active_job"]; !ok || status["active_job"] != nil {
+			return nil
 		}
-		defer response.Body.Close()
-		if response.StatusCode != http.StatusOK {
-			return false
-		}
-		analysis = nil
-		return json.NewDecoder(response.Body).Decode(&analysis) == nil && analysis["summary"] != ""
-	})
-	if analysis["cached"] != true {
-		t.Fatalf("automatic AI analysis: %#v", analysis)
+		analysis, _ := status["analysis"].(map[string]any)
+		return analysis
+	}
+	readJob := func(location string) map[string]any {
+		t.Helper()
+		var job map[string]any
+		jsonProjectAPI(t, client, http.MethodGet, base+location, adminCookie, "default", nil, &job, 200)
+		raw, _ := json.Marshal(job)
+		assertIssueAIReaderSafe(t, raw)
+		return job
+	}
+	// Allow for the settling window, embedded agent poll and index visibility.
+	waitFor(t, 60*time.Second, func() bool { return readAnalysis() != nil })
+	analysis := readAnalysis()
+	autoID, _ := analysis["job_id"].(float64)
+	if autoID <= 0 || analysis["summary"] == "" || analysis["stale"] != false ||
+		readJob(fmt.Sprintf("/api/issue-ai/jobs/%.0f", autoID))["status"] != "succeeded" {
+		t.Fatal(analysis)
 	}
 	expectedPromptEvidence := []string{"checkout.Investigate", traceLogMarker, "default-operation"}
 	matchingPrompts := func() (string, int) {
@@ -1059,11 +1065,6 @@ func TestStorageGatewayE2E(t *testing.T) {
 	if llmCalls != 1 {
 		t.Fatalf("automatic AI analysis matching calls=%d", llmCalls)
 	}
-	jsonProjectAPI(t, client, http.MethodPost, aiEndpoint, adminCookie, "default", nil, &analysis, http.StatusOK)
-	_, cachedCalls := matchingPrompts()
-	if analysis["cached"] != true || cachedCalls != llmCalls {
-		t.Fatalf("POST automatic AI cache: %#v matching_calls=%d->%d", analysis, llmCalls, cachedCalls)
-	}
 	postJSONTokenE2E(
 		t,
 		client,
@@ -1071,32 +1072,43 @@ func TestStorageGatewayE2E(t *testing.T) {
 		token1,
 		map[string]any{"events": []any{aiEvent("issue-ai-2", time.Now())}},
 	)
-	waitFor(t, 15*time.Second, func() bool {
-		analysis = nil
-		jsonProjectAPI(t, client, http.MethodGet, aiEndpoint, adminCookie, "default", nil, &analysis, http.StatusOK)
-		return analysis["stale"] == true
-	})
-	if analysis["stale"] != true {
-		t.Fatalf("stale AI cache: %#v", analysis)
+	waitFor(t, 15*time.Second, func() bool { return readAnalysis()["stale"] == true })
+	jsonProjectAPI(t, client, http.MethodPost, aiEndpoint, adminCookie, "default", nil, nil, 400)
+	post := func() (string, float64) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, aiEndpoint, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		addSessionCookies(req, adminCookie)
+		req.Header.Set(csrfHeaderName, adminCookie.csrfValue())
+		req.Header.Set("X-LO-Project", "default")
+		req.Header.Set("Idempotency-Key", "refresh-e2e")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var result map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil || resp.StatusCode != 202 {
+			t.Fatal(resp.StatusCode, result, err)
+		}
+		id, _ := result["job_id"].(float64)
+		location := resp.Header.Get("Location")
+		if id <= 0 || id == autoID || location != fmt.Sprintf("/api/issue-ai/jobs/%.0f", id) {
+			t.Fatal(result, location)
+		}
+		return location, id
 	}
-	// The test client and server are separate processes. Leave enough margin for
-	// the refreshed server timestamp to be later than the client event timestamp.
-	time.Sleep(50 * time.Millisecond)
-	analysis = nil
-	jsonProjectAPI(
-		t,
-		client,
-		http.MethodPost,
-		aiEndpoint+"?refresh=1",
-		adminCookie,
-		"default",
-		nil,
-		&analysis,
-		http.StatusOK,
-	)
+	location, id := post()
+	if replay, same := post(); replay != location || same != id {
+		t.Fatal(replay, same)
+	}
+	waitFor(t, 60*time.Second, func() bool { return readJob(location)["status"] == "succeeded" })
+	analysis = readAnalysis()
 	_, refreshedCalls := matchingPrompts()
-	if analysis["cached"] != false || analysis["stale"] == true || cachedCalls != 1 || refreshedCalls != 2 {
-		t.Fatalf("refreshed AI analysis=%#v matching_calls=%d->%d", analysis, cachedCalls, refreshedCalls)
+	if analysis["job_id"] != id || analysis["stale"] != false || refreshedCalls != 2 {
+		t.Fatal(analysis, refreshedCalls)
 	}
 	t.Log(
 		"issue AI AC3: a new Issue was analyzed asynchronously with real VictoriaLogs/VictoriaTraces context; notification-safe cache, stale, and refresh behavior passed",

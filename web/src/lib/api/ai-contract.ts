@@ -1,5 +1,5 @@
 import dayjs from "../dayjs.ts";
-import { normalizeLine, parseLogsTimestamp, type LogRow } from "./logs-contract.ts";
+import { normalizeLine, type LogRow } from "./logs-contract.ts";
 import { rangeById, resolveRange } from "./ranges.ts";
 import type { PromQueryRangeResponse, TimeSeries } from "./types.ts";
 
@@ -61,8 +61,7 @@ export interface IssueAiAnalysis {
   summary: string;
   probable_causes: ProbableCause[];
   suggested_actions: string[];
-  /** True when served from a stored analysis (not freshly generated). */
-  cached: boolean;
+  job_id?: number;
   /** True when newer events arrived after the analysis was produced. */
   stale: boolean;
   /** Epoch ms the analysis was generated at. */
@@ -246,13 +245,120 @@ export function normalizeAssistantExplain(value: unknown): { explanation: string
   return { explanation: raw.explanation };
 }
 
-/**
- * Validate `GET`/`POST /api/issues/:id/ai-analysis` (`internal/gateway/issue_ai_analysis.go`).
- *
- * The Go gateway serializes `ai_analysis_at` as an RFC3339 `*time.Time` string
- * and omits `stale` when false; mock data may pass epoch milliseconds. Both are
- * normalized into epoch milliseconds and an explicit boolean `stale`.
- */
+export type IssueAiJobTrigger = "automatic" | "manual";
+export type IssueAiJobStatus = "pending" | "running" | "succeeded" | "failed" | "cancelled";
+
+export interface IssueAiJob {
+  id: number;
+  project_id: number;
+  issue_id: number;
+  trigger: IssueAiJobTrigger;
+  requested_by?: string;
+  status: IssueAiJobStatus;
+  terminal_reason?: string;
+  context_cutoff_at: string;
+  max_attempts: number;
+  context_budget_bytes: number;
+  attempts_used: number;
+  prepare_failures: number;
+  eligible_at: string;
+  created_at: string;
+  started_at?: string;
+  finished_at?: string;
+  updated_at: string;
+}
+
+export interface IssueAiAnalysisStatus {
+  analysis: IssueAiAnalysis | null;
+  active_job: IssueAiJob | null;
+}
+
+export interface IssueAiAnalysisAccepted {
+  job_id: number;
+  status: IssueAiJobStatus;
+  coalesced: boolean;
+}
+
+export function isIssueAiJobActive(status: IssueAiJobStatus): boolean {
+  return status === "pending" || status === "running";
+}
+
+function jobStatus(value: unknown): IssueAiJobStatus {
+  switch (value) {
+    case "pending":
+    case "running":
+    case "succeeded":
+    case "failed":
+    case "cancelled":
+      return value;
+    default:
+      throw new TypeError("Invalid Issue AI job status");
+  }
+}
+
+function jobInteger(value: unknown, min = 1): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min) {
+    throw new TypeError("Invalid Issue AI integer");
+  }
+  return value;
+}
+
+function jobTime(value: unknown): string {
+  const rfc3339 = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+  if (typeof value !== "string" || !rfc3339.test(value) || !dayjs(value).isValid() ||
+      dayjs(value.slice(0, 10)).format("YYYY-MM-DD") !== value.slice(0, 10)) {
+    throw new TypeError("Invalid Issue AI timestamp");
+  }
+  return value;
+}
+
+export function normalizeIssueAiJob(value: unknown): IssueAiJob {
+  const raw = assertRecord(value, "issue ai job");
+  if (raw.trigger !== "automatic" && raw.trigger !== "manual") {
+    throw new TypeError("Invalid Issue AI trigger");
+  }
+  const job: IssueAiJob = {
+    id: jobInteger(raw.id),
+    project_id: jobInteger(raw.project_id),
+    issue_id: jobInteger(raw.issue_id),
+    trigger: raw.trigger,
+    status: jobStatus(raw.status),
+    context_cutoff_at: jobTime(raw.context_cutoff_at),
+    max_attempts: jobInteger(raw.max_attempts),
+    context_budget_bytes: jobInteger(raw.context_budget_bytes),
+    attempts_used: jobInteger(raw.attempts_used, 0),
+    prepare_failures: jobInteger(raw.prepare_failures, 0),
+    eligible_at: jobTime(raw.eligible_at),
+    created_at: jobTime(raw.created_at),
+    updated_at: jobTime(raw.updated_at),
+  };
+  for (const key of ["requested_by", "terminal_reason"] as const) {
+    if (raw[key] === undefined) continue;
+    if (typeof raw[key] !== "string") throw new TypeError("Invalid Issue AI " + key);
+    job[key] = raw[key];
+  }
+  for (const key of ["started_at", "finished_at"] as const) {
+    if (raw[key] !== undefined) job[key] = jobTime(raw[key]);
+  }
+  return job;
+}
+
+export function normalizeIssueAiAnalysisStatus(value: unknown): IssueAiAnalysisStatus {
+  const raw = assertRecord(value, "issue ai analysis status");
+  const active = raw.active_job === null ? null : normalizeIssueAiJob(raw.active_job);
+  if (active && !isIssueAiJobActive(active.status)) throw new TypeError("Expected an active job");
+  return {
+    analysis: raw.analysis === null ? null : normalizeIssueAiAnalysis(raw.analysis),
+    active_job: active,
+  };
+}
+
+export function normalizeIssueAiAnalysisAccepted(value: unknown): IssueAiAnalysisAccepted {
+  const raw = assertRecord(value, "issue ai analysis request");
+  if (typeof raw.coalesced !== "boolean") throw new TypeError("Invalid coalesced flag");
+  return { job_id: jobInteger(raw.job_id), status: jobStatus(raw.status), coalesced: raw.coalesced };
+}
+
 export function normalizeIssueAiAnalysis(value: unknown): IssueAiAnalysis {
   const raw = assertRecord(value, "issue ai analysis response");
   if (typeof raw.summary !== "string") {
@@ -287,29 +393,16 @@ export function normalizeIssueAiAnalysis(value: unknown): IssueAiAnalysis {
     }
     return action;
   });
-  if (typeof raw.cached !== "boolean") {
-    throw new TypeError("issue ai analysis.cached must be a boolean");
+  if (typeof raw.stale !== "boolean") {
+    throw new TypeError("issue ai analysis.stale must be a boolean");
   }
-  if (raw.stale !== undefined && typeof raw.stale !== "boolean") {
-    throw new TypeError("issue ai analysis.stale must be a boolean when present");
-  }
-
-  let analyzedAtMs = 0;
-  if (raw.ai_analysis_at !== undefined && raw.ai_analysis_at !== null) {
-    const parsed = parseLogsTimestamp(raw.ai_analysis_at);
-    if (parsed.ms <= 0 && raw.ai_analysis_at !== 0) {
-      throw new TypeError("issue ai analysis.ai_analysis_at must be a valid timestamp");
-    }
-    analyzedAtMs = parsed.ms;
-  }
-
   return {
     summary: raw.summary,
     probable_causes: probableCauses,
     suggested_actions: suggestedActions,
-    cached: raw.cached,
-    stale: raw.stale === true,
-    ai_analysis_at: analyzedAtMs,
+    ...(raw.job_id === undefined ? {} : { job_id: jobInteger(raw.job_id) }),
+    stale: raw.stale,
+    ai_analysis_at: dayjs(jobTime(raw.ai_analysis_at)).valueOf(),
   };
 }
 
