@@ -10,12 +10,16 @@ import {
   normalizeAssistantExplain,
   normalizeAssistantLogs,
   normalizeIssueAiAnalysis,
+  normalizeIssueAiAnalysisAccepted,
+  normalizeIssueAiAnalysisStatus,
+  normalizeIssueAiJob,
+  isIssueAiJobActive,
   resolveAssistantTimeRange,
   validateAiSettingsUpdate,
 } from "./ai-contract.ts";
-import { updateAiSettings } from "./ai.ts";
+import { getIssueAiAnalysis, requestIssueAiAnalysis, shouldPollIssueAiJob, updateAiSettings } from "./ai.ts";
 import { ApiError } from "./client.ts";
-import { mockAiSettingsPut } from "./mock-ai.ts";
+import { mockAiSettingsPut, mockGetIssueAiJob, mockRequestIssueAnalysis } from "./mock-ai.ts";
 
 const originalWindow = globalThis.window;
 const originalDocument = globalThis.document;
@@ -226,11 +230,10 @@ test("AI status, settings, test, and explain match gateway JSON shapes strictly"
   assert.throws(() => normalizeAssistantExplain({}));
 });
 
-test("normalizeIssueAiAnalysis matches Go issueAIResponse (RFC3339 ai_analysis_at and omitted stale)", () => {
-  // Exact wire output of issueAIResponse(row, true) in internal/gateway/issue_ai_analysis.go:
-  // row.AIAnalysisAt is *time.Time -> RFC3339 string, and `stale` is omitted when not stale.
+test("published analysis includes an optional job and an explicit stale flag", () => {
   const freshWire = {
-    cached: true,
+    job_id: 11,
+    stale: false,
     ai_analysis_at: "2026-11-21T09:00:00Z",
     summary: "Null dereference on empty cart.",
     probable_causes: [
@@ -240,15 +243,18 @@ test("normalizeIssueAiAnalysis matches Go issueAIResponse (RFC3339 ai_analysis_a
   };
 
   const normalized = normalizeIssueAiAnalysis(freshWire);
-  assert.equal(normalized.cached, true);
+  assert.equal(normalized.job_id, 11);
   assert.equal(normalized.stale, false);
   assert.equal(normalized.ai_analysis_at, Date.parse("2026-11-21T09:00:00Z"));
   assert.equal(normalized.probable_causes[0].confidence, "high");
 
-  const staleWire = { ...freshWire, cached: false, stale: true, ai_analysis_at: 1_795_165_200_000 };
+  const staleWire = { ...freshWire, job_id: undefined, stale: true };
   const normalizedStale = normalizeIssueAiAnalysis(staleWire);
   assert.equal(normalizedStale.stale, true);
-  assert.equal(normalizedStale.ai_analysis_at, 1_795_165_200_000);
+  assert.equal(normalizedStale.job_id, undefined);
+  assert.throws(() => normalizeIssueAiAnalysis({ ...freshWire, stale: undefined }));
+  assert.throws(() => normalizeIssueAiAnalysis({ ...freshWire, ai_analysis_at: "bad" }));
+  assert.throws(() => normalizeIssueAiAnalysis({ ...freshWire, job_id: "11" }));
 
   assert.throws(
     () =>
@@ -336,4 +342,101 @@ test("mockAiSettingsPut allows enabling ollama without an API key and rejects re
   assert.equal(saved.enabled, true);
   assert.equal(saved.provider, "ollama");
   assert.equal(saved.has_api_key, false);
+});
+
+test("Issue AI reads only public job fields and validates the Go wire types", () => {
+  const at = "2026-12-23T19:20:03.123456789+08:00";
+  const job = {
+    id: 9, project_id: 1, issue_id: 42, trigger: "manual", status: "running",
+    requested_by: "member", context_cutoff_at: at, max_attempts: 2, context_budget_bytes: 24576,
+    attempts_used: 1, prepare_failures: 0, eligible_at: at, created_at: at, started_at: at, updated_at: at,
+  };
+  const active = { ...job, claim_epoch: 1, claim_owner: "secret", lease_until: at };
+  assert.deepEqual(normalizeIssueAiJob(active), job);
+  assert.deepEqual(normalizeIssueAiAnalysisStatus({ analysis: null, active_job: active }), {
+    analysis: null, active_job: job,
+  });
+  const accepted = { job_id: 9, status: "pending", coalesced: true };
+  assert.deepEqual(normalizeIssueAiAnalysisAccepted({ ...accepted, claim_owner: "secret" }), accepted);
+  assert.throws(() => normalizeIssueAiAnalysisAccepted({ ...accepted, coalesced: 1 }));
+  assert.throws(() => normalizeIssueAiAnalysisStatus({ analysis: null }));
+  for (const invalid of [
+    { id: 0 }, { trigger: "auto" }, { status: "done" }, { requested_by: 1 },
+    { attempts_used: 1.5 }, { created_at: "2026-02-31T09:00:00Z" }, { started_at: 123 },
+    { eligible_at: "not a date" }, { finished_at: null }, { terminal_reason: false },
+  ]) assert.throws(() => normalizeIssueAiJob({ ...job, ...invalid }));
+  for (const status of ["pending", "running", "succeeded", "failed", "cancelled"]) {
+    const parsed = normalizeIssueAiJob({ ...job, status, trigger: "automatic" });
+    assert.equal(isIssueAiJobActive(parsed.status), ["pending", "running"].includes(status));
+  }
+});
+
+test("manual analysis sends a fresh key per action, accepts explicit replay keys and preserves 404", async () => {
+  vi.stubGlobal("window", { location: { origin: "http://localhost:5173" } });
+  vi.stubGlobal("document", { cookie: "lo_csrf=csrf" });
+  const keys: string[] = [];
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, "/api/issues/42/ai-analysis");
+    const headers = new Headers(init.headers);
+    assert.equal(headers.get("X-LO-Project"), "demo");
+    if (init.method === "GET") return Response.json({ error: "not found" }, { status: 404 });
+    keys.push(headers.get("Idempotency-Key") ?? "");
+    return Response.json({ job_id: 8, status: "pending", coalesced: false }, { status: 202 });
+  });
+  const opts = { project: "demo" };
+  assert.equal((await requestIssueAiAnalysis("42", opts)).job_id, 8);
+  await requestIssueAiAnalysis("42", opts);
+  await requestIssueAiAnalysis("42", { ...opts, idempotencyKey: "replay" });
+  assert.ok(keys[0] && keys[1] && keys[0] !== keys[1]);
+  assert.equal(keys[2], "replay");
+  await assert.rejects(getIssueAiAnalysis("42", undefined, "demo"), { status: 404 });
+});
+
+test("manual analysis sends a UUID v4 on HTTP without crypto.randomUUID", async () => {
+  vi.stubGlobal("window", { location: { origin: "http://172.17.0.1:4199" } });
+  vi.stubGlobal("document", { cookie: "" });
+  const getRandomValues = vi.fn(crypto.getRandomValues.bind(crypto));
+  vi.stubGlobal("crypto", { randomUUID: undefined, getRandomValues });
+  let key = "";
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    key = new Headers(init.headers).get("Idempotency-Key") ?? "";
+    return Response.json({ job_id: 8, status: "pending", coalesced: false }, { status: 202 });
+  });
+  assert.equal((await requestIssueAiAnalysis("42", { project: "demo" })).job_id, 8);
+  assert.equal(getRandomValues.mock.calls.length, 1);
+  assert.match(key, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+});
+
+test("job polling recovers from transient errors and stops on terminal jobs or lost access", () => {
+  assert.ok(shouldPollIssueAiJob(undefined, new TypeError("offline")));
+  assert.ok(shouldPollIssueAiJob("running", new ApiError("unavailable", 503)));
+  for (const status of [401, 403, 404]) {
+    assert.equal(shouldPollIssueAiJob("pending", new ApiError("denied", status)), false);
+  }
+  for (const status of ["succeeded", "failed", "cancelled"] as const) {
+    assert.equal(shouldPollIssueAiJob(status, null), false);
+  }
+});
+
+test("mock jobs replay and coalesce within a project, then allow a fresh run", async () => {
+  vi.stubGlobal("localStorage", { getItem: () => JSON.stringify({ enabled: true }) });
+  vi.useFakeTimers();
+  try {
+    for (const key of [" ", "a\u0080", "界".repeat(86)]) {
+      await assert.rejects(mockRequestIssueAnalysis("42", key, "a"), { status: 400 });
+    }
+    const first = await mockRequestIssueAnalysis("42", "start", "a");
+    assert.equal(first.status, "pending");
+    assert.deepEqual(await mockRequestIssueAnalysis("42", "start", "a"), first);
+    assert.deepEqual(await mockRequestIssueAnalysis("42", "other", "a"), { ...first, coalesced: true });
+    await assert.rejects(mockRequestIssueAnalysis("43", "start", "a"), { code: "idempotency_key_conflict" });
+    await assert.rejects(mockGetIssueAiJob(first.job_id, "b"), { status: 404 });
+    vi.advanceTimersByTime(800);
+    assert.equal((await mockGetIssueAiJob(first.job_id, "a")).status, "running");
+    vi.advanceTimersByTime(2000);
+    assert.equal((await mockRequestIssueAnalysis("42", "start", "a")).status, "succeeded");
+    assert.notEqual((await mockRequestIssueAnalysis("42", "refresh", "a")).job_id, first.job_id);
+  } finally {
+    vi.useRealTimers();
+  }
 });

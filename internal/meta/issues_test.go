@@ -1,13 +1,16 @@
 package meta
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"sync"
 	"testing"
 	"time"
 
+	dbent "github.com/eimsound/lazy-observe/internal/db/ent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issue"
 	"github.com/eimsound/lazy-observe/internal/errortrack"
 )
@@ -453,4 +456,16 @@ func TestSaveIssueAnalysisClearsJobID(t *testing.T) {
 			t.Fatalf("manual projection should have no job: %+v err=%v", row, err)
 		}
 	})
+}
+
+func TestIssueViewAIAnalysisJobID(t *testing.T) {
+	id := 73
+	for _, jobID := range []*int{nil, &id} {
+		view := issueView(&dbent.Issue{AiAnalysisJobID: jobID})
+		data, err := json.Marshal(view)
+		if err != nil || (jobID == nil && bytes.Contains(data, []byte("ai_analysis_job_id"))) ||
+			(jobID != nil && (view.AIAnalysisJobID == nil || *view.AIAnalysisJobID != id || !bytes.Contains(data, []byte(`"ai_analysis_job_id":73`)))) {
+			t.Fatalf("jobID=%v view=%s err=%v", jobID, data, err)
+		}
+	}
 }

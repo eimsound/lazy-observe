@@ -29,6 +29,7 @@ export class ApiError extends Error {
 }
 
 export interface RequestOptions {
+  headers?: Record<string, string>;
   params?: Record<string, string | number | undefined>;
   signal?: AbortSignal;
   /** Override the base path (defaults to /api/v1). */
@@ -81,10 +82,11 @@ function identityHeaders(projectOverride?: string): Record<string, string> {
 
 /**
  * Echo the double-submit CSRF cookie back through the X-CSRF-Token header on
- * mutating requests. The cookie is set at login when the backend enables CSRF;
+ * JSON requests. The cookie is set at login when the backend enables CSRF;
  * when it is absent the header is simply omitted (compatible with both modes).
  */
 function csrfHeaders(): Record<string, string> {
+  if (typeof document === "undefined") return {};
   const match = document.cookie.match(/(?:^|;\s*)lo_csrf=([^;]+)/);
   if (!match) return {};
   try {
@@ -138,11 +140,21 @@ function toError(body: unknown, status: number): ApiError {
   return new ApiError(msg, status, typeof code === "string" ? code : undefined);
 }
 
-export async function apiGet<T>(path: string, opts: RequestOptions = {}): Promise<T> {
-  const headers: Record<string, string> = {
+// Fetch merges duplicate header names case-insensitively. Reserve identity headers
+// even when no project or CSRF cookie is present.
+function jsonHeaders(opts: RequestOptions): Record<string, string> {
+  const custom = Object.entries(opts.headers ?? {}).filter(
+    ([key]) => !["x-lo-project", "x-csrf-token"].includes(key.toLowerCase()),
+  );
+  return {
     Accept: "application/json",
+    ...Object.fromEntries(custom),
     ...identityHeaders(opts.project),
   };
+}
+
+export async function apiGet<T>(path: string, opts: RequestOptions = {}): Promise<T> {
+  const headers = jsonHeaders(opts);
 
   let res: Response;
   try {
@@ -202,11 +214,7 @@ export async function apiSend<T>(
   body?: unknown,
   opts: RequestOptions = {},
 ): Promise<T> {
-  const headers: Record<string, string> = {
-    Accept: "application/json",
-    ...identityHeaders(opts.project),
-    ...csrfHeaders(),
-  };
+  const headers: Record<string, string> = { ...jsonHeaders(opts), ...csrfHeaders() };
   if (body !== undefined) headers["Content-Type"] = "application/json";
 
   let res: Response;

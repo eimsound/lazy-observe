@@ -168,6 +168,9 @@ func TestUnassignedUserProjectIsolationAndReadOnlyEndpoints(t *testing.T) {
 		{http.MethodGet, "/api/v1/logs/query?query=*", ""},
 		{http.MethodGet, "/api/traces/services", ""},
 		{http.MethodGet, "/api/issues", ""},
+		{http.MethodGet, "/api/issue-ai/jobs/1", ""},
+		{http.MethodGet, "/api/issues/1/ai-analysis", ""},
+		{http.MethodPost, "/api/issues/1/ai-analysis", ""},
 		{http.MethodGet, "/api/replay/sessions", ""},
 		{http.MethodGet, "/api/profiles", ""},
 		{http.MethodGet, "/api/v1/performance/endpoints", ""},
@@ -299,7 +302,7 @@ func TestProjectMembershipAPIAndLazyObserveAccess(t *testing.T) {
 		Management:  management.New(store),
 		Alerts:      alerts,
 		AIEnabled:   true,
-		AIClient:    &issueAIFake{output: `{"summary":"ok","probable_causes":[],"suggested_actions":[]}`},
+		AIClient:    &assistantFakeAI{},
 		RequireCSRF: true,
 	})
 	t.Cleanup(func() { _ = gw.Shutdown() })

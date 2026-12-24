@@ -1,3 +1,4 @@
+import { getProjectSlug } from "@/lib/settings";
 import { ApiError } from "./client";
 import { mockQueryRange } from "./mock";
 import { mockQueryLogs } from "./mock-logs";
@@ -16,6 +17,9 @@ import type {
   AssistantResult,
   AssistantTimeRange,
   IssueAiAnalysis,
+  IssueAiJob,
+  IssueAiAnalysisStatus,
+  IssueAiAnalysisAccepted,
   ProbableCause,
 } from "./ai";
 import dayjs from "../dayjs.ts";
@@ -290,6 +294,9 @@ export async function mockAssistantExplain(req: {
 // ---- Issue AI analysis ----------------------------------------------------
 
 const store = new Map<string, IssueAiAnalysis>();
+const jobs = new Map<number, { project: string; id: string; job: IssueAiJob }>();
+const active = new Map<string, IssueAiJob>();
+const requests = new Map<string, { id: string; job: IssueAiJob; coalesced: boolean }>();
 
 /** Half of issue ids are flagged so the "stale -> refresh" flow is demoable. */
 function staleEligible(id: string): boolean {
@@ -366,32 +373,96 @@ function buildAnalysis(id: string): AnalysisText {
   };
 }
 
-function generate(id: string, refresh: boolean): IssueAiAnalysis {
-  const text = buildAnalysis(id);
-  const analysis: IssueAiAnalysis = {
-    summary: text.summary,
-    probable_causes: text.causes,
-    suggested_actions: text.actions,
-    cached: false,
-    // A freshly generated analysis is stale only when new events already arrived
-    // (mock: deterministic per id); a refresh always clears it.
-    stale: refresh ? false : staleEligible(id),
-    ai_analysis_at: dayjs().valueOf(),
+function advance(project: string, id: string): IssueAiJob | null {
+  const scope = JSON.stringify([project, id]);
+  const job = active.get(scope);
+  if (!job) return null;
+  const now = dayjs();
+  const elapsed = now.diff(dayjs(job.created_at));
+  if (!mockAiIsEnabled()) {
+    job.status = "cancelled";
+    job.terminal_reason = "ai_disabled";
+  } else {
+    if (elapsed < 400) return job;
+    if (!job.started_at) {
+      job.status = "running";
+      job.attempts_used = 1;
+      job.started_at = job.updated_at = dayjs(job.created_at).add(400, "ms").toISOString();
+    }
+    if (elapsed < 1800) return job;
+    const text = buildAnalysis(id);
+    store.set(scope, {
+      job_id: job.id,
+      summary: text.summary,
+      probable_causes: text.causes,
+      suggested_actions: text.actions,
+      stale: !store.has(scope) && staleEligible(id),
+      ai_analysis_at: now.valueOf(),
+    });
+    job.status = "succeeded";
+  }
+  job.finished_at = job.updated_at = now.toISOString();
+  active.delete(scope);
+  return null;
+}
+
+export async function mockGetIssueAnalysis(
+  id: string, project = getProjectSlug(),
+): Promise<IssueAiAnalysisStatus> {
+  const job = advance(project, id);
+  return delay({
+    analysis: store.get(JSON.stringify([project, id])) ?? null,
+    active_job: job ? { ...job } : null,
+  }, 100);
+}
+
+export async function mockRequestIssueAnalysis(
+  id: string, key: string, project = getProjectSlug(),
+): Promise<IssueAiAnalysisAccepted> {
+  if (!key?.trim()) {
+    throw new ApiError("Idempotency-Key header is required", 400, "idempotency_key_required");
+  }
+  if (new TextEncoder().encode(key.trim()).length > 255 || /[\p{Cc}\p{Cs}]/u.test(key)) {
+    throw new ApiError("invalid Idempotency-Key header", 400, "invalid_idempotency_key");
+  }
+  const request = JSON.stringify([project, key.trim()]);
+  const replay = requests.get(request);
+  if (replay && replay.id !== id) {
+    throw new ApiError("Idempotency-Key was already used for a different issue", 409, "idempotency_key_conflict");
+  }
+  const current = advance(project, id);
+  if (replay) {
+    return { job_id: replay.job.id, status: replay.job.status, coalesced: replay.coalesced };
+  }
+  if (!mockAiIsEnabled()) throw new ApiError("AI integration is disabled", 409, "ai_disabled");
+
+  const now = dayjs().toISOString();
+  const job: IssueAiJob = current ?? {
+    id: jobs.size + 1,
+    project_id: hash(project) || 1,
+    issue_id: Number(id) || hash(id) || 1,
+    trigger: "manual",
+    status: "pending",
+    max_attempts: 2,
+    context_budget_bytes: 24576,
+    attempts_used: 0,
+    prepare_failures: 0,
+    context_cutoff_at: now,
+    eligible_at: now,
+    created_at: now,
+    updated_at: now,
   };
-  store.set(id, analysis);
-  return analysis;
+  active.set(JSON.stringify([project, id]), job);
+  jobs.set(job.id, { project, id, job });
+  requests.set(request, { id, job, coalesced: !!current });
+  return { job_id: job.id, status: job.status, coalesced: !!current };
 }
 
-export async function mockGetIssueAnalysis(id: string): Promise<IssueAiAnalysis | null> {
-  const existing = store.get(id);
-  if (!existing) return delay(null, 200);
-  return delay({ ...existing, cached: true }, 200);
-}
-
-export async function mockGenerateIssueAnalysis(
-  id: string,
-  refresh: boolean,
-): Promise<IssueAiAnalysis> {
-  ensureEnabled();
-  return delay(generate(id, refresh), 900);
+export async function mockGetIssueAiJob(
+  jobId: string | number, project = getProjectSlug(),
+): Promise<IssueAiJob> {
+  const entry = jobs.get(Number(jobId));
+  if (!entry || entry.project !== project) throw new ApiError("Job not found", 404);
+  advance(project, entry.id);
+  return { ...entry.job };
 }

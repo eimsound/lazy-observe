@@ -421,6 +421,42 @@ test("问题：打开 Issue 并检查堆栈与关联入口", async ({ page }) =>
   await expect(page.getByRole("button", { name: "原始 JSON" })).toBeVisible();
 });
 
+test("问题：首次生成分析遇到客户端错误时提示失败并允许重试", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("lo-mock-ai-settings", JSON.stringify({ enabled: true, provider: "ollama", model: "demo" }));
+  });
+  await openFeature(page, "/issues");
+  await page.locator("main ul li button").first().click();
+  const generate = page.getByRole("button", { name: "AI 分析", exact: true });
+  await expect(generate).toBeEnabled();
+  await page.evaluate(() => {
+    crypto.randomUUID = () => { throw new TypeError("private client detail"); };
+  });
+  await generate.click();
+  await expect(page.getByText("生成分析失败", { exact: true })).toBeVisible();
+  await expect(generate).toBeEnabled();
+});
+
+test("问题：异步生成 AI 分析，刷新时保留现有结论", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("lo-mock-ai-settings", JSON.stringify({ enabled: true, provider: "ollama", model: "demo" }));
+  });
+  await openFeature(page, "/issues");
+  await page.locator("main ul li button").first().click();
+  await page.getByRole("button", { name: "AI 分析", exact: true }).click();
+  await expect(page.getByText("正在分析…", { exact: true })).toBeVisible();
+  const summary = page.getByText("概述", { exact: true }).locator("..").locator("p");
+  await expect(summary).toBeVisible();
+  const previous = await summary.innerText();
+  const refresh = page.getByRole("button", { name: "刷新", exact: true });
+  await refresh.click();
+  await expect(page.getByText("正在分析…", { exact: true })).toBeVisible();
+  await expect(refresh).toBeDisabled();
+  await expect(summary).toHaveText(previous);
+  await expect(refresh).toBeEnabled();
+  await expect(summary).toBeVisible();
+});
+
 test("回放：筛选错误会话并加载播放器与时间轴标记", async ({ page }) => {
   await openFeature(page, "/replays");
 

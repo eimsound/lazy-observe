@@ -457,6 +457,8 @@ export const zh = {
     you: "你",
   },
   aiAnalysis: {
+    pending: "等待分析…",
+    cancelled: "分析已取消",
     title: "AI 分析",
     generate: "AI 分析",
     generating: "正在分析…",

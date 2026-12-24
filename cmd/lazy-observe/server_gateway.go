@@ -247,6 +247,7 @@ func startGatewayWithRuntime(
 			Tokens:                  metadata.store,
 			UploadTokens:            metadata.store,
 			ProjectAIConfigs:        metadata.store,
+			IssueAIJobs:             metadata.store,
 			IssueAIAutoJobs:         metadata.store,
 			AIAgentTokens:           metadata.store,
 			AIAgentAdmin:            metadata.store,

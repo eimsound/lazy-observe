@@ -206,6 +206,9 @@ func wireMetadataCapabilities(cfg *Config) {
 	if !ok {
 		return
 	}
+	if cfg.IssueAIJobs == nil {
+		cfg.IssueAIJobs = store
+	}
 	if cfg.Issues == nil {
 		cfg.Issues = store
 	}

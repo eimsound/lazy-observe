@@ -109,6 +109,22 @@ Administrators use `GET /api/ai/settings` and `PUT /api/ai/settings`. PUT preser
 
 `POST /api/ai/test` makes one synchronous, non-streaming request from the gateway using the saved, enabled Issue AI thinking, output and timeout settings. With a null output limit, Anthropic receives `max_tokens: 16384`. OpenAI, DeepSeek and Ollama omit the output limit. A successful response includes `executed_from: "gateway"`, `latency_ms`, `model`, `echo`, `finish_reason` and, when available, `provider_request_id`. Disabled AI returns HTTP 409. A failed provider call returns HTTP 502 with a diagnostic `kind` and `executed_from`. It leaves settings and the enabled state unchanged and omits provider error text and credentials.
 
+#### Issue AI analysis and job status
+
+Members and administrators generate or refresh an analysis with `POST /api/issues/:id/ai-analysis`. Supply a new `Idempotency-Key` for each action and reuse it when retrying that action. Missing, blank or invalid keys return `400`. Keys are limited to 255 UTF-8 bytes after trimming and must contain no control characters.
+
+- `202 Accepted` returns `{job_id, status, coalesced}` and `Location: /api/issue-ai/jobs/:job_id`. Requests for an issue with an active job join that job. Replaying the key for the same actor, project and issue returns the same job ID, even after AI is disabled.
+- A new request while AI is disabled returns `409 ai_disabled`. Reusing a key for a different issue within the same actor and project returns `409 idempotency_key_conflict`.
+- Each gateway process allows 6 requests per minute per actor across projects and 10 per minute per project across actors. A `429 rate_limited` response includes `Retry-After` in seconds.
+
+Project readers, including viewers, can use these endpoints.
+
+- `GET /api/issues/:id/ai-analysis` returns `200 OK` with `{analysis, active_job}`. Either value can be `null`. The latest successful analysis includes `summary`, `probable_causes`, `suggested_actions`, `ai_analysis_at`, optional `job_id` and `stale` (newer events exist). It stays available during a refresh and after failure or cancellation.
+- `GET /api/issue-ai/jobs/:job_id` returns `404` for missing jobs and jobs in other projects. Poll while `status` is `pending` or `running`. Stop at `succeeded`, `failed` or `cancelled`. Reader-visible fields include job, project and issue IDs, trigger, requester, status, terminal reason, timestamps, attempt counts and limits, preparation failures and context budget. Owner, epoch, lease and credentials are excluded.
+- `GET /api/issues/:id` and `GET /api/v1/issues/:id` may include the same job object as `active_ai_job` while a run is active.
+
+If the gateway cannot create a job or read the analysis or job status, the corresponding endpoint returns `503 service_unavailable`. Issue detail remains available without `active_ai_job` if the active job lookup fails.
+
 #### Automatic Issue AI analysis by project
 
 Viewers, members and administrators with project access can read `GET /api/projects/:id/ai-config`. It returns `project_id`, `automatic_issue_analysis_enabled` (default `false`), `automatic_daily_limit` (integer 1–10000, default `20`) and, when available, `updated_at` and `updated_by`.

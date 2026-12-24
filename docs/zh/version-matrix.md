@@ -109,6 +109,22 @@
 
 `POST /api/ai/test` 由网关使用已保存并启用的 Issue AI 思考、输出上限和超时设置，同步发起一次非流式请求。输出上限为空时，Anthropic 使用 `max_tokens: 16384`，OpenAI、DeepSeek 和 Ollama 省略输出上限。成功响应含 `executed_from: "gateway"`、`latency_ms`、`model`、`echo` 和 `finish_reason`，有请求 ID 时还会返回 `provider_request_id`。AI 关闭时返回 HTTP 409。供应商调用失败时返回 HTTP 502、诊断类别 `kind` 和 `executed_from`，不回显供应商错误原文或凭据，不回滚设置或禁用 AI。
 
+#### Issue AI 分析与任务状态
+
+成员和管理员通过 `POST /api/issues/:id/ai-analysis` 生成或刷新分析。每次操作须提供新的 `Idempotency-Key`，重试同一操作时复用原键。缺失、空白或非法的键返回 `400`。键去除首尾空白后最多 255 个 UTF-8 字节，不能含控制字符。
+
+- `202 Accepted` 返回 `{job_id, status, coalesced}` 和 `Location: /api/issue-ai/jobs/:job_id`。同一 Issue 已有活动任务时，请求合并到该任务。同一操作者在同一项目对同一 Issue 重放原键会得到原任务 ID，即使 AI 随后被禁用。
+- AI 禁用时新请求返回 `409 ai_disabled`。同一操作者在同一项目为其他 Issue 复用原键返回 `409 idempotency_key_conflict`。
+- 每个网关进程独立限流，每名操作者跨项目每分钟 6 次，每个项目跨操作者每分钟 10 次。超限返回 `429 rate_limited`，`Retry-After` 给出等待秒数。
+
+有项目读取权限的用户（含查看者）可以使用以下接口。
+
+- `GET /api/issues/:id/ai-analysis` 返回 `200 OK` 和 `{analysis, active_job}`，两项都可为 `null`。最近成功的分析含 `summary`、`probable_causes`、`suggested_actions`、`ai_analysis_at`、可选的 `job_id` 和 `stale`（分析后是否有新事件）。刷新期间、失败或取消后仍可读取上次成功结果。
+- `GET /api/issue-ai/jobs/:job_id` 在任务不存在或属于其他项目时返回 `404`。`status` 为 `pending` 或 `running` 时可轮询，进入 `succeeded`、`failed` 或 `cancelled` 后停止。可读字段包括任务、项目与 Issue ID、触发方式、请求者、状态、终止原因、时间戳、尝试次数与上限、准备失败次数和上下文预算。不返回所有者、纪元、租约或凭据。
+- `GET /api/issues/:id` 和 `GET /api/v1/issues/:id` 在任务活动期间可通过可选字段 `active_ai_job` 返回相同的任务对象。
+
+网关无法创建任务、读取分析结果或查询任务状态时，相应接口返回 `503 service_unavailable`。活动任务查询失败时，Issue 详情仍可读取，响应中省略 `active_ai_job`。
+
 #### 项目自动 Issue AI 分析
 
 有项目访问权限的查看者、成员和管理员可通过 `GET /api/projects/:id/ai-config` 读取配置。响应包含 `project_id`、`automatic_issue_analysis_enabled`（默认 `false`）、`automatic_daily_limit`（整数 1–10000，默认 `20`），有更新记录时还会返回 `updated_at` 和 `updated_by`。
