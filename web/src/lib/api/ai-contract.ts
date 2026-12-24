@@ -511,3 +511,293 @@ export function normalizeAssistantAnswer(value: unknown): AssistantAnswer {
       : { kind: "logs", rows: normalizeAssistantLogs(wire.result) };
   return base;
 }
+
+interface IssueAiAttemptConfig {
+  job_id: number;
+  seq: number;
+  started_at: string;
+  provider: string;
+  model: string;
+  protocol: string;
+  base_url: string;
+  thinking_config: { thinking?: { type: string }; reasoning_effort?: string } | null;
+  model_params: { temperature?: number; top_p?: number; max_output_tokens?: number };
+  connect_timeout_seconds: number;
+  total_timeout_seconds: number;
+  max_response_bytes: number;
+}
+
+export interface IssueAiAttempt extends IssueAiAttemptConfig {
+  id: number;
+  status: "running" | "succeeded" | "failed" | "lease_lost" | "cancelled";
+  error_class: string | null;
+  error_message: string | null;
+  http_status: number | null;
+  response_content: string | null;
+  response_reasoning: string | null;
+  tool_calls: { id: string; type: string; name: string; arguments: string }[] | null;
+  raw_usage: string | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  total_tokens: number | null;
+  reasoning_tokens: number | null;
+  cache_read_tokens: number | null;
+  cache_creation_tokens: number | null;
+  provider_request_id: string | null;
+  finish_reason: string | null;
+  parse_error: string | null;
+  finished_at: string | null;
+  next_retry_at: string | null;
+}
+
+export interface IssueAiAttemptsResponse {
+  job_id: number;
+  attempts: IssueAiAttempt[];
+}
+
+export interface IssueAiAttemptInvocation extends IssueAiAttemptConfig {
+  attempt_id: number;
+  system_prompt: string;
+  messages: { role: string; content: string }[];
+}
+
+function jobString(value: unknown): string {
+  if (typeof value !== "string") throw new TypeError("Invalid Issue AI string");
+  return value;
+}
+
+function jobChoice<const T extends string>(value: unknown, choices: readonly T[]): T {
+  const match = choices.find((choice) => choice === value);
+  if (!match) throw new TypeError("Invalid Issue AI enum");
+  return match;
+}
+
+function jobArray<T>(value: unknown, parse: (item: unknown) => T): T[] {
+  if (!Array.isArray(value)) throw new TypeError("Invalid Issue AI list");
+  return value.map(parse);
+}
+
+function nullable<T>(value: unknown, parse: (item: unknown) => T): T | null {
+  return value === null ? null : parse(value);
+}
+
+function count(value: unknown): number {
+  return jobInteger(value, 0);
+}
+
+// Failed attempts can retain an invalid endpoint. Keep diagnostics readable without exposing credentials.
+function diagnosticBaseUrl(base: string): string {
+  try {
+    const url = new URL(base);
+    if (url.protocol === "http:" || url.protocol === "https:") {
+      return base === url.origin ? url.origin : url.origin + url.pathname;
+    }
+  } catch {
+    // Redact malformed endpoints the same way as unsupported schemes.
+  }
+  return base.split(/[?#]/, 1)[0].replace(/:\/\/[^/]+@/, "://");
+}
+
+// Only expose the public request fields emitted by the Issue AI prompt builder.
+function attemptConfig(raw: Record<string, unknown>): IssueAiAttemptConfig {
+  const base_url = diagnosticBaseUrl(jobString(raw.base_url));
+  const params = assertRecord(raw.model_params, "model_params");
+  const model_params: IssueAiAttemptConfig["model_params"] = {};
+  for (const key of ["temperature", "top_p", "max_output_tokens"] as const) {
+    const value = params[key];
+    if (value === undefined) continue;
+    if (typeof value !== "number" || !Number.isFinite(value)) throw new TypeError("Invalid model parameter");
+    model_params[key] = key === "max_output_tokens" ? jobInteger(value) : value;
+  }
+  const thinking_config = nullable(raw.thinking_config, (value) => {
+    const config = assertRecord(value, "thinking_config");
+    const result: NonNullable<IssueAiAttemptConfig["thinking_config"]> = {};
+    if (config.thinking !== undefined) {
+      result.thinking = { type: jobString(assertRecord(config.thinking, "thinking").type) };
+    }
+    if (config.reasoning_effort !== undefined) result.reasoning_effort = jobString(config.reasoning_effort);
+    return result;
+  });
+  return {
+    job_id: jobInteger(raw.job_id), seq: jobInteger(raw.seq), started_at: jobTime(raw.started_at),
+    provider: jobString(raw.provider), model: jobString(raw.model), protocol: jobString(raw.protocol),
+    base_url, thinking_config, model_params,
+    connect_timeout_seconds: jobInteger(raw.connect_timeout_seconds),
+    total_timeout_seconds: jobInteger(raw.total_timeout_seconds),
+    max_response_bytes: jobInteger(raw.max_response_bytes),
+  };
+}
+
+export function normalizeIssueAiAttempt(value: unknown): IssueAiAttempt {
+  const raw = assertRecord(value, "issue ai attempt");
+  return {
+    ...attemptConfig(raw),
+    id: jobInteger(raw.id),
+    status: jobChoice(raw.status, ["running", "succeeded", "failed", "lease_lost", "cancelled"]),
+    error_class: nullable(raw.error_class, jobString),
+    error_message: nullable(raw.error_message, jobString),
+    http_status: nullable(raw.http_status, (value) => {
+      const status = jobInteger(value, 100);
+      if (status > 999) throw new TypeError("Invalid Issue AI HTTP status");
+      return status;
+    }),
+    response_content: nullable(raw.response_content, jobString),
+    response_reasoning: nullable(raw.response_reasoning, jobString),
+    tool_calls: nullable(raw.tool_calls, (calls) => jobArray(calls, (item) => {
+      const call = assertRecord(item, "tool_call");
+      return {
+        id: jobString(call.id), type: jobString(call.type),
+        name: jobString(call.name), arguments: jobString(call.arguments),
+      };
+    })),
+    raw_usage: nullable(raw.raw_usage, jobString),
+    input_tokens: nullable(raw.input_tokens, count),
+    output_tokens: nullable(raw.output_tokens, count),
+    total_tokens: nullable(raw.total_tokens, count),
+    reasoning_tokens: nullable(raw.reasoning_tokens, count),
+    cache_read_tokens: nullable(raw.cache_read_tokens, count),
+    cache_creation_tokens: nullable(raw.cache_creation_tokens, count),
+    provider_request_id: nullable(raw.provider_request_id, jobString),
+    finish_reason: nullable(raw.finish_reason, jobString),
+    parse_error: nullable(raw.parse_error, jobString),
+    finished_at: nullable(raw.finished_at, jobTime),
+    next_retry_at: nullable(raw.next_retry_at, jobTime),
+  };
+}
+
+export function normalizeIssueAiAttempts(value: unknown): IssueAiAttemptsResponse {
+  const raw = assertRecord(value, "issue ai attempts");
+  const job_id = jobInteger(raw.job_id);
+  const attempts = jobArray(raw.attempts, normalizeIssueAiAttempt).sort((a, b) => a.seq - b.seq);
+  if (attempts.some((a, i) => a.job_id !== job_id || a.seq === attempts[i - 1]?.seq)) {
+    throw new TypeError("Invalid Issue AI attempt identity");
+  }
+  return { job_id, attempts };
+}
+
+export function normalizeIssueAiInvocation(value: unknown): IssueAiAttemptInvocation {
+  const raw = assertRecord(value, "issue ai invocation");
+  return {
+    ...attemptConfig(raw),
+    attempt_id: jobInteger(raw.attempt_id),
+    system_prompt: jobString(raw.system_prompt),
+    messages: jobArray(raw.messages, (item) => {
+      const message = assertRecord(item, "message");
+      return { role: jobString(message.role), content: jobString(message.content) };
+    }),
+  };
+}
+
+const categories = [
+  "issue_and_latest_error", "trace_and_logs", "older_occurrences", "distributions", "related_metrics",
+] as const;
+const omissionReasons = [
+  "none", "budget_exhausted", "source_unavailable", "no_trace", "no_data", "not_applicable",
+] as const;
+const sources = ["trace", "trace_logs", "metrics_error_rate", "metrics_request_rate"] as const;
+
+export interface IssueAiContextCategoryManifest {
+  category: typeof categories[number];
+  candidate_limit: number;
+  candidate_items: number;
+  included_items: number;
+  omitted_items: number;
+  truncated_items: number;
+  candidate_bytes: number;
+  included_bytes: number;
+  omitted_bytes: number;
+  reason: typeof omissionReasons[number];
+  unavailable_sources?: (typeof sources[number])[];
+}
+
+export interface IssueAiContextCleaningSummary {
+  nul_bytes_removed: number;
+  invalid_utf8_bytes_replaced: number;
+  control_chars_removed: number;
+  delimiters_escaped: number;
+  section_headers_escaped: number;
+  long_fields_clipped: number;
+}
+
+export interface IssueAiContextOmissionManifest {
+  version: 1;
+  digest_algorithm: "sha256";
+  cutoff_at: string;
+  budget_bytes: number;
+  total_bytes: number;
+  included_bytes: number;
+  overhead_bytes: number;
+  categories: IssueAiContextCategoryManifest[];
+  cleaning: IssueAiContextCleaningSummary;
+}
+
+export interface IssueAiContextSnapshot {
+  job_id: number;
+  digest: string;
+  context_bytes: number;
+  context_text: string;
+  omission_manifest: IssueAiContextOmissionManifest;
+  created_at: string;
+}
+
+function normalizeCategory(value: unknown): IssueAiContextCategoryManifest {
+  const raw = assertRecord(value, "context category");
+  const result: IssueAiContextCategoryManifest = {
+    category: jobChoice(raw.category, categories),
+    candidate_limit: count(raw.candidate_limit),
+    candidate_items: count(raw.candidate_items),
+    included_items: count(raw.included_items),
+    omitted_items: count(raw.omitted_items),
+    truncated_items: count(raw.truncated_items),
+    candidate_bytes: count(raw.candidate_bytes),
+    included_bytes: count(raw.included_bytes),
+    omitted_bytes: count(raw.omitted_bytes),
+    reason: jobChoice(raw.reason, omissionReasons),
+  };
+  if (raw.unavailable_sources !== undefined) {
+    result.unavailable_sources = jobArray(raw.unavailable_sources, (source) => jobChoice(source, sources));
+  }
+  if (result.candidate_items - result.included_items !== result.omitted_items ||
+      result.candidate_bytes - result.included_bytes !== result.omitted_bytes ||
+      result.truncated_items > result.included_items) {
+    throw new TypeError("Inconsistent Issue AI category counts");
+  }
+  return result;
+}
+
+function normalizeManifest(value: unknown): IssueAiContextOmissionManifest {
+  const raw = assertRecord(value, "omission manifest");
+  const clean = assertRecord(raw.cleaning, "cleaning");
+  if (raw.version !== 1 || raw.digest_algorithm !== "sha256") throw new TypeError("Unsupported Issue AI manifest");
+  return {
+    version: raw.version, digest_algorithm: raw.digest_algorithm, cutoff_at: jobTime(raw.cutoff_at),
+    budget_bytes: count(raw.budget_bytes), total_bytes: count(raw.total_bytes),
+    included_bytes: count(raw.included_bytes), overhead_bytes: count(raw.overhead_bytes),
+    categories: jobArray(raw.categories, normalizeCategory),
+    cleaning: {
+      nul_bytes_removed: count(clean.nul_bytes_removed),
+      invalid_utf8_bytes_replaced: count(clean.invalid_utf8_bytes_replaced),
+      control_chars_removed: count(clean.control_chars_removed),
+      delimiters_escaped: count(clean.delimiters_escaped),
+      section_headers_escaped: count(clean.section_headers_escaped),
+      long_fields_clipped: count(clean.long_fields_clipped),
+    },
+  };
+}
+
+export function normalizeIssueAiContext(value: unknown): IssueAiContextSnapshot {
+  const raw = assertRecord(value, "issue ai snapshot");
+  const manifest = normalizeManifest(raw.omission_manifest);
+  const context_bytes = count(raw.context_bytes);
+  const context_text = jobString(raw.context_text);
+  if (manifest.total_bytes !== context_bytes || context_bytes > manifest.budget_bytes ||
+      context_bytes !== new TextEncoder().encode(context_text).length ||
+      manifest.included_bytes + manifest.overhead_bytes !== context_bytes ||
+      manifest.categories.reduce((sum, c) => sum + c.included_bytes, 0) !== manifest.included_bytes) {
+    throw new TypeError("Inconsistent Issue AI context size");
+  }
+  return {
+    job_id: jobInteger(raw.job_id), digest: jobString(raw.digest), context_bytes, context_text,
+    omission_manifest: manifest, created_at: jobTime(raw.created_at),
+  };
+}

@@ -23,7 +23,10 @@ import { formatRelativeTime } from "@/lib/format";
 import { ConfidenceBadge } from "@/components/ai/confidence-badge";
 import { QueryErrorState } from "@/components/common/query-error-state";
 import { QueryStaleNotice } from "@/components/common/query-stale-notice";
+import { IssueAiDiagnostics } from "./issue-ai-diagnostics";
+import { TerminalReason } from "./issue-ai-diagnostic-fields";
 import { Card, CardContent } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -76,18 +79,28 @@ export function IssueAiAnalysisCard({ issueId }: { issueId: string }) {
     refetchInterval: ({ state }) => shouldPollIssueAiJob(state.data?.status, state.error) ? 1500 : false,
     retry: false,
   });
-  const run = jobQuery.data ?? (active?.id === jobId ? active : undefined);
-  const terminal = run && !isIssueAiJobActive(run.status) ? run.id : undefined;
+  const lostAccess = jobQuery.isError && !shouldPollIssueAiJob(undefined, jobQuery.error);
+  const run = lostAccess ? undefined : jobQuery.data ?? (active?.id === jobId ? active : undefined);
+  const terminal = run && !isIssueAiJobActive(run.status);
+  const attemptsUsed = run?.attempts_used;
   useEffect(() => {
-    if (!terminal) return;
-    for (const key of ["issue-ai", "issue"]) {
-      void queryClient.invalidateQueries({ queryKey: projectQueryKey(project, [key, issueId]) });
+    if (terminal) {
+      for (const key of ["issue-ai", "issue"]) {
+        void queryClient.invalidateQueries({ queryKey: projectQueryKey(project, [key, issueId]) });
+      }
     }
-  }, [terminal, project, issueId, queryClient]);
+    // An open panel may have observed an empty list or a 404 while queued.
+    // Refresh on attempt transitions and completion without polling heavy endpoints.
+    if (terminal || attemptsUsed) {
+      for (const key of ["issue-ai-attempts", "issue-ai-context"]) {
+        void queryClient.invalidateQueries({ queryKey: projectQueryKey(project, [key, jobId]) });
+      }
+    }
+  }, [terminal, attemptsUsed, jobId, project, issueId, queryClient]);
 
   const analysis = analysisQuery.data?.analysis;
   // Include the render before the invalidation effect starts the first result fetch.
-  const awaitingResult = run?.status === "succeeded" && !analysis &&
+  const awaitingResult = run?.status === "succeeded" && run.id !== analysis?.job_id &&
     (analysisQuery.isFetching || (!analysisQuery.isError && analysisQuery.dataUpdatedAt <= jobQuery.dataUpdatedAt));
   const busy = generate.isPending || awaitingResult ||
     (jobId > 0 && shouldPollIssueAiJob(run?.status, jobQuery.error));
@@ -101,7 +114,7 @@ export function IssueAiAnalysisCard({ issueId }: { issueId: string }) {
   });
 
   return (
-    <Card>
+    <Card className="min-w-0">
       <CardContent className="min-w-0 space-y-4 p-4 wrap-anywhere">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -127,20 +140,29 @@ export function IssueAiAnalysisCard({ issueId }: { issueId: string }) {
           />
         )}
 
-        {busy && (
-          <div role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
-            {!analysis && <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden />}
-            {run?.status === "running" || awaitingResult ? t("aiAnalysis.generating") : t("aiAnalysis.pending")}
+        {run && (
+          <div className="space-y-1 border-y py-2 text-xs">
+            <div role="status" className="flex flex-wrap items-center gap-2">
+              <Badge variant="outline">{t(`aiAnalysis.${run.trigger}`)}</Badge>
+              <Badge variant={run.status === "failed" ? "destructive" : "secondary"}>
+                {t(`aiAnalysis.${run.status}`)}
+              </Badge>
+              <span className="text-muted-foreground tabular-nums">
+                {t("aiAnalysis.attemptCount", { used: run.attempts_used, max: run.max_attempts })}
+              </span>
+              {run.status === "pending" && run.waiting_for_agent && <span>{t("aiAnalysis.waiting")}</span>}
+            </div>
+            {(run.status === "failed" || run.status === "cancelled") && run.terminal_reason && (
+              <div role="alert" className="text-destructive"><TerminalReason reason={run.terminal_reason} /></div>
+            )}
+            {run.id !== analysis?.job_id && (
+              <IssueAiDiagnostics key={run.id} jobId={run.id} reason={run.terminal_reason} />
+            )}
           </div>
         )}
+        {busy && !run && <div role="status" className="text-xs text-muted-foreground">{t("aiAnalysis.pending")}</div>}
         {jobQuery.isError && (
           <QueryErrorState error={jobQuery.error} onRetry={() => void jobQuery.refetch()} />
-        )}
-        {!busy && !generate.isError && (run?.status === "failed" || run?.status === "cancelled") && (
-          <div role="alert" className="flex items-center gap-2 text-xs text-destructive">
-            <AlertCircle className="size-3.5" aria-hidden />
-            {run.status === "failed" ? t("aiAnalysis.error") : t("aiAnalysis.cancelled")}
-          </div>
         )}
 
         {viewState === "pending" ? (
@@ -151,7 +173,11 @@ export function IssueAiAnalysisCard({ issueId }: { issueId: string }) {
         ) : viewState === "error" ? (
           <QueryErrorState error={analysisQuery.error} onRetry={() => void analysisQuery.refetch()} />
         ) : analysis ? (
-          <AnalysisBody analysis={analysis} stale={analysis.stale} />
+          <section className="space-y-3">
+            <h4 className="text-sm font-semibold">{t("aiAnalysis.published")}</h4>
+            <AnalysisBody analysis={analysis} stale={analysis.stale} />
+            {analysis.job_id && <IssueAiDiagnostics key={analysis.job_id} jobId={analysis.job_id} published />}
+          </section>
         ) : !busy ? (
           <NotGenerated
             aiEnabled={aiEnabled}
@@ -163,7 +189,7 @@ export function IssueAiAnalysisCard({ issueId }: { issueId: string }) {
 
         {/* Generation error (when an analysis already exists but refresh failed) */}
         {analysis && generate.isError && (
-          <div className="flex items-center gap-2 text-xs text-destructive">
+          <div role="alert" className="flex items-center gap-2 text-xs text-destructive">
             <AlertCircle className="size-3.5" />
             {generate.error instanceof ApiError ? generate.error.message : t("aiAnalysis.error")}
           </div>
@@ -193,7 +219,7 @@ function NotGenerated({
       : undefined;
 
   const button = (
-    <Button disabled={disabled} onClick={onGenerate}>
+    <Button size="sm" className="[&_svg]:size-3.5" disabled={disabled} onClick={onGenerate}>
       <Sparkles className="size-3.5" />
       {t("aiAnalysis.generate")}
     </Button>
@@ -235,7 +261,7 @@ function RefreshButton({
 }) {
   const { t } = useTranslation();
   const button = (
-    <Button variant="outline" disabled={disabled || busy} onClick={onClick}>
+    <Button size="sm" className="[&_svg]:size-3.5" variant="outline" disabled={disabled || busy} onClick={onClick}>
       {busy ? <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" /> : <RefreshCw className="size-3.5" />}
       {t("aiAnalysis.refresh")}
     </Button>
@@ -259,7 +285,7 @@ function AnalysisBody({ analysis, stale }: { analysis: IssueAiAnalysis; stale: b
     <div className="space-y-4">
       {stale && (
         <div className="flex items-start gap-2 rounded-md border border-vital-ni/30 bg-vital-ni/10 px-3 py-2 text-sm">
-          <AlertCircle className="mt-0.5 size-4 shrink-0 text-vital-ni" />
+          <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-vital-ni" />
           <div className="min-w-0">
             <div className="font-medium text-vital-ni">{t("aiAnalysis.staleTitle")}</div>
             <p className="text-xs text-muted-foreground">{t("aiAnalysis.staleDesc")}</p>
@@ -280,12 +306,12 @@ function AnalysisBody({ analysis, stale }: { analysis: IssueAiAnalysis; stale: b
         <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
           {t("aiAnalysis.probableCauses")}
         </div>
-        <ul className="space-y-2">
+        <ul className="divide-y">
           {analysis.probable_causes.map((c, i) => (
-            <li key={i} className="rounded-md border border-border p-3">
+            <li key={i} className="py-2">
               <div className="flex items-start justify-between gap-2">
                 <span className="min-w-0 text-sm font-medium text-foreground">{c.cause}</span>
-                <ConfidenceBadge confidence={c.confidence} />
+                <span className="shrink-0 whitespace-nowrap"><ConfidenceBadge confidence={c.confidence} /></span>
               </div>
               <p className="mt-1 text-xs text-muted-foreground">
                 <span className="font-medium">{t("aiAnalysis.evidence")}：</span>
