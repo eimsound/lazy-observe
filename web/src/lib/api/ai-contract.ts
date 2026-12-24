@@ -14,37 +14,97 @@ export interface AiStatus {
   model: string;
 }
 
-/** Full admin view of the persisted AI configuration. The key is never
- *  returned; `has_api_key` reports whether one is stored. */
-export interface AiSettings {
-  enabled: boolean;
-  provider: string;
+export interface ProviderFieldSpec {
+  key: string;
+  kind: "enum";
+  options: string[];
+  default: string;
+  description: string;
+}
+
+export const issueAiBounds = {
+  issue_analysis_retry_count: [0, 5],
+  issue_analysis_context_budget_bytes: [4096, 1048576],
+  issue_analysis_history_retention_days: [1, 365],
+  issue_analysis_max_output_tokens: [1024, 1000000],
+  issue_analysis_connect_timeout_seconds: [1, 60],
+  issue_analysis_total_timeout_seconds: [30, 3600],
+} as const;
+
+interface AiConfiguration extends AiStatus {
   base_url: string;
-  model: string;
   max_tokens: number;
+  issue_analysis_retry_count: number;
+  issue_analysis_context_budget_bytes: number;
+  issue_analysis_history_retention_days: number | null;
+  issue_analysis_max_output_tokens: number | null;
+  issue_analysis_connect_timeout_seconds: number;
+  issue_analysis_total_timeout_seconds: number;
+  provider_settings: Record<string, string>;
+}
+
+export interface AiSettings extends AiConfiguration {
+  issue_analysis_inherited_history_retention_seconds: number;
+  provider_field_specs: Record<string, ProviderFieldSpec[]>;
   has_api_key: boolean;
   source: string;
   updated_by: string;
   revision?: number;
 }
 
-/** Admin write model. Absent fields keep their stored values; an absent or
- *  empty `api_key` keeps the stored key; `clear_api_key` removes it. */
-export interface AiSettingsUpdate {
-  enabled?: boolean;
-  provider?: string;
-  base_url?: string;
-  model?: string;
+export interface AiSettingsUpdate extends Partial<AiConfiguration> {
   api_key?: string;
-  max_tokens?: number;
   clear_api_key?: boolean;
   expected_revision?: number;
 }
 
 export interface AiTestResult {
+  executed_from: "gateway";
   latency_ms: number;
   echo: string;
-  model?: string;
+  model: string;
+  finish_reason?: string;
+  provider_request_id?: string;
+}
+
+export interface ProjectAiConfig {
+  project_id: number;
+  automatic_issue_analysis_enabled: boolean;
+  automatic_daily_limit: number;
+  notify_on_automatic_analysis: boolean;
+  updated_at?: string;
+  updated_by?: string;
+}
+
+export type ProjectAiConfigUpdate = Partial<Omit<ProjectAiConfig, "project_id" | "updated_at" | "updated_by">>;
+
+export interface AiAgentToken {
+  id: number;
+  name: string;
+  prefix: string;
+  created_by: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked: boolean;
+  revoked_at: string | null;
+}
+
+export interface CreatedAiAgentToken extends AiAgentToken {
+  value: string;
+}
+
+export interface AiAgent {
+  id: number;
+  instance_id: string;
+  token_id: number | null;
+  name: string;
+  mode: "embedded" | "external";
+  version: string;
+  protocol_version: string;
+  concurrency: number;
+  registered_at: string;
+  last_heartbeat_at: string;
+  alive: boolean;
 }
 
 export type AiConfidence = "high" | "medium" | "low";
@@ -157,83 +217,155 @@ export function normalizeAiStatus(value: unknown): AiStatus {
   };
 }
 
-/**
- * Validates `PUT /api/ai/settings` client payload against the Go gateway rule
- * (`internal/gateway/ai_settings.go`): setting both a non-empty `api_key` and
- * `clear_api_key: true` is rejected with HTTP 400.
- */
+function flag(value: unknown): boolean {
+  if (typeof value !== "boolean") throw new TypeError("Invalid AI flag");
+  return value;
+}
+
+function bounded(value: unknown, [min, max]: readonly [number, number]): number {
+  const n = jobInteger(value, min);
+  if (n > max) throw new TypeError("AI setting out of range");
+  return n;
+}
+
+function fieldSpec(value: unknown): ProviderFieldSpec {
+  const raw = assertRecord(value, "provider field");
+  const options = jobArray(raw.options, jobString);
+  const key = jobString(raw.key);
+  if (!key || options.includes("") || new Set(options).size !== options.length) {
+    throw new TypeError("Invalid provider field");
+  }
+  return { key, kind: jobChoice(raw.kind, ["enum"]), options,
+    default: jobChoice(raw.default, options), description: jobString(raw.description) };
+}
+
+function providerFields(value: unknown, specs: Pick<ProviderFieldSpec, "key" | "options">[]) {
+  return Object.fromEntries(Object.entries(assertRecord(value, "provider settings")).map(([key, option]) => {
+    const field = specs.find((item) => item.key === key);
+    if (!field) throw new TypeError("Unknown provider setting");
+    return [key, jobChoice(option, field.options)];
+  }));
+}
+
+// Partial writes can omit the provider. The gateway resolves it against the saved configuration.
+const deepSeekFields = [
+  { key: "thinking.type", options: ["enabled", "disabled"] },
+  { key: "reasoning_effort", options: ["low", "high", "max"] },
+];
+
 export function validateAiSettingsUpdate(req: AiSettingsUpdate): AiSettingsUpdate {
-  const trimmedKey = typeof req.api_key === "string" ? req.api_key.trim() : "";
-  if (req.clear_api_key && trimmedKey !== "") {
+  if (req.clear_api_key && req.api_key?.trim()) {
     throw new TypeError("api_key and clear_api_key cannot both be set");
+  }
+  if (req.enabled !== undefined) flag(req.enabled);
+  if (req.clear_api_key !== undefined) flag(req.clear_api_key);
+  for (const key of ["provider", "model", "base_url", "api_key"] as const) {
+    if (req[key] !== undefined) jobString(req[key]);
+  }
+  if (req.max_tokens !== undefined) count(req.max_tokens);
+  if (req.expected_revision !== undefined) count(req.expected_revision);
+  for (const key of Object.keys(issueAiBounds) as (keyof typeof issueAiBounds)[]) {
+    const value = req[key];
+    if (value === undefined) continue;
+    if (value === null && (key === "issue_analysis_history_retention_days" ||
+        key === "issue_analysis_max_output_tokens")) continue;
+    bounded(value, issueAiBounds[key]);
+  }
+  if (req.provider_settings !== undefined) {
+    providerFields(req.provider_settings, req.provider === undefined || req.provider === "deepseek" ? deepSeekFields : []);
   }
   return req;
 }
 
-/** Validate `GET`/`PUT /api/ai/settings` (`internal/gateway/ai_settings.go`). */
 export function normalizeAiSettings(value: unknown): AiSettings {
   const raw = assertRecord(value, "ai settings response");
-  if (typeof raw.enabled !== "boolean") {
-    throw new TypeError("ai settings.enabled must be a boolean");
-  }
-  if (typeof raw.provider !== "string") {
-    throw new TypeError("ai settings.provider must be a string");
-  }
-  if (typeof raw.base_url !== "string") {
-    throw new TypeError("ai settings.base_url must be a string");
-  }
-  if (typeof raw.model !== "string") {
-    throw new TypeError("ai settings.model must be a string");
-  }
-  if (typeof raw.max_tokens !== "number" || !Number.isFinite(raw.max_tokens) || raw.max_tokens < 0) {
-    throw new TypeError("ai settings.max_tokens must be a non-negative number");
-  }
-  if (typeof raw.has_api_key !== "boolean") {
-    throw new TypeError("ai settings.has_api_key must be a boolean");
-  }
-  if (typeof raw.source !== "string") {
-    throw new TypeError("ai settings.source must be a string");
-  }
-  if (typeof raw.updated_by !== "string") {
-    throw new TypeError("ai settings.updated_by must be a string");
-  }
-  let revision: number | undefined;
-  if (raw.revision !== undefined) {
-    if (typeof raw.revision !== "number" || !Number.isSafeInteger(raw.revision) || raw.revision < 0) {
-      throw new TypeError("ai settings.revision must be a non-negative integer");
-    }
-    revision = raw.revision;
-  }
+  const status = normalizeAiStatus(raw);
+  const specs = Object.fromEntries(Object.entries(assertRecord(raw.provider_field_specs, "provider fields"))
+    .map(([name, fields]) => [name, jobArray(fields, fieldSpec)]));
+  const limit = (key: keyof typeof issueAiBounds) => bounded(raw[key], issueAiBounds[key]);
   return {
-    enabled: raw.enabled,
-    provider: raw.provider,
-    base_url: raw.base_url,
-    model: raw.model,
-    max_tokens: raw.max_tokens,
-    has_api_key: raw.has_api_key,
-    source: raw.source,
-    updated_by: raw.updated_by,
-    ...(revision !== undefined ? { revision } : {}),
+    ...status,
+    base_url: jobString(raw.base_url),
+    max_tokens: count(raw.max_tokens),
+    has_api_key: flag(raw.has_api_key),
+    source: jobString(raw.source),
+    updated_by: jobString(raw.updated_by),
+    ...(raw.revision !== undefined && { revision: count(raw.revision) }),
+    issue_analysis_retry_count: limit("issue_analysis_retry_count"),
+    issue_analysis_context_budget_bytes: limit("issue_analysis_context_budget_bytes"),
+    issue_analysis_history_retention_days: raw.issue_analysis_history_retention_days === null
+      ? null : limit("issue_analysis_history_retention_days"),
+    issue_analysis_max_output_tokens: raw.issue_analysis_max_output_tokens === null
+      ? null : limit("issue_analysis_max_output_tokens"),
+    issue_analysis_connect_timeout_seconds: limit("issue_analysis_connect_timeout_seconds"),
+    issue_analysis_total_timeout_seconds: limit("issue_analysis_total_timeout_seconds"),
+    issue_analysis_inherited_history_retention_seconds: jobInteger(raw.issue_analysis_inherited_history_retention_seconds),
+    provider_field_specs: specs,
+    provider_settings: providerFields(raw.provider_settings, specs[status.provider] ?? []),
   };
 }
 
-/** Validate `POST /api/ai/test` (`internal/gateway/ai_api.go`). */
 export function normalizeAiTestResult(value: unknown): AiTestResult {
   const raw = assertRecord(value, "ai test response");
-  if (typeof raw.latency_ms !== "number" || !Number.isFinite(raw.latency_ms) || raw.latency_ms < 0) {
-    throw new TypeError("ai test.latency_ms must be a non-negative number");
-  }
-  if (typeof raw.echo !== "string") {
-    throw new TypeError("ai test.echo must be a string");
-  }
-  if (raw.model !== undefined && typeof raw.model !== "string") {
-    throw new TypeError("ai test.model must be a string");
-  }
   return {
-    latency_ms: raw.latency_ms,
-    echo: raw.echo,
-    ...(typeof raw.model === "string" ? { model: raw.model } : {}),
+    executed_from: jobChoice(raw.executed_from, ["gateway"]),
+    latency_ms: count(raw.latency_ms),
+    echo: jobString(raw.echo),
+    model: jobString(raw.model),
+    ...(raw.finish_reason !== undefined && { finish_reason: jobString(raw.finish_reason) }),
+    ...(raw.provider_request_id !== undefined && { provider_request_id: jobString(raw.provider_request_id) }),
   };
+}
+
+export function normalizeProjectAiConfig(value: unknown): ProjectAiConfig {
+  const raw = assertRecord(value, "project AI config");
+  return {
+    project_id: jobInteger(raw.project_id),
+    automatic_issue_analysis_enabled: flag(raw.automatic_issue_analysis_enabled),
+    automatic_daily_limit: bounded(raw.automatic_daily_limit, [1, 10000]),
+    notify_on_automatic_analysis: flag(raw.notify_on_automatic_analysis),
+    ...(raw.updated_at !== undefined && { updated_at: jobTime(raw.updated_at) }),
+    ...(raw.updated_by !== undefined && { updated_by: jobString(raw.updated_by) }),
+  };
+}
+
+// Project list records explicitly so a create response can never leak its value into the cache.
+function agentToken(value: unknown): AiAgentToken {
+  const raw = assertRecord(value, "agent token");
+  const prefix = jobString(raw.prefix);
+  if (!/^loa_[a-f0-9]{8}$/.test(prefix)) throw new TypeError("Invalid agent token prefix");
+  return {
+    id: jobInteger(raw.id), name: jobString(raw.name), prefix,
+    created_by: jobString(raw.created_by), created_at: jobTime(raw.created_at),
+    revoked: flag(raw.revoked), revoked_at: nullable(raw.revoked_at, jobTime),
+    last_used_at: nullable(raw.last_used_at, jobTime),
+  };
+}
+
+export function normalizeAiAgentTokens(value: unknown): AiAgentToken[] {
+  return jobArray(value, agentToken);
+}
+
+export function normalizeCreatedAiAgentToken(value: unknown): CreatedAiAgentToken {
+  const token = agentToken(value);
+  const secret = jobString(assertRecord(value, "created agent token").value);
+  if (!secret.startsWith(token.prefix) || secret.length <= token.prefix.length) {
+    throw new TypeError("Invalid agent token");
+  }
+  return { ...token, value: secret };
+}
+
+export function normalizeAiAgents(value: unknown): AiAgent[] {
+  return jobArray(value, (item) => {
+    const raw = assertRecord(item, "AI agent");
+    return {
+      id: jobInteger(raw.id), instance_id: jobString(raw.instance_id), token_id: nullable(raw.token_id, jobInteger),
+      name: jobString(raw.name), mode: jobChoice(raw.mode, ["embedded", "external"]),
+      version: jobString(raw.version), protocol_version: jobString(raw.protocol_version),
+      concurrency: jobInteger(raw.concurrency), registered_at: jobTime(raw.registered_at),
+      last_heartbeat_at: jobTime(raw.last_heartbeat_at), alive: flag(raw.alive),
+    };
+  });
 }
 
 /** Validate `POST /api/ai/assistant/explain` (`internal/gateway/ai_assistant.go`). */

@@ -18,10 +18,11 @@ import {
   testAi,
   updateAiSettings,
   AI_PROVIDERS,
-  type AiTestResult,
 } from "@/lib/api/ai";
 import { ApiError } from "@/lib/api/client";
-import { IS_MOCK } from "@/lib/settings";
+import { AgentTokensCard, RegisteredAgentsCard } from "@/components/settings/ai-agent-cards";
+import { IssueAiFields } from "@/components/settings/issue-ai-fields";
+import { ProjectAiCard } from "@/components/settings/project-ai-card";
 import { useEffectiveRole } from "@/lib/auth/use-effective-role";
 import { hasCapability } from "@/lib/auth/permissions";
 import {
@@ -29,6 +30,7 @@ import {
   applySavedAiSettings,
   buildAiSettingsUpdatePayload,
   patchAiDraft,
+  patchProviderSetting,
   requestClearAiApiKey,
   setAiApiKeyDraft,
   syncServerAiSettings,
@@ -42,7 +44,6 @@ import { QueryStaleNotice } from "@/components/common/query-stale-notice";
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
@@ -89,7 +90,8 @@ export function AiSettingsPage() {
   });
 
   const [form, setForm] = useState<AiSettingsFormState>(INITIAL_AI_SETTINGS_FORM);
-  const [testResult, setTestResult] = useState<AiTestResult | null>(null);
+  const test = useMutation({ mutationFn: testAi });
+  const testResult = test.data;
 
   // Derive the effective form state from server data unless the user has unsaved edits.
   const effectiveForm = settingsQuery.data
@@ -111,22 +113,15 @@ export function AiSettingsPage() {
     },
     onSuccess: (saved) => {
       setForm(applySavedAiSettings(saved));
-      setTestResult(null);
+      test.reset();
       queryClient.setQueryData(["ai-settings"], saved);
       void queryClient.invalidateQueries({ queryKey: ["ai-status"] });
     },
   });
 
-  const test = useMutation({
-    mutationFn: () => testAi(),
-    onMutate: () => setTestResult(null),
-    onSuccess: (r) => setTestResult(r),
-    onError: () => setTestResult(null),
-  });
-
   if (!canManage) {
     return (
-      <PageContainer className="max-w-3xl">
+      <PageContainer className="max-w-5xl">
         <Card>
           <CardContent className="py-16">
             <EmptyState
@@ -141,7 +136,7 @@ export function AiSettingsPage() {
   }
 
   const status = statusQuery.data;
-  const enabled = status?.enabled ?? draft?.enabled ?? false;
+  const enabled = status?.enabled ?? settingsQuery.data?.enabled ?? false;
   const statusState = queryViewState({
     hasData: statusQuery.data !== undefined,
     isLoading: statusQuery.isLoading,
@@ -174,17 +169,25 @@ export function AiSettingsPage() {
   }
 
   return (
-    <PageContainer className="max-w-3xl space-y-6">
+    <PageContainer className="max-w-5xl space-y-6">
 
       {/* Status */}
       <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Sparkles className="size-4" />
+        <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 border-b p-4">
+          <CardTitle className="flex items-center gap-2 text-sm">
+            <Sparkles className="size-3.5" />
             {t("aiSettings.statusSection")}
           </CardTitle>
+          <div className="flex items-center gap-2">
+            <Button size="sm" variant="outline" className="[&_svg]:size-3.5" onClick={() => test.mutate()}
+              disabled={!enabled || test.isPending || save.isPending}>
+              {test.isPending ? <Loader2 className="animate-spin" /> : <PlugZap />}
+              {test.isPending ? t("aiSettings.testing") : t("aiSettings.testConnection")}
+            </Button>
+            <HelpTip content={t("aiSettings.gatewayHint")} />
+          </div>
         </CardHeader>
-        <CardContent className="space-y-4">
+        <CardContent className="space-y-3 p-4">
           {statusState === "stale" && (
             <QueryStaleNotice
               isRetrying={statusQuery.isFetching}
@@ -225,43 +228,35 @@ export function AiSettingsPage() {
                 </span>
               </Field>
               <Field label={t("aiSettings.model")}>
-                <span className="font-mono text-sm text-foreground">
+                <span className="break-all font-mono text-xs text-foreground">
                   {status?.model || t("aiSettings.notConfigured")}
                 </span>
               </Field>
             </dl>
           )}
 
-          {enabled && (
-            <div className="space-y-2 border-t border-border pt-4">
-              <Button onClick={() => test.mutate()} disabled={test.isPending}>
-                {test.isPending ? (
-                  <Loader2 className="size-4 animate-spin" />
-                ) : (
-                  <PlugZap className="size-4" />
-                )}
-                {test.isPending ? t("aiSettings.testing") : t("aiSettings.testConnection")}
-              </Button>
-              {test.isError && (
-                <div className="flex items-center gap-2 text-sm text-destructive" role="alert">
-                  <AlertCircle className="size-4" />
-                  {test.error instanceof ApiError ? test.error.message : t("aiSettings.testError")}
-                </div>
+          {test.isError && (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-destructive" role="alert">
+              <AlertCircle className="size-3.5" />{t("aiSettings.testError")}
+              {test.error instanceof ApiError && test.error.executed_from && (
+                <span>{t("aiSettings.origin")} · {test.error.executed_from}</span>
               )}
-              {testResult && (
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-vital-good/30 bg-vital-good/10 px-3 py-2 text-sm">
-                  <span className="flex items-center gap-1.5 font-medium text-vital-good">
-                    <CheckCircle2 className="size-4" />
-                    {t("aiSettings.testSuccess")}
-                  </span>
-                  <span className="tabular-nums text-foreground/90">
-                    {t("aiSettings.testLatency", { ms: testResult.latency_ms })}
-                  </span>
-                  <span className="font-mono text-xs text-muted-foreground">
-                    {t("aiSettings.testEcho", { echo: testResult.echo })}
-                  </span>
-                </div>
+              {test.error instanceof ApiError && test.error.kind && (
+                <span>{t("aiSettings.kind")} · {test.error.kind}</span>
               )}
+            </div>
+          )}
+          {testResult && (
+            <div role="status" className="flex flex-wrap items-center gap-x-4 gap-y-2 break-all text-xs">
+              <span className="inline-flex items-center gap-1.5 font-medium text-vital-good">
+                <CheckCircle2 className="size-3.5" />{t("aiSettings.testSuccess")}
+              </span>
+              <span>{t("aiSettings.origin")} · {testResult.executed_from}</span>
+              <span className="tabular-nums">{t("aiSettings.testLatency", { ms: testResult.latency_ms })}</span>
+              <span>{t("aiSettings.model")} · {testResult.model}</span>
+              <span>{t("aiSettings.testEcho", { echo: testResult.echo })}</span>
+              {testResult.finish_reason && <span>{t("aiSettings.finishReason")} · {testResult.finish_reason}</span>}
+              {testResult.provider_request_id && <span>{t("aiSettings.requestId")} · {testResult.provider_request_id}</span>}
             </div>
           )}
         </CardContent>
@@ -269,13 +264,13 @@ export function AiSettingsPage() {
 
       {/* Configuration (admin) */}
       <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <KeyRound className="size-4" />
+        <CardHeader className="border-b p-4">
+          <CardTitle className="flex items-center gap-2 text-sm">
+            <KeyRound className="size-3.5" />
             {t("aiSettings.configSection")}
           </CardTitle>
         </CardHeader>
-        <CardContent className="space-y-4">
+        <CardContent className="space-y-3 p-4">
           {settingsState === "stale" && (
             <QueryStaleNotice
               isRetrying={settingsQuery.isFetching}
@@ -284,9 +279,9 @@ export function AiSettingsPage() {
           )}
           {settingsState === "pending" ? (
             <div className="space-y-2">
-              <Skeleton className="h-9 w-full" />
-              <Skeleton className="h-9 w-full" />
-              <Skeleton className="h-9 w-full" />
+              <Skeleton className="h-8 w-full" />
+              <Skeleton className="h-8 w-full" />
+              <Skeleton className="h-8 w-full" />
             </div>
           ) : settingsState === "error" ? (
             <QueryErrorState
@@ -295,151 +290,158 @@ export function AiSettingsPage() {
               forbiddenDesc={t("aiSettings.forbiddenDesc")}
               onRetry={() => void settingsQuery.refetch()}
             />
-          ) : draft ? (
-            <>
-              <div className="flex items-center justify-between gap-4">
-                <div className="flex items-center gap-1.5">
-                  <Label htmlFor="ai-enabled">{t("aiSettings.enableLabel")}</Label>
-                  <HelpTip content={t("aiSettings.privacyNote")} />
+          ) : draft && settingsQuery.data ? (
+            <form onSubmit={(event) => { event.preventDefault(); save.mutate(); }}>
+              <fieldset disabled={save.isPending} className="space-y-3">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-1.5">
+                    <Label className="text-xs" htmlFor="ai-enabled">{t("aiSettings.enableLabel")}</Label>
+                    <HelpTip content={t("aiSettings.privacyNote")} />
+                  </div>
+                  <Switch
+                    id="ai-enabled"
+                    checked={draft.enabled}
+                    onCheckedChange={(on) => updateForm((prev) => patchAiDraft(prev, { enabled: on }))}
+                  />
                 </div>
-                <Switch
-                  id="ai-enabled"
-                  checked={draft.enabled}
-                  onCheckedChange={(on) => updateForm((prev) => patchAiDraft(prev, { enabled: on }))}
+
+                {settingsQuery.data.enabled && !draft.enabled && (
+                  <p role="alert" className="rounded-md bg-destructive/10 p-3 text-xs font-medium text-destructive">
+                    {t("aiSettings.disableWarning")}
+                  </p>
+                )}
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <Label className="text-xs" htmlFor="ai-provider">{t("aiSettings.provider")}</Label>
+                    <Select value={draft.provider} disabled={save.isPending} onValueChange={setProvider}>
+                      <SelectTrigger className="h-8 text-xs [&>svg]:size-3.5" id="ai-provider">
+                        <SelectValue placeholder={t("aiSettings.providerPlaceholder")} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {AI_PROVIDERS.map((p) => (
+                          <SelectItem key={p.id} value={p.id}>
+                            {p.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs" htmlFor="ai-model">{t("aiSettings.model")}</Label>
+                    <Input className="h-8 text-xs"
+                      id="ai-model" name="model" autoComplete="off" spellCheck={false} required={draft.enabled}
+                      value={draft.model}
+                      placeholder={draft.provider === "deepseek" ? "deepseek-chat" : "gpt-4o-mini"}
+                      onChange={(e) => updateForm((prev) => patchAiDraft(prev, { model: e.target.value }))}
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center gap-1.5">
+                    <Label className="text-xs" htmlFor="ai-base-url">{t("aiSettings.baseUrl")}</Label>
+                    <HelpTip content={t("aiSettings.baseUrlHint")} />
+                  </div>
+                  <Input className="h-8 text-xs"
+                    id="ai-base-url" name="base_url" type="url" autoComplete="off" spellCheck={false}
+                    value={draft.base_url}
+                    placeholder={providerDefaultBaseUrl(draft.provider) || "https://…"}
+                    onChange={(e) => updateForm((prev) => patchAiDraft(prev, { base_url: e.target.value }))}
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <Label className="text-xs" htmlFor="ai-key">{t("aiSettings.apiKey")}</Label>
+                    <Input className="h-8 text-xs"
+                      id="ai-key" name="api_key" data-lo-block
+                      type="password"
+                      autoComplete="new-password"
+                      value={apiKeyDraft}
+                      placeholder={
+                        draft.has_api_key
+                          ? t("aiSettings.keyStoredPlaceholder")
+                          : t("aiSettings.keyEmptyPlaceholder")
+                      }
+                      onChange={(e) => updateForm((prev) => setAiApiKeyDraft(prev, e.target.value))}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs" htmlFor="ai-max-tokens">{t("aiSettings.maxTokens")}</Label>
+                    <Input className="h-8 text-xs"
+                      id="ai-max-tokens" name="max_tokens" autoComplete="off"
+                      type="number"
+                      min={1} required
+                      value={draft.max_tokens || ""}
+                      onChange={(e) =>
+                        updateForm((prev) =>
+                          patchAiDraft(prev, { max_tokens: Number(e.target.value) || 0 }),
+                        )
+                      }
+                    />
+                  </div>
+                </div>
+
+                <IssueAiFields
+                  saved={settingsQuery.data}
+                  draft={draft}
+                  patch={(patch) => updateForm((prev) => patchAiDraft(prev, patch))}
+                  setProviderSetting={(key, value) => updateForm((prev) => patchProviderSetting(prev, key, value))}
                 />
-              </div>
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div className="space-y-1">
-                  <Label htmlFor="ai-provider">{t("aiSettings.provider")}</Label>
-                  <Select value={draft.provider || undefined} onValueChange={setProvider}>
-                    <SelectTrigger id="ai-provider">
-                      <SelectValue placeholder={t("aiSettings.providerPlaceholder")} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {AI_PROVIDERS.map((p) => (
-                        <SelectItem key={p.id} value={p.id}>
-                          {p.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="ai-model">{t("aiSettings.model")}</Label>
-                  <Input
-                    id="ai-model"
-                    value={draft.model}
-                    placeholder={draft.provider === "deepseek" ? "deepseek-chat" : "gpt-4o-mini"}
-                    onChange={(e) => updateForm((prev) => patchAiDraft(prev, { model: e.target.value }))}
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <div className="flex items-center gap-1.5">
-                  <Label htmlFor="ai-base-url">{t("aiSettings.baseUrl")}</Label>
-                  <HelpTip content={t("aiSettings.baseUrlHint")} />
-                </div>
-                <Input
-                  id="ai-base-url"
-                  value={draft.base_url}
-                  placeholder={providerDefaultBaseUrl(draft.provider) || "https://…"}
-                  onChange={(e) => updateForm((prev) => patchAiDraft(prev, { base_url: e.target.value }))}
-                />
-              </div>
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div className="space-y-1">
-                  <Label htmlFor="ai-key">{t("aiSettings.apiKey")}</Label>
-                  <Input
-                    id="ai-key"
-                    type="password"
-                    autoComplete="new-password"
-                    value={apiKeyDraft}
-                    placeholder={
-                      draft.has_api_key
-                        ? t("aiSettings.keyStoredPlaceholder")
-                        : t("aiSettings.keyEmptyPlaceholder")
-                    }
-                    onChange={(e) => updateForm((prev) => setAiApiKeyDraft(prev, e.target.value))}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="ai-max-tokens">{t("aiSettings.maxTokens")}</Label>
-                  <Input
-                    id="ai-max-tokens"
-                    type="number"
-                    min={1}
-                    value={draft.max_tokens || 1024}
-                    onChange={(e) =>
-                      updateForm((prev) =>
-                        patchAiDraft(prev, { max_tokens: Number(e.target.value) || 0 }),
-                      )
-                    }
-                  />
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 pt-2">
-                <Button
-                  onClick={() => save.mutate()}
-                  disabled={save.isPending}
-                  className="gap-2"
-                >
-                  {save.isPending ? (
-                    <Loader2 className="size-4 animate-spin" />
-                  ) : (
-                    <Save className="size-4" />
-                  )}
-                  {t("aiSettings.save")}
-                </Button>
-                {draft.has_api_key && !clearKey && (
+                <div className="flex flex-wrap items-center gap-2 border-t pt-3">
                   <Button
-                    variant="outline"
-                    disabled={save.isPending}
-                    onClick={() => updateForm((prev) => requestClearAiApiKey(prev))}
+                    type="submit" size="sm"
+                    disabled={save.isPending || test.isPending}
+                    className="[&_svg]:size-3.5"
                   >
-                    {t("aiSettings.clearKey")}
+                    {save.isPending ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <Save className="size-3.5" />
+                    )}
+                    {t("aiSettings.save")}
                   </Button>
-                )}
-                {clearKey && (
-                  <span className="text-xs text-muted-foreground">{t("aiSettings.clearKeyHint")}</span>
-                )}
-              </div>
-              {save.isError && (
-                <div className="flex items-center gap-2 text-sm text-destructive" role="alert">
-                  <AlertCircle className="size-4" />
-                  {save.error instanceof ApiError ? save.error.message : t("aiSettings.saveError")}
+                  {draft.has_api_key && !clearKey && (
+                    <Button
+                      type="button" size="sm" variant="outline"
+                      disabled={save.isPending}
+                      onClick={() => updateForm((prev) => requestClearAiApiKey(prev))}
+                    >
+                      {t("aiSettings.clearKey")}
+                    </Button>
+                  )}
+                  {clearKey && (
+                    <span className="text-xs text-muted-foreground">{t("aiSettings.clearKeyHint")}</span>
+                  )}
                 </div>
-              )}
-              {save.isSuccess && (
-                <div className="flex items-center gap-2 text-sm text-vital-good">
-                  <CheckCircle2 className="size-4" />
-                  {t("aiSettings.saveSuccess")}
-                </div>
-              )}
-            </>
+                {save.isError && (
+                  <div className="flex items-center gap-2 text-sm text-destructive" role="alert">
+                    <AlertCircle className="size-3.5" />
+                    {save.error instanceof ApiError ? save.error.message : t("aiSettings.saveError")}
+                  </div>
+                )}
+                {save.isSuccess && !effectiveForm.dirty && (
+                  <div role="status" className="flex items-center gap-2 text-xs text-vital-good">
+                    <CheckCircle2 className="size-3.5" />
+                    {t("aiSettings.saveSuccess")}
+                  </div>
+                )}
+              </fieldset>
+            </form>
           ) : null}
         </CardContent>
       </Card>
 
-      {/* Mock-only note */}
-      {IS_MOCK && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-sm">{t("aiSettings.mockToggleTitle")}</CardTitle>
-            <CardDescription>{t("aiSettings.mockToggleDesc")}</CardDescription>
-          </CardHeader>
-        </Card>
-      )}
+      <ProjectAiCard />
+      <AgentTokensCard />
+      <RegisteredAgentsCard />
     </PageContainer>
   );
 }
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="space-y-1">
+    <div className="min-w-0 space-y-1">
       <dt className="text-xs text-muted-foreground">{label}</dt>
       <dd>{children}</dd>
     </div>

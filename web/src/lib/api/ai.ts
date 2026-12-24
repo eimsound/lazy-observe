@@ -1,5 +1,7 @@
 import { ApiError, apiGet, apiSend, IS_MOCK, API_ROOT } from "./client";
 import {
+  normalizeAiAgentTokens, normalizeCreatedAiAgentToken, normalizeAiAgents, normalizeProjectAiConfig,
+  type ProjectAiConfig, type ProjectAiConfigUpdate, type AiAgentToken, type CreatedAiAgentToken, type AiAgent,
   AI_CONFIDENCES,
   buildAssistantQueryPayload,
   normalizeAiSettings,
@@ -36,6 +38,7 @@ import {
 const loadMockAi = () => import("./mock-ai");
 
 export type {
+  ProviderFieldSpec, ProjectAiConfig, ProjectAiConfigUpdate, AiAgentToken, CreatedAiAgentToken, AiAgent,
   IssueAiAttempt, IssueAiAttemptsResponse, IssueAiAttemptInvocation, IssueAiContextSnapshot,
   IssueAiContextOmissionManifest, IssueAiContextCategoryManifest, IssueAiContextCleaningSummary,
 } from "./ai-contract";
@@ -61,7 +64,7 @@ export type {
 /**
  * AI features API. All endpoints live under /api (platform scope, not /api/v1):
  *   GET  /api/ai/status                       -> { enabled, provider, model }
- *   POST /api/ai/test           (admin)       -> { latency_ms, model?, echo } (409 when disabled)
+ *   POST /api/ai/test           (admin)       -> AiTestResult (409 when disabled)
  *   POST /api/ai/assistant/query              -> generated query + explanation + inline result
  *   POST /api/ai/assistant/explain            -> { explanation }
  *   GET  /api/issues/:id/ai-analysis          -> latest analysis and active job
@@ -86,10 +89,25 @@ export async function getAiStatus(signal?: AbortSignal): Promise<AiStatus> {
   return normalizeAiStatus(await apiGet<unknown>("/ai/status", { base: API_ROOT, signal }));
 }
 
+// Only stable gateway categories are safe to display. Never propagate an upstream error body.
+function connectivityError(body: unknown, status: number) {
+  const error = new ApiError("AI connectivity test failed", status);
+  const raw = body as { executed_from?: unknown; kind?: unknown } | null;
+  if (raw?.executed_from === "gateway") {
+    error.executed_from = raw.executed_from;
+    if (typeof raw.kind === "string" && [
+      "invalid_invocation", "outbound_blocked", "connect_timeout", "total_timeout", "canceled",
+      "network", "http_error", "response_too_large", "malformed_response", "timeout",
+      "unauthorized", "rate_limited", "context_too_long", "provider", "protocol",
+    ].includes(raw.kind)) error.kind = raw.kind;
+  }
+  return error;
+}
+
 export async function testAi(): Promise<AiTestResult> {
   if (IS_MOCK) return (await loadMockAi()).mockAiTest();
   return normalizeAiTestResult(
-    await apiSend<unknown>("POST", "/ai/test", undefined, { base: API_ROOT }),
+    await apiSend<unknown>("POST", "/ai/test", undefined, { base: API_ROOT, parseError: connectivityError }),
   );
 }
 
@@ -104,6 +122,48 @@ export async function updateAiSettings(req: AiSettingsUpdate): Promise<AiSetting
   validateAiSettingsUpdate(req);
   if (IS_MOCK) return (await loadMockAi()).mockAiSettingsPut(req);
   return normalizeAiSettings(await apiSend<unknown>("PUT", "/ai/settings", req, { base: API_ROOT }));
+}
+
+export async function getProjectAiConfig(projectId: string, signal?: AbortSignal): Promise<ProjectAiConfig> {
+  const result = IS_MOCK
+    ? await (await loadMockAi()).mockProjectAiConfig(projectId)
+    : await apiGet(`/projects/${encodeURIComponent(projectId)}/ai-config`, { base: API_ROOT, signal });
+  return normalizeProjectAiConfig(result);
+}
+
+export async function updateProjectAiConfig(projectId: string, req: ProjectAiConfigUpdate): Promise<ProjectAiConfig> {
+  const limit = req.automatic_daily_limit;
+  if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 10000)) {
+    throw new TypeError("Invalid automatic_daily_limit");
+  }
+  const result = IS_MOCK
+    ? await (await loadMockAi()).mockProjectAiConfig(projectId, req)
+    : await apiSend("PUT", `/projects/${encodeURIComponent(projectId)}/ai-config`, req);
+  return normalizeProjectAiConfig(result);
+}
+
+export async function listAiAgentTokens(signal?: AbortSignal): Promise<AiAgentToken[]> {
+  const tokens = IS_MOCK ? await (await loadMockAi()).mockAiAgentTokens()
+    : await apiGet("/ai/agent-tokens", { base: API_ROOT, signal });
+  return normalizeAiAgentTokens(tokens);
+}
+
+export async function createAiAgentToken(name: string): Promise<CreatedAiAgentToken> {
+  const token = IS_MOCK ? await (await loadMockAi()).mockCreateAiAgentToken(name)
+    : await apiSend("POST", "/ai/agent-tokens", { name });
+  return normalizeCreatedAiAgentToken(token);
+}
+
+export async function revokeAiAgentToken(tokenId: number): Promise<void> {
+  if (!Number.isSafeInteger(tokenId) || tokenId <= 0) throw new TypeError("Invalid token ID");
+  if (IS_MOCK) return (await loadMockAi()).mockRevokeAiAgentToken(tokenId);
+  return apiSend("DELETE", `/ai/agent-tokens/${tokenId}`);
+}
+
+export async function listAiAgents(signal?: AbortSignal): Promise<AiAgent[]> {
+  const agents = IS_MOCK ? await (await loadMockAi()).mockAiAgents()
+    : await apiGet("/ai/agents", { base: API_ROOT, signal });
+  return normalizeAiAgents(agents);
 }
 
 export async function assistantQuery(

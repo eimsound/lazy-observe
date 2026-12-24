@@ -101,6 +101,7 @@ Administrators use `GET /api/ai/settings` and `PUT /api/ai/settings`. PUT preser
 | `issue_analysis_retry_count` | 1 | 0–5 retries |
 | `issue_analysis_context_budget_bytes` | 24576 | 4096–1048576 bytes |
 | `issue_analysis_history_retention_days` | `null` | 1–365 days or `null` to inherit log retention |
+| `issue_analysis_inherited_history_retention_seconds` | `1209600` | Read-only on GET and PUT. Global log retention in seconds |
 | `issue_analysis_max_output_tokens` | `null` | 1024–1000000 tokens or `null` |
 | `issue_analysis_connect_timeout_seconds` | 3 | 1–60 seconds for DNS, TCP and TLS |
 | `issue_analysis_total_timeout_seconds` | 300 | 30–3600 seconds through the end of the HTTP response body |

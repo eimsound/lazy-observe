@@ -81,21 +81,22 @@ type aiSnapshot struct {
 // the admin API persists changes and hot-swaps the client; in static mode it
 // mirrors the constructor Config for tests and embedders.
 type aiManager struct {
-	mu              sync.RWMutex
-	current         aiSnapshot
-	hasStored       bool
-	stored          meta.AISettings
-	lastSync        time.Time
-	writeMu         sync.Mutex
-	store           AISettingsStore
-	box             *secret.Box
-	build           func(ai.Config) (ai.Client, error)
-	timeout         time.Duration
-	refreshInterval time.Duration
-	outbound        outbound.Policy
-	now             func() time.Time
-	logger          *slog.Logger
-	meterProvider   metric.MeterProvider
+	mu                      sync.RWMutex
+	current                 aiSnapshot
+	hasStored               bool
+	stored                  meta.AISettings
+	lastSync                time.Time
+	writeMu                 sync.Mutex
+	store                   AISettingsStore
+	box                     *secret.Box
+	build                   func(ai.Config) (ai.Client, error)
+	timeout                 time.Duration
+	refreshInterval         time.Duration
+	defaultHistoryRetention time.Duration
+	outbound                outbound.Policy
+	now                     func() time.Time
+	logger                  *slog.Logger
+	meterProvider           metric.MeterProvider
 
 	startOnce sync.Once
 	stopOnce  sync.Once
@@ -109,6 +110,7 @@ func newAIManager(
 	build func(ai.Config) (ai.Client, error),
 	timeout time.Duration,
 	refreshInterval time.Duration,
+	defaultHistoryRetention time.Duration,
 	outboundPolicy outbound.Policy,
 	now func() time.Time,
 	logger *slog.Logger,
@@ -120,6 +122,9 @@ func newAIManager(
 	if timeout <= 0 {
 		timeout = aiDefaultTimeout
 	}
+	if defaultHistoryRetention <= 0 {
+		defaultHistoryRetention = 14 * 24 * time.Hour
+	}
 	if refreshInterval <= 0 {
 		refreshInterval = aiDefaultRefreshInterval
 	}
@@ -129,16 +134,17 @@ func newAIManager(
 	doneCh := make(chan struct{})
 	close(doneCh)
 	return &aiManager{
-		store:           store,
-		box:             box,
-		build:           build,
-		timeout:         timeout,
-		refreshInterval: refreshInterval,
-		outbound:        outboundPolicy,
-		now:             now,
-		logger:          logger,
-		meterProvider:   meterProvider,
-		doneCh:          doneCh,
+		store:                   store,
+		box:                     box,
+		build:                   build,
+		timeout:                 timeout,
+		refreshInterval:         refreshInterval,
+		defaultHistoryRetention: defaultHistoryRetention,
+		outbound:                outboundPolicy,
+		now:                     now,
+		logger:                  logger,
+		meterProvider:           meterProvider,
+		doneCh:                  doneCh,
 	}
 }
 
@@ -410,25 +416,26 @@ type aiSettingsWire struct {
 	ExpectedRevision *uint64 `json:"expected_revision"`
 }
 
-func aiSettingsResponse(snap aiSnapshot) fiber.Map {
+func (m *aiManager) aiSettingsResponse(snap aiSnapshot) fiber.Map {
 	return fiber.Map{
-		"issue_analysis_retry_count":             snap.issueAnalysisRetryCount,
-		"issue_analysis_context_budget_bytes":    snap.issueAnalysisContextBudgetBytes,
-		"issue_analysis_history_retention_days":  snap.issueAnalysisHistoryRetentionDays,
-		"issue_analysis_max_output_tokens":       snap.issueAnalysisMaxOutputTokens,
-		"issue_analysis_connect_timeout_seconds": snap.issueAnalysisConnectTimeoutSeconds,
-		"issue_analysis_total_timeout_seconds":   snap.issueAnalysisTotalTimeoutSeconds,
-		"provider_settings":                      snap.providerSettings,
-		"provider_field_specs":                   ai.AllProviderFieldSpecs(),
-		"enabled":                                snap.enabled,
-		"provider":                               snap.provider,
-		"base_url":                               snap.baseURL,
-		"model":                                  snap.model,
-		"max_tokens":                             snap.maxTokens,
-		"has_api_key":                            snap.hasKey,
-		"source":                                 "database",
-		"updated_by":                             snap.updatedBy,
-		"revision":                               snap.revision,
+		"issue_analysis_retry_count":                         snap.issueAnalysisRetryCount,
+		"issue_analysis_context_budget_bytes":                snap.issueAnalysisContextBudgetBytes,
+		"issue_analysis_inherited_history_retention_seconds": int64(m.defaultHistoryRetention / time.Second),
+		"issue_analysis_history_retention_days":              snap.issueAnalysisHistoryRetentionDays,
+		"issue_analysis_max_output_tokens":                   snap.issueAnalysisMaxOutputTokens,
+		"issue_analysis_connect_timeout_seconds":             snap.issueAnalysisConnectTimeoutSeconds,
+		"issue_analysis_total_timeout_seconds":               snap.issueAnalysisTotalTimeoutSeconds,
+		"provider_settings":                                  snap.providerSettings,
+		"provider_field_specs":                               ai.AllProviderFieldSpecs(),
+		"enabled":                                            snap.enabled,
+		"provider":                                           snap.provider,
+		"base_url":                                           snap.baseURL,
+		"model":                                              snap.model,
+		"max_tokens":                                         snap.maxTokens,
+		"has_api_key":                                        snap.hasKey,
+		"source":                                             "database",
+		"updated_by":                                         snap.updatedBy,
+		"revision":                                           snap.revision,
 	}
 }
 
@@ -440,7 +447,7 @@ func (g *Gateway) aiSettingsGet(c fiber.Ctx) error {
 		})
 	}
 	_, _, _ = m.refreshFromStore(c.Context())
-	return c.JSON(aiSettingsResponse(m.snapshot()))
+	return c.JSON(m.aiSettingsResponse(m.snapshot()))
 }
 
 func (g *Gateway) aiSettingsPut(c fiber.Ctx) error {
@@ -655,7 +662,7 @@ func (g *Gateway) aiSettingsPut(c fiber.Ctx) error {
 				"revision", snap.revision,
 				"by", snap.updatedBy)
 		}
-		return c.JSON(aiSettingsResponse(snap))
+		return c.JSON(m.aiSettingsResponse(snap))
 	}
 	return c.Status(fiber.StatusConflict).JSON(fiber.Map{
 		"error":    "AI settings were modified concurrently; retry",

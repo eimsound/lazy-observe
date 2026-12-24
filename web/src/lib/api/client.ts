@@ -20,6 +20,8 @@ export class ApiError extends Error {
   status: number;
   /** Stable machine-readable error code from the backend, when present. */
   code?: string;
+  kind?: string;
+  executed_from?: "gateway";
   constructor(message: string, status = 0, code?: string) {
     super(message);
     this.name = "ApiError";
@@ -212,7 +214,7 @@ export async function apiSend<T>(
   method: "POST" | "PATCH" | "PUT" | "DELETE",
   path: string,
   body?: unknown,
-  opts: RequestOptions = {},
+  opts: RequestOptions & { parseError?: (body: unknown, status: number) => ApiError } = {},
 ): Promise<T> {
   const headers: Record<string, string> = { ...jsonHeaders(opts), ...csrfHeaders() };
   if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -232,7 +234,7 @@ export async function apiSend<T>(
   }
 
   if (!res.ok) {
-    handleTransportError(toError(await parse(res), res.status), opts.skipSessionExpiry);
+    handleTransportError((opts.parseError ?? toError)(await parse(res), res.status), opts.skipSessionExpiry);
   }
   return parseStrictJson<T>(res);
 }

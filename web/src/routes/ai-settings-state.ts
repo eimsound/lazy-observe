@@ -39,9 +39,14 @@ export function patchAiDraft(
   patch: Partial<AiSettings>,
 ): AiSettingsFormState {
   if (!state.draft) return state;
+  const draft = { ...state.draft, ...patch };
+  if (draft.provider !== state.draft.provider) {
+    const specs = draft.provider_field_specs[draft.provider] ?? [];
+    draft.provider_settings = Object.fromEntries(specs.map((spec) => [spec.key, spec.default]));
+  }
   return {
     ...state,
-    draft: { ...state.draft, ...patch },
+    draft,
     dirty: true,
   };
 }
@@ -100,10 +105,34 @@ export function buildAiSettingsUpdatePayload(
     base_url: state.draft.base_url,
     model: state.draft.model,
     max_tokens: state.draft.max_tokens,
+    provider_settings: state.draft.provider_settings,
+    issue_analysis_retry_count: state.draft.issue_analysis_retry_count,
+    issue_analysis_context_budget_bytes: state.draft.issue_analysis_context_budget_bytes,
+    issue_analysis_history_retention_days: state.draft.issue_analysis_history_retention_days,
+    issue_analysis_max_output_tokens: state.draft.issue_analysis_max_output_tokens,
+    issue_analysis_connect_timeout_seconds: state.draft.issue_analysis_connect_timeout_seconds,
+    issue_analysis_total_timeout_seconds: state.draft.issue_analysis_total_timeout_seconds,
     api_key: hasNewKey ? trimmedKey : undefined,
     clear_api_key: hasNewKey ? false : state.clearKey,
     ...(state.draft.revision !== undefined
       ? { expected_revision: state.draft.revision }
       : {}),
   };
+}
+
+export function patchProviderSetting(state: AiSettingsFormState, key: string, value: string) {
+  return patchAiDraft(state, { provider_settings: { ...state.draft?.provider_settings, [key]: value } });
+}
+
+export function parseNullableInt(value: string): number | null {
+  if (!value.trim()) return null;
+  const n = Number(value);
+  if (!Number.isSafeInteger(n)) throw new TypeError("Expected an integer");
+  return n;
+}
+
+export function isRetentionShortened(saved: AiSettings, nextDays: number | null): boolean {
+  const seconds = (days: number | null) =>
+    days === null ? saved.issue_analysis_inherited_history_retention_seconds : days * 86400;
+  return seconds(nextDays) < seconds(saved.issue_analysis_history_retention_days);
 }
