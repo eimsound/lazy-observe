@@ -185,11 +185,6 @@ func ParseError(v string) predicate.IssueAIAttempt {
 	return predicate.IssueAIAttempt(sql.FieldEQ(FieldParseError, v))
 }
 
-// EventsIncomplete applies equality check predicate on the "events_incomplete" field. It's identical to EventsIncompleteEQ.
-func EventsIncomplete(v bool) predicate.IssueAIAttempt {
-	return predicate.IssueAIAttempt(sql.FieldEQ(FieldEventsIncomplete, v))
-}
-
 // StartedAt applies equality check predicate on the "started_at" field. It's identical to StartedAtEQ.
 func StartedAt(v time.Time) predicate.IssueAIAttempt {
 	return predicate.IssueAIAttempt(sql.FieldEQ(FieldStartedAt, v))
@@ -1740,16 +1735,6 @@ func ParseErrorContainsFold(v string) predicate.IssueAIAttempt {
 	return predicate.IssueAIAttempt(sql.FieldContainsFold(FieldParseError, v))
 }
 
-// EventsIncompleteEQ applies the EQ predicate on the "events_incomplete" field.
-func EventsIncompleteEQ(v bool) predicate.IssueAIAttempt {
-	return predicate.IssueAIAttempt(sql.FieldEQ(FieldEventsIncomplete, v))
-}
-
-// EventsIncompleteNEQ applies the NEQ predicate on the "events_incomplete" field.
-func EventsIncompleteNEQ(v bool) predicate.IssueAIAttempt {
-	return predicate.IssueAIAttempt(sql.FieldNEQ(FieldEventsIncomplete, v))
-}
-
 // StartedAtEQ applies the EQ predicate on the "started_at" field.
 func StartedAtEQ(v time.Time) predicate.IssueAIAttempt {
 	return predicate.IssueAIAttempt(sql.FieldEQ(FieldStartedAt, v))
@@ -1905,29 +1890,6 @@ func HasJob() predicate.IssueAIAttempt {
 func HasJobWith(preds ...predicate.IssueAIJob) predicate.IssueAIAttempt {
 	return predicate.IssueAIAttempt(func(s *sql.Selector) {
 		step := newJobStep()
-		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
-			for _, p := range preds {
-				p(s)
-			}
-		})
-	})
-}
-
-// HasEvents applies the HasEdge predicate on the "events" edge.
-func HasEvents() predicate.IssueAIAttempt {
-	return predicate.IssueAIAttempt(func(s *sql.Selector) {
-		step := sqlgraph.NewStep(
-			sqlgraph.From(Table, FieldID),
-			sqlgraph.Edge(sqlgraph.O2M, false, EventsTable, EventsColumn),
-		)
-		sqlgraph.HasNeighbors(s, step)
-	})
-}
-
-// HasEventsWith applies the HasEdge predicate on the "events" edge with a given conditions (other predicates).
-func HasEventsWith(preds ...predicate.IssueAIAttemptEvent) predicate.IssueAIAttempt {
-	return predicate.IssueAIAttempt(func(s *sql.Selector) {
-		step := newEventsStep()
 		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
 			for _, p := range preds {
 				p(s)

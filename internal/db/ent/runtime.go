@@ -14,7 +14,6 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/inhibitionrule"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issue"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattempt"
-	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattemptevent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaicontextsnapshot"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijob"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijobrequest"
@@ -475,20 +474,6 @@ func init() {
 	issueaiattemptDescCacheCreationTokens := issueaiattemptFields[27].Descriptor()
 	// issueaiattempt.CacheCreationTokensValidator is a validator for the "cache_creation_tokens" field. It is called by the builders before save.
 	issueaiattempt.CacheCreationTokensValidator = issueaiattemptDescCacheCreationTokens.Validators[0].(func(int64) error)
-	// issueaiattemptDescEventsIncomplete is the schema descriptor for events_incomplete field.
-	issueaiattemptDescEventsIncomplete := issueaiattemptFields[31].Descriptor()
-	// issueaiattempt.DefaultEventsIncomplete holds the default value on creation for the events_incomplete field.
-	issueaiattempt.DefaultEventsIncomplete = issueaiattemptDescEventsIncomplete.Default.(bool)
-	issueaiattempteventFields := schema.IssueAIAttemptEvent{}.Fields()
-	_ = issueaiattempteventFields
-	// issueaiattempteventDescSeq is the schema descriptor for seq field.
-	issueaiattempteventDescSeq := issueaiattempteventFields[2].Descriptor()
-	// issueaiattemptevent.SeqValidator is a validator for the "seq" field. It is called by the builders before save.
-	issueaiattemptevent.SeqValidator = issueaiattempteventDescSeq.Validators[0].(func(int) error)
-	// issueaiattempteventDescCreatedAt is the schema descriptor for created_at field.
-	issueaiattempteventDescCreatedAt := issueaiattempteventFields[5].Descriptor()
-	// issueaiattemptevent.DefaultCreatedAt holds the default value on creation for the created_at field.
-	issueaiattemptevent.DefaultCreatedAt = issueaiattempteventDescCreatedAt.Default.(func() time.Time)
 	issueaicontextsnapshotFields := schema.IssueAIContextSnapshot{}.Fields()
 	_ = issueaicontextsnapshotFields
 	// issueaicontextsnapshotDescContextText is the schema descriptor for context_text field.

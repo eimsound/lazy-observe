@@ -117,18 +117,6 @@ func (f IssueAIAttemptFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Val
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.IssueAIAttemptMutation", m)
 }
 
-// The IssueAIAttemptEventFunc type is an adapter to allow the use of ordinary
-// function as IssueAIAttemptEvent mutator.
-type IssueAIAttemptEventFunc func(context.Context, *ent.IssueAIAttemptEventMutation) (ent.Value, error)
-
-// Mutate calls f(ctx, m).
-func (f IssueAIAttemptEventFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
-	if mv, ok := m.(*ent.IssueAIAttemptEventMutation); ok {
-		return f(ctx, mv)
-	}
-	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.IssueAIAttemptEventMutation", m)
-}
-
 // The IssueAIContextSnapshotFunc type is an adapter to allow the use of ordinary
 // function as IssueAIContextSnapshot mutator.
 type IssueAIContextSnapshotFunc func(context.Context, *ent.IssueAIContextSnapshotMutation) (ent.Value, error)

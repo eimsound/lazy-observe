@@ -22,7 +22,6 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/inhibitionrule"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issue"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattempt"
-	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattemptevent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaicontextsnapshot"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijob"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijobrequest"
@@ -70,8 +69,6 @@ type Client struct {
 	Issue *IssueClient
 	// IssueAIAttempt is the client for interacting with the IssueAIAttempt builders.
 	IssueAIAttempt *IssueAIAttemptClient
-	// IssueAIAttemptEvent is the client for interacting with the IssueAIAttemptEvent builders.
-	IssueAIAttemptEvent *IssueAIAttemptEventClient
 	// IssueAIContextSnapshot is the client for interacting with the IssueAIContextSnapshot builders.
 	IssueAIContextSnapshot *IssueAIContextSnapshotClient
 	// IssueAIJob is the client for interacting with the IssueAIJob builders.
@@ -139,7 +136,6 @@ func (c *Client) init() {
 	c.InhibitionRule = NewInhibitionRuleClient(c.config)
 	c.Issue = NewIssueClient(c.config)
 	c.IssueAIAttempt = NewIssueAIAttemptClient(c.config)
-	c.IssueAIAttemptEvent = NewIssueAIAttemptEventClient(c.config)
 	c.IssueAIContextSnapshot = NewIssueAIContextSnapshotClient(c.config)
 	c.IssueAIJob = NewIssueAIJobClient(c.config)
 	c.IssueAIJobRequest = NewIssueAIJobRequestClient(c.config)
@@ -265,7 +261,6 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		InhibitionRule:         NewInhibitionRuleClient(cfg),
 		Issue:                  NewIssueClient(cfg),
 		IssueAIAttempt:         NewIssueAIAttemptClient(cfg),
-		IssueAIAttemptEvent:    NewIssueAIAttemptEventClient(cfg),
 		IssueAIContextSnapshot: NewIssueAIContextSnapshotClient(cfg),
 		IssueAIJob:             NewIssueAIJobClient(cfg),
 		IssueAIJobRequest:      NewIssueAIJobRequestClient(cfg),
@@ -318,7 +313,6 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		InhibitionRule:         NewInhibitionRuleClient(cfg),
 		Issue:                  NewIssueClient(cfg),
 		IssueAIAttempt:         NewIssueAIAttemptClient(cfg),
-		IssueAIAttemptEvent:    NewIssueAIAttemptEventClient(cfg),
 		IssueAIContextSnapshot: NewIssueAIContextSnapshotClient(cfg),
 		IssueAIJob:             NewIssueAIJobClient(cfg),
 		IssueAIJobRequest:      NewIssueAIJobRequestClient(cfg),
@@ -373,14 +367,13 @@ func (c *Client) Close() error {
 func (c *Client) Use(hooks ...Hook) {
 	for _, n := range []interface{ Use(...Hook) }{
 		c.AIAgent, c.AIAgentToken, c.AISetting, c.AlertEvent, c.AlertRule, c.AuditEvent,
-		c.InhibitionRule, c.Issue, c.IssueAIAttempt, c.IssueAIAttemptEvent,
-		c.IssueAIContextSnapshot, c.IssueAIJob, c.IssueAIJobRequest,
-		c.IssueLifecycleEvent, c.NotificationChannel, c.PlatformKeyFingerprint,
-		c.ProfileMeta, c.Project, c.ProjectAIConfig, c.ProjectAPIToken,
-		c.ProjectAlertConfig, c.ProjectMember, c.ReplaySegment, c.ReplaySession,
-		c.ScrapeTarget, c.Session, c.Silence, c.SourceMapArtifact,
-		c.SourceMapUploadToken, c.TelemetryInbox, c.TelemetryInboxState, c.User,
-		c.UserAPIToken, c.UserAPITokenProject,
+		c.InhibitionRule, c.Issue, c.IssueAIAttempt, c.IssueAIContextSnapshot,
+		c.IssueAIJob, c.IssueAIJobRequest, c.IssueLifecycleEvent,
+		c.NotificationChannel, c.PlatformKeyFingerprint, c.ProfileMeta, c.Project,
+		c.ProjectAIConfig, c.ProjectAPIToken, c.ProjectAlertConfig, c.ProjectMember,
+		c.ReplaySegment, c.ReplaySession, c.ScrapeTarget, c.Session, c.Silence,
+		c.SourceMapArtifact, c.SourceMapUploadToken, c.TelemetryInbox,
+		c.TelemetryInboxState, c.User, c.UserAPIToken, c.UserAPITokenProject,
 	} {
 		n.Use(hooks...)
 	}
@@ -391,14 +384,13 @@ func (c *Client) Use(hooks ...Hook) {
 func (c *Client) Intercept(interceptors ...Interceptor) {
 	for _, n := range []interface{ Intercept(...Interceptor) }{
 		c.AIAgent, c.AIAgentToken, c.AISetting, c.AlertEvent, c.AlertRule, c.AuditEvent,
-		c.InhibitionRule, c.Issue, c.IssueAIAttempt, c.IssueAIAttemptEvent,
-		c.IssueAIContextSnapshot, c.IssueAIJob, c.IssueAIJobRequest,
-		c.IssueLifecycleEvent, c.NotificationChannel, c.PlatformKeyFingerprint,
-		c.ProfileMeta, c.Project, c.ProjectAIConfig, c.ProjectAPIToken,
-		c.ProjectAlertConfig, c.ProjectMember, c.ReplaySegment, c.ReplaySession,
-		c.ScrapeTarget, c.Session, c.Silence, c.SourceMapArtifact,
-		c.SourceMapUploadToken, c.TelemetryInbox, c.TelemetryInboxState, c.User,
-		c.UserAPIToken, c.UserAPITokenProject,
+		c.InhibitionRule, c.Issue, c.IssueAIAttempt, c.IssueAIContextSnapshot,
+		c.IssueAIJob, c.IssueAIJobRequest, c.IssueLifecycleEvent,
+		c.NotificationChannel, c.PlatformKeyFingerprint, c.ProfileMeta, c.Project,
+		c.ProjectAIConfig, c.ProjectAPIToken, c.ProjectAlertConfig, c.ProjectMember,
+		c.ReplaySegment, c.ReplaySession, c.ScrapeTarget, c.Session, c.Silence,
+		c.SourceMapArtifact, c.SourceMapUploadToken, c.TelemetryInbox,
+		c.TelemetryInboxState, c.User, c.UserAPIToken, c.UserAPITokenProject,
 	} {
 		n.Intercept(interceptors...)
 	}
@@ -425,8 +417,6 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.Issue.mutate(ctx, m)
 	case *IssueAIAttemptMutation:
 		return c.IssueAIAttempt.mutate(ctx, m)
-	case *IssueAIAttemptEventMutation:
-		return c.IssueAIAttemptEvent.mutate(ctx, m)
 	case *IssueAIContextSnapshotMutation:
 		return c.IssueAIContextSnapshot.mutate(ctx, m)
 	case *IssueAIJobMutation:
@@ -1844,22 +1834,6 @@ func (c *IssueAIAttemptClient) QueryJob(_m *IssueAIAttempt) *IssueAIJobQuery {
 	return query
 }
 
-// QueryEvents queries the events edge of a IssueAIAttempt.
-func (c *IssueAIAttemptClient) QueryEvents(_m *IssueAIAttempt) *IssueAIAttemptEventQuery {
-	query := (&IssueAIAttemptEventClient{config: c.config}).Query()
-	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
-		id := _m.ID
-		step := sqlgraph.NewStep(
-			sqlgraph.From(issueaiattempt.Table, issueaiattempt.FieldID, id),
-			sqlgraph.To(issueaiattemptevent.Table, issueaiattemptevent.FieldID),
-			sqlgraph.Edge(sqlgraph.O2M, false, issueaiattempt.EventsTable, issueaiattempt.EventsColumn),
-		)
-		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
-		return fromV, nil
-	}
-	return query
-}
-
 // Hooks returns the client hooks.
 func (c *IssueAIAttemptClient) Hooks() []Hook {
 	return c.hooks.IssueAIAttempt
@@ -1882,155 +1856,6 @@ func (c *IssueAIAttemptClient) mutate(ctx context.Context, m *IssueAIAttemptMuta
 		return (&IssueAIAttemptDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown IssueAIAttempt mutation op: %q", m.Op())
-	}
-}
-
-// IssueAIAttemptEventClient is a client for the IssueAIAttemptEvent schema.
-type IssueAIAttemptEventClient struct {
-	config
-}
-
-// NewIssueAIAttemptEventClient returns a client for the IssueAIAttemptEvent from the given config.
-func NewIssueAIAttemptEventClient(c config) *IssueAIAttemptEventClient {
-	return &IssueAIAttemptEventClient{config: c}
-}
-
-// Use adds a list of mutation hooks to the hooks stack.
-// A call to `Use(f, g, h)` equals to `issueaiattemptevent.Hooks(f(g(h())))`.
-func (c *IssueAIAttemptEventClient) Use(hooks ...Hook) {
-	c.hooks.IssueAIAttemptEvent = append(c.hooks.IssueAIAttemptEvent, hooks...)
-}
-
-// Intercept adds a list of query interceptors to the interceptors stack.
-// A call to `Intercept(f, g, h)` equals to `issueaiattemptevent.Intercept(f(g(h())))`.
-func (c *IssueAIAttemptEventClient) Intercept(interceptors ...Interceptor) {
-	c.inters.IssueAIAttemptEvent = append(c.inters.IssueAIAttemptEvent, interceptors...)
-}
-
-// Create returns a builder for creating a IssueAIAttemptEvent entity.
-func (c *IssueAIAttemptEventClient) Create() *IssueAIAttemptEventCreate {
-	mutation := newIssueAIAttemptEventMutation(c.config, OpCreate)
-	return &IssueAIAttemptEventCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// CreateBulk returns a builder for creating a bulk of IssueAIAttemptEvent entities.
-func (c *IssueAIAttemptEventClient) CreateBulk(builders ...*IssueAIAttemptEventCreate) *IssueAIAttemptEventCreateBulk {
-	return &IssueAIAttemptEventCreateBulk{config: c.config, builders: builders}
-}
-
-// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
-// a builder and applies setFunc on it.
-func (c *IssueAIAttemptEventClient) MapCreateBulk(slice any, setFunc func(*IssueAIAttemptEventCreate, int)) *IssueAIAttemptEventCreateBulk {
-	rv := reflect.ValueOf(slice)
-	if rv.Kind() != reflect.Slice {
-		return &IssueAIAttemptEventCreateBulk{err: fmt.Errorf("calling to IssueAIAttemptEventClient.MapCreateBulk with wrong type %T, need slice", slice)}
-	}
-	builders := make([]*IssueAIAttemptEventCreate, rv.Len())
-	for i := 0; i < rv.Len(); i++ {
-		builders[i] = c.Create()
-		setFunc(builders[i], i)
-	}
-	return &IssueAIAttemptEventCreateBulk{config: c.config, builders: builders}
-}
-
-// Update returns an update builder for IssueAIAttemptEvent.
-func (c *IssueAIAttemptEventClient) Update() *IssueAIAttemptEventUpdate {
-	mutation := newIssueAIAttemptEventMutation(c.config, OpUpdate)
-	return &IssueAIAttemptEventUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// UpdateOne returns an update builder for the given entity.
-func (c *IssueAIAttemptEventClient) UpdateOne(_m *IssueAIAttemptEvent) *IssueAIAttemptEventUpdateOne {
-	mutation := newIssueAIAttemptEventMutation(c.config, OpUpdateOne, withIssueAIAttemptEvent(_m))
-	return &IssueAIAttemptEventUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// UpdateOneID returns an update builder for the given id.
-func (c *IssueAIAttemptEventClient) UpdateOneID(id int64) *IssueAIAttemptEventUpdateOne {
-	mutation := newIssueAIAttemptEventMutation(c.config, OpUpdateOne, withIssueAIAttemptEventID(id))
-	return &IssueAIAttemptEventUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// Delete returns a delete builder for IssueAIAttemptEvent.
-func (c *IssueAIAttemptEventClient) Delete() *IssueAIAttemptEventDelete {
-	mutation := newIssueAIAttemptEventMutation(c.config, OpDelete)
-	return &IssueAIAttemptEventDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// DeleteOne returns a builder for deleting the given entity.
-func (c *IssueAIAttemptEventClient) DeleteOne(_m *IssueAIAttemptEvent) *IssueAIAttemptEventDeleteOne {
-	return c.DeleteOneID(_m.ID)
-}
-
-// DeleteOneID returns a builder for deleting the given entity by its id.
-func (c *IssueAIAttemptEventClient) DeleteOneID(id int64) *IssueAIAttemptEventDeleteOne {
-	builder := c.Delete().Where(issueaiattemptevent.ID(id))
-	builder.mutation.id = &id
-	builder.mutation.op = OpDeleteOne
-	return &IssueAIAttemptEventDeleteOne{builder}
-}
-
-// Query returns a query builder for IssueAIAttemptEvent.
-func (c *IssueAIAttemptEventClient) Query() *IssueAIAttemptEventQuery {
-	return &IssueAIAttemptEventQuery{
-		config: c.config,
-		ctx:    &QueryContext{Type: TypeIssueAIAttemptEvent},
-		inters: c.Interceptors(),
-	}
-}
-
-// Get returns a IssueAIAttemptEvent entity by its id.
-func (c *IssueAIAttemptEventClient) Get(ctx context.Context, id int64) (*IssueAIAttemptEvent, error) {
-	return c.Query().Where(issueaiattemptevent.ID(id)).Only(ctx)
-}
-
-// GetX is like Get, but panics if an error occurs.
-func (c *IssueAIAttemptEventClient) GetX(ctx context.Context, id int64) *IssueAIAttemptEvent {
-	obj, err := c.Get(ctx, id)
-	if err != nil {
-		panic(err)
-	}
-	return obj
-}
-
-// QueryAttempt queries the attempt edge of a IssueAIAttemptEvent.
-func (c *IssueAIAttemptEventClient) QueryAttempt(_m *IssueAIAttemptEvent) *IssueAIAttemptQuery {
-	query := (&IssueAIAttemptClient{config: c.config}).Query()
-	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
-		id := _m.ID
-		step := sqlgraph.NewStep(
-			sqlgraph.From(issueaiattemptevent.Table, issueaiattemptevent.FieldID, id),
-			sqlgraph.To(issueaiattempt.Table, issueaiattempt.FieldID),
-			sqlgraph.Edge(sqlgraph.M2O, true, issueaiattemptevent.AttemptTable, issueaiattemptevent.AttemptColumn),
-		)
-		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
-		return fromV, nil
-	}
-	return query
-}
-
-// Hooks returns the client hooks.
-func (c *IssueAIAttemptEventClient) Hooks() []Hook {
-	return c.hooks.IssueAIAttemptEvent
-}
-
-// Interceptors returns the client interceptors.
-func (c *IssueAIAttemptEventClient) Interceptors() []Interceptor {
-	return c.inters.IssueAIAttemptEvent
-}
-
-func (c *IssueAIAttemptEventClient) mutate(ctx context.Context, m *IssueAIAttemptEventMutation) (Value, error) {
-	switch m.Op() {
-	case OpCreate:
-		return (&IssueAIAttemptEventCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
-	case OpUpdate:
-		return (&IssueAIAttemptEventUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
-	case OpUpdateOne:
-		return (&IssueAIAttemptEventUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
-	case OpDelete, OpDeleteOne:
-		return (&IssueAIAttemptEventDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
-	default:
-		return nil, fmt.Errorf("ent: unknown IssueAIAttemptEvent mutation op: %q", m.Op())
 	}
 }
 
@@ -6110,22 +5935,20 @@ func (c *UserAPITokenProjectClient) mutate(ctx context.Context, m *UserAPITokenP
 type (
 	hooks struct {
 		AIAgent, AIAgentToken, AISetting, AlertEvent, AlertRule, AuditEvent,
-		InhibitionRule, Issue, IssueAIAttempt, IssueAIAttemptEvent,
-		IssueAIContextSnapshot, IssueAIJob, IssueAIJobRequest, IssueLifecycleEvent,
-		NotificationChannel, PlatformKeyFingerprint, ProfileMeta, Project,
-		ProjectAIConfig, ProjectAPIToken, ProjectAlertConfig, ProjectMember,
-		ReplaySegment, ReplaySession, ScrapeTarget, Session, Silence,
-		SourceMapArtifact, SourceMapUploadToken, TelemetryInbox, TelemetryInboxState,
-		User, UserAPIToken, UserAPITokenProject []ent.Hook
+		InhibitionRule, Issue, IssueAIAttempt, IssueAIContextSnapshot, IssueAIJob,
+		IssueAIJobRequest, IssueLifecycleEvent, NotificationChannel,
+		PlatformKeyFingerprint, ProfileMeta, Project, ProjectAIConfig, ProjectAPIToken,
+		ProjectAlertConfig, ProjectMember, ReplaySegment, ReplaySession, ScrapeTarget,
+		Session, Silence, SourceMapArtifact, SourceMapUploadToken, TelemetryInbox,
+		TelemetryInboxState, User, UserAPIToken, UserAPITokenProject []ent.Hook
 	}
 	inters struct {
 		AIAgent, AIAgentToken, AISetting, AlertEvent, AlertRule, AuditEvent,
-		InhibitionRule, Issue, IssueAIAttempt, IssueAIAttemptEvent,
-		IssueAIContextSnapshot, IssueAIJob, IssueAIJobRequest, IssueLifecycleEvent,
-		NotificationChannel, PlatformKeyFingerprint, ProfileMeta, Project,
-		ProjectAIConfig, ProjectAPIToken, ProjectAlertConfig, ProjectMember,
-		ReplaySegment, ReplaySession, ScrapeTarget, Session, Silence,
-		SourceMapArtifact, SourceMapUploadToken, TelemetryInbox, TelemetryInboxState,
-		User, UserAPIToken, UserAPITokenProject []ent.Interceptor
+		InhibitionRule, Issue, IssueAIAttempt, IssueAIContextSnapshot, IssueAIJob,
+		IssueAIJobRequest, IssueLifecycleEvent, NotificationChannel,
+		PlatformKeyFingerprint, ProfileMeta, Project, ProjectAIConfig, ProjectAPIToken,
+		ProjectAlertConfig, ProjectMember, ReplaySegment, ReplaySession, ScrapeTarget,
+		Session, Silence, SourceMapArtifact, SourceMapUploadToken, TelemetryInbox,
+		TelemetryInboxState, User, UserAPIToken, UserAPITokenProject []ent.Interceptor
 	}
 )

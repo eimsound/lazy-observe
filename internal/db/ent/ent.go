@@ -21,7 +21,6 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/inhibitionrule"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issue"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattempt"
-	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattemptevent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaicontextsnapshot"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijob"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijobrequest"
@@ -115,7 +114,6 @@ func checkColumn(t, c string) error {
 			inhibitionrule.Table:         inhibitionrule.ValidColumn,
 			issue.Table:                  issue.ValidColumn,
 			issueaiattempt.Table:         issueaiattempt.ValidColumn,
-			issueaiattemptevent.Table:    issueaiattemptevent.ValidColumn,
 			issueaicontextsnapshot.Table: issueaicontextsnapshot.ValidColumn,
 			issueaijob.Table:             issueaijob.ValidColumn,
 			issueaijobrequest.Table:      issueaijobrequest.ValidColumn,

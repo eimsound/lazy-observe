@@ -50,7 +50,7 @@ const issueAIAttemptSelectCols = `id, job_id, seq, claim_epoch, status, error_cl
 	base_url, protocol, connect_timeout_seconds, total_timeout_seconds, max_response_bytes,
 	response_content, response_reasoning, tool_calls, raw_usage,
 	input_tokens, output_tokens, total_tokens, reasoning_tokens, cache_read_tokens, cache_creation_tokens,
-	provider_request_id, finish_reason, parse_error, events_incomplete,
+	provider_request_id, finish_reason, parse_error,
 	started_at, finished_at, next_retry_at`
 
 // issueAIJobRecord holds the full internal row (including fencing metadata)
@@ -101,7 +101,8 @@ func (s *Store) lockProjectIssueAIJobsTx(ctx context.Context, tx *sql.Tx, projec
 }
 
 // CreateAutomaticIssueAIJob durably creates or coalesces an automatic Issue AI
-// analysis job for a lifecycle event in one transaction.
+// analysis job for a lifecycle event in one transaction. New automatic jobs
+// become eligible at their context cutoff, after the settling window.
 //
 // Lock order: ai_settings (PG: FOR SHARE) -> projects (PG: FOR NO KEY UPDATE)
 // -> issue_ai_jobs. Policy refusals (global disabled, project disabled, daily
@@ -963,12 +964,12 @@ func (s *Store) StartIssueAIAttempt(
 				job_id, seq, claim_epoch, status,
 				system_prompt, messages, model_params, provider, model, thinking_config,
 				base_url, protocol, connect_timeout_seconds, total_timeout_seconds, max_response_bytes,
-				events_incomplete, started_at
+				started_at
 			) VALUES (
 				?, ?, ?, ?,
 				?, ?, ?, ?, ?, ?,
 				?, ?, ?, ?, ?,
-				FALSE, CURRENT_TIMESTAMP
+				CURRENT_TIMESTAMP
 			) RETURNING `+issueAIAttemptSelectCols),
 			input.JobID,
 			nextSeq,
@@ -1133,144 +1134,6 @@ func (s *Store) RecordIssueAIPrepareFailure(
 	return RecordIssueAIPrepareFailureResult{
 		Outcome: outcome,
 		Job:     updated.job,
-	}, nil
-}
-
-// AppendIssueAIAttemptEvents appends a batch of 1-based stream events for an
-// unsettled attempt under the fencing condition. Re-sending an already
-// committed (attempt_id, seq) is a no-op (idempotent).
-func (s *Store) AppendIssueAIAttemptEvents(
-	ctx context.Context,
-	input AppendIssueAIAttemptEventsInput,
-) (res AppendIssueAIAttemptEventsResult, retErr error) {
-	defer func() {
-		retErr = wrapIssueAIDeadlockErr(ctx, "AppendIssueAIAttemptEvents", input.JobID, retErr)
-	}()
-	if input.JobID <= 0 || input.AttemptID <= 0 || input.ClaimEpoch <= 0 {
-		return AppendIssueAIAttemptEventsResult{}, fmt.Errorf(
-			"%w: job_id, attempt_id, and claim_epoch must be positive",
-			ErrIssueAIInvalidInput,
-		)
-	}
-	if err := validateIssueAIOwner(input.Owner); err != nil {
-		return AppendIssueAIAttemptEventsResult{}, err
-	}
-	for _, ev := range input.Events {
-		if ev.Seq < 1 || ev.Seq > math.MaxInt32 {
-			return AppendIssueAIAttemptEventsResult{}, fmt.Errorf(
-				"%w: stream event seq must be between 1 and %d",
-				ErrIssueAIInvalidInput,
-				math.MaxInt32,
-			)
-		}
-		if ev.Kind != IssueAIAttemptEventKindReasoning && ev.Kind != IssueAIAttemptEventKindContent {
-			return AppendIssueAIAttemptEventsResult{}, fmt.Errorf(
-				"%w: unsupported stream event kind %q",
-				ErrIssueAIInvalidInput,
-				ev.Kind,
-			)
-		}
-		if err := validateIssueAIText(ev.Data); err != nil {
-			return AppendIssueAIAttemptEventsResult{}, err
-		}
-	}
-
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return AppendIssueAIAttemptEventsResult{}, fmt.Errorf("begin append attempt events: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	rec, found, err := s.lockIssueAIJobTx(ctx, tx, input.JobID)
-	if err != nil {
-		return AppendIssueAIAttemptEventsResult{}, err
-	}
-	if !found {
-		slog.WarnContext(ctx, "issue AI append events rejected: job not found",
-			"job_id", input.JobID, "attempt_id", input.AttemptID, "owner", input.Owner, "claim_epoch", input.ClaimEpoch,
-			"reason", "job_not_found")
-		return AppendIssueAIAttemptEventsResult{Outcome: IssueAIAppendEventsStaleEpoch}, nil
-	}
-	if rec.job.Status == IssueAIJobStatusCancelled {
-		slog.WarnContext(ctx, "issue AI append events rejected: job cancelled",
-			"job_id", input.JobID, "attempt_id", input.AttemptID, "owner", input.Owner, "claim_epoch", input.ClaimEpoch,
-			"reason", "job_cancelled")
-		return AppendIssueAIAttemptEventsResult{Outcome: IssueAIAppendEventsCancelled}, nil
-	}
-	if !rec.matchesFence(input.Owner, input.ClaimEpoch) {
-		slog.WarnContext(ctx, "issue AI append events rejected: stale fence",
-			"job_id", input.JobID, "attempt_id", input.AttemptID, "owner", input.Owner, "claim_epoch", input.ClaimEpoch,
-			"actual_status", rec.job.Status, "actual_epoch", rec.claimEpoch,
-			"reason", "stale_fence")
-		return AppendIssueAIAttemptEventsResult{Outcome: IssueAIAppendEventsStaleEpoch}, nil
-	}
-
-	if input.AttemptID > math.MaxInt32 {
-		slog.WarnContext(ctx, "issue AI append events rejected: attempt does not match fenced epoch",
-			"job_id", input.JobID, "attempt_id", input.AttemptID, "owner", input.Owner, "claim_epoch", input.ClaimEpoch,
-			"reason", "attempt_epoch_mismatch")
-		return AppendIssueAIAttemptEventsResult{Outcome: IssueAIAppendEventsStaleEpoch}, nil
-	}
-
-	attQuery := `SELECT job_id, claim_epoch, status FROM issue_ai_attempts WHERE id = ?`
-	if s.dialect == dialect.Postgres {
-		attQuery += " FOR UPDATE"
-	}
-	var attJobID int
-	var attEpoch int64
-	var attStatus string
-	err = tx.QueryRowContext(ctx, bind(s.dialect, attQuery), input.AttemptID).Scan(&attJobID, &attEpoch, &attStatus)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return AppendIssueAIAttemptEventsResult{}, fmt.Errorf("read attempt for stream events: %w", err)
-	}
-	if errors.Is(err, sql.ErrNoRows) || attJobID != input.JobID || attEpoch != input.ClaimEpoch {
-		slog.WarnContext(ctx, "issue AI append events rejected: attempt does not match fenced epoch",
-			"job_id", input.JobID, "attempt_id", input.AttemptID, "owner", input.Owner, "claim_epoch", input.ClaimEpoch,
-			"reason", "attempt_epoch_mismatch")
-		return AppendIssueAIAttemptEventsResult{Outcome: IssueAIAppendEventsStaleEpoch}, nil
-	}
-	if IssueAIAttemptStatus(attStatus) == IssueAIAttemptStatusCancelled {
-		slog.WarnContext(ctx, "issue AI append events rejected: attempt cancelled",
-			"job_id", input.JobID, "attempt_id", input.AttemptID, "owner", input.Owner, "claim_epoch", input.ClaimEpoch,
-			"reason", "attempt_cancelled")
-		return AppendIssueAIAttemptEventsResult{Outcome: IssueAIAppendEventsCancelled}, nil
-	}
-	if IssueAIAttemptStatus(attStatus) != IssueAIAttemptStatusRunning {
-		slog.WarnContext(ctx, "issue AI append events rejected: attempt already settled",
-			"job_id", input.JobID, "attempt_id", input.AttemptID, "owner", input.Owner, "claim_epoch", input.ClaimEpoch,
-			"attempt_status", attStatus, "reason", "attempt_settled")
-		return AppendIssueAIAttemptEventsResult{Outcome: IssueAIAppendEventsAttemptSettled}, nil
-	}
-
-	insertStmt := s.alertClockSQL(`INSERT INTO issue_ai_attempt_events(
-		attempt_id, seq, kind, data, created_at
-	) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
-	ON CONFLICT(attempt_id, seq) DO NOTHING`)
-	inserted := 0
-	for _, ev := range input.Events {
-		res, execErr := tx.ExecContext(ctx, insertStmt, input.AttemptID, ev.Seq, string(ev.Kind), ev.Data)
-		if execErr != nil {
-			return AppendIssueAIAttemptEventsResult{}, fmt.Errorf(
-				"insert stream event seq %d for attempt %d: %w",
-				ev.Seq,
-				input.AttemptID,
-				execErr,
-			)
-		}
-		affected, rowsErr := res.RowsAffected()
-		if rowsErr != nil {
-			return AppendIssueAIAttemptEventsResult{}, fmt.Errorf("count inserted stream events: %w", rowsErr)
-		}
-		inserted += int(affected)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return AppendIssueAIAttemptEventsResult{}, fmt.Errorf("commit stream events: %w", err)
-	}
-	return AppendIssueAIAttemptEventsResult{
-		Outcome:    IssueAIAppendEventsOK,
-		Inserted:   inserted,
-		Duplicates: len(input.Events) - inserted,
 	}, nil
 }
 
@@ -1734,7 +1597,6 @@ func (s *Store) updateSettledAttemptTx(
 		nullableNonEmptyStringPtr(input.ProviderRequestID),
 		nullableNonEmptyStringPtr(input.FinishReason),
 		nullableNonEmptyStringPtr(input.ParseError),
-		input.EventsIncomplete,
 	}
 
 	var query string
@@ -1766,7 +1628,6 @@ func (s *Store) updateSettledAttemptTx(
 			    provider_request_id = ?,
 			    finish_reason = ?,
 			    parse_error = ?,
-			    events_incomplete = ?,
 			    finished_at = CURRENT_TIMESTAMP,
 			    next_retry_at = ` + nextRetryExpr + `
 			WHERE id = ? AND job_id = ? AND claim_epoch = ? AND status = ?
@@ -1791,7 +1652,6 @@ func (s *Store) updateSettledAttemptTx(
 			    provider_request_id = ?,
 			    finish_reason = ?,
 			    parse_error = ?,
-			    events_incomplete = ?,
 			    finished_at = CURRENT_TIMESTAMP,
 			    next_retry_at = NULL
 			WHERE id = ? AND job_id = ? AND claim_epoch = ? AND status = ?
@@ -2886,55 +2746,6 @@ func (s *Store) ListIssueAIAttempts(ctx context.Context, jobID int) ([]IssueAIAt
 	return attempts, rows.Err()
 }
 
-// ListIssueAIAttemptEvents returns committed stream events for an attempt with
-// seq > afterSeq ordered by seq ascending (pure read).
-func (s *Store) ListIssueAIAttemptEvents(
-	ctx context.Context,
-	attemptID int,
-	afterSeq int,
-	limit int,
-) ([]IssueAIAttemptEvent, error) {
-	if attemptID <= 0 || afterSeq < 0 || limit <= 0 || limit > math.MaxInt32 {
-		return nil, fmt.Errorf(
-			"%w: attempt_id and limit must be positive (within bounds) and after_seq >= 0",
-			ErrIssueAIInvalidInput,
-		)
-	}
-	if attemptID > math.MaxInt32 || afterSeq > math.MaxInt32 {
-		return make([]IssueAIAttemptEvent, 0), nil
-	}
-	rows, err := s.db.QueryContext(
-		ctx,
-		bind(
-			s.dialect,
-			`SELECT id, attempt_id, seq, kind, data, created_at
-			FROM issue_ai_attempt_events
-			WHERE attempt_id = ? AND seq > ?
-			ORDER BY seq ASC
-			LIMIT ?`,
-		),
-		attemptID,
-		afterSeq,
-		limit,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("list stream events for attempt %d: %w", attemptID, err)
-	}
-	defer rows.Close()
-	events := make([]IssueAIAttemptEvent, 0)
-	for rows.Next() {
-		var ev IssueAIAttemptEvent
-		var kind string
-		if err := rows.Scan(&ev.ID, &ev.AttemptID, &ev.Seq, &kind, &ev.Data, &ev.CreatedAt); err != nil {
-			return nil, fmt.Errorf("scan stream event for attempt %d: %w", attemptID, err)
-		}
-		ev.Kind = IssueAIAttemptEventKind(kind)
-		ev.CreatedAt = ev.CreatedAt.UTC()
-		events = append(events, ev)
-	}
-	return events, rows.Err()
-}
-
 // --- Internal helpers ---
 
 func (s *Store) selectClaimableIssueAIJobIDsTx(ctx context.Context, tx *sql.Tx, limit int) ([]int, error) {
@@ -3214,30 +3025,33 @@ func (s *Store) insertPendingIssueAIJobTx(
 	lifecycleEventID *int,
 	maxAttempts, contextBudgetBytes int,
 ) (IssueAIJob, bool, error) {
+	args := []any{
+		projectID, issueID, string(trigger), requestedBy, lifecycleEventID,
+		string(IssueAIJobStatusPending), maxAttempts, contextBudgetBytes,
+	}
+	readyAt := "CURRENT_TIMESTAMP"
+	if trigger == IssueAIJobTriggerAutomatic {
+		var delay any
+		readyAt, delay = s.alertLeaseExpiry(IssueAIAutomaticSettlingDelay)
+		args = append(args, delay, delay)
+	}
 	job, err := scanIssueAIJob(
 		tx.QueryRowContext(
 			ctx,
 			s.alertClockSQL(`INSERT INTO issue_ai_jobs(
 				project_id, issue_id, trigger, requested_by, lifecycle_event_id,
-				status, context_cutoff_at, max_attempts, context_budget_bytes,
-				attempts_used, prepare_failures, eligible_at, claim_epoch,
-				created_at, updated_at
+				status, max_attempts, context_budget_bytes,
+				attempts_used, prepare_failures, claim_epoch,
+				context_cutoff_at, eligible_at, created_at, updated_at
 			) VALUES (
 				?, ?, ?, ?, ?,
-				?, CURRENT_TIMESTAMP, ?, ?,
-				0, 0, CURRENT_TIMESTAMP, 0,
-				CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+				?, ?, ?,
+				0, 0, 0,
+				`+readyAt+`, `+readyAt+`, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 			)
 			ON CONFLICT DO NOTHING
 			RETURNING `+issueAIJobSelectCols),
-			projectID,
-			issueID,
-			string(trigger),
-			requestedBy,
-			lifecycleEventID,
-			string(IssueAIJobStatusPending),
-			maxAttempts,
-			contextBudgetBytes,
+			args...,
 		),
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -3702,7 +3516,6 @@ func scanIssueAIAttemptRecord(scanner rowScanner) (issueAIAttemptRecord, error) 
 		&providerRequestID,
 		&finishReason,
 		&parseError,
-		&rec.attempt.EventsIncomplete,
 		&rec.attempt.StartedAt,
 		&finishedAt,
 		&nextRetryAt,

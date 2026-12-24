@@ -82,8 +82,6 @@ type IssueAIAttempt struct {
 	FinishReason *string `json:"finish_reason,omitempty"`
 	// ParseError holds the value of the "parse_error" field.
 	ParseError *string `json:"parse_error,omitempty"`
-	// EventsIncomplete holds the value of the "events_incomplete" field.
-	EventsIncomplete bool `json:"events_incomplete,omitempty"`
 	// StartedAt holds the value of the "started_at" field.
 	StartedAt time.Time `json:"started_at,omitempty"`
 	// FinishedAt holds the value of the "finished_at" field.
@@ -100,11 +98,9 @@ type IssueAIAttempt struct {
 type IssueAIAttemptEdges struct {
 	// Job holds the value of the job edge.
 	Job *IssueAIJob `json:"job,omitempty"`
-	// Events holds the value of the events edge.
-	Events []*IssueAIAttemptEvent `json:"events,omitempty"`
 	// loadedTypes holds the information for reporting if a
 	// type was loaded (or requested) in eager-loading or not.
-	loadedTypes [2]bool
+	loadedTypes [1]bool
 }
 
 // JobOrErr returns the Job value or an error if the edge
@@ -118,15 +114,6 @@ func (e IssueAIAttemptEdges) JobOrErr() (*IssueAIJob, error) {
 	return nil, &NotLoadedError{edge: "job"}
 }
 
-// EventsOrErr returns the Events value or an error if the edge
-// was not loaded in eager-loading.
-func (e IssueAIAttemptEdges) EventsOrErr() ([]*IssueAIAttemptEvent, error) {
-	if e.loadedTypes[1] {
-		return e.Events, nil
-	}
-	return nil, &NotLoadedError{edge: "events"}
-}
-
 // scanValues returns the types for scanning values from sql.Rows.
 func (*IssueAIAttempt) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
@@ -134,8 +121,6 @@ func (*IssueAIAttempt) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case issueaiattempt.FieldMessages, issueaiattempt.FieldModelParams, issueaiattempt.FieldThinkingConfig, issueaiattempt.FieldToolCalls:
 			values[i] = new([]byte)
-		case issueaiattempt.FieldEventsIncomplete:
-			values[i] = new(sql.NullBool)
 		case issueaiattempt.FieldID, issueaiattempt.FieldJobID, issueaiattempt.FieldSeq, issueaiattempt.FieldClaimEpoch, issueaiattempt.FieldHTTPStatus, issueaiattempt.FieldConnectTimeoutSeconds, issueaiattempt.FieldTotalTimeoutSeconds, issueaiattempt.FieldMaxResponseBytes, issueaiattempt.FieldInputTokens, issueaiattempt.FieldOutputTokens, issueaiattempt.FieldTotalTokens, issueaiattempt.FieldReasoningTokens, issueaiattempt.FieldCacheReadTokens, issueaiattempt.FieldCacheCreationTokens:
 			values[i] = new(sql.NullInt64)
 		case issueaiattempt.FieldStatus, issueaiattempt.FieldErrorClass, issueaiattempt.FieldErrorMessage, issueaiattempt.FieldSystemPrompt, issueaiattempt.FieldProvider, issueaiattempt.FieldModel, issueaiattempt.FieldBaseURL, issueaiattempt.FieldProtocol, issueaiattempt.FieldResponseContent, issueaiattempt.FieldResponseReasoning, issueaiattempt.FieldRawUsage, issueaiattempt.FieldProviderRequestID, issueaiattempt.FieldFinishReason, issueaiattempt.FieldParseError:
@@ -372,12 +357,6 @@ func (_m *IssueAIAttempt) assignValues(columns []string, values []any) error {
 				_m.ParseError = new(string)
 				*_m.ParseError = value.String
 			}
-		case issueaiattempt.FieldEventsIncomplete:
-			if value, ok := values[i].(*sql.NullBool); !ok {
-				return fmt.Errorf("unexpected type %T for field events_incomplete", values[i])
-			} else if value.Valid {
-				_m.EventsIncomplete = value.Bool
-			}
 		case issueaiattempt.FieldStartedAt:
 			if value, ok := values[i].(*sql.NullTime); !ok {
 				return fmt.Errorf("unexpected type %T for field started_at", values[i])
@@ -414,11 +393,6 @@ func (_m *IssueAIAttempt) Value(name string) (ent.Value, error) {
 // QueryJob queries the "job" edge of the IssueAIAttempt entity.
 func (_m *IssueAIAttempt) QueryJob() *IssueAIJobQuery {
 	return NewIssueAIAttemptClient(_m.config).QueryJob(_m)
-}
-
-// QueryEvents queries the "events" edge of the IssueAIAttempt entity.
-func (_m *IssueAIAttempt) QueryEvents() *IssueAIAttemptEventQuery {
-	return NewIssueAIAttemptClient(_m.config).QueryEvents(_m)
 }
 
 // Update returns a builder for updating this IssueAIAttempt.
@@ -566,9 +540,6 @@ func (_m *IssueAIAttempt) String() string {
 		builder.WriteString("parse_error=")
 		builder.WriteString(*v)
 	}
-	builder.WriteString(", ")
-	builder.WriteString("events_incomplete=")
-	builder.WriteString(fmt.Sprintf("%v", _m.EventsIncomplete))
 	builder.WriteString(", ")
 	builder.WriteString("started_at=")
 	builder.WriteString(_m.StartedAt.Format(time.ANSIC))
