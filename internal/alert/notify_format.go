@@ -127,7 +127,8 @@ func buildNotificationView(n Notification) notificationView {
 	if !hasRep {
 		return view
 	}
-	if summary == "" {
+	ai := singleLine(rep.Annotations["ai_summary"], maxNotificationAISummaryRunes)
+	if summary == "" && (n.Rule != issueAIAnalysisKind || ai == "") {
 		hidden := titleLabelKeys
 		if severityKey != "" && n.Status != "resolved" {
 			hidden = make(map[string]struct{}, len(titleLabelKeys)+1)
@@ -140,7 +141,7 @@ func buildNotificationView(n Notification) notificationView {
 			view.Lines = append(view.Lines, line)
 		}
 	}
-	if ai := singleLine(rep.Annotations["ai_summary"], maxNotificationAISummaryRunes); ai != "" {
+	if ai != "" {
 		view.Lines = append(view.Lines, "AI analysis: "+ai)
 	}
 	return view

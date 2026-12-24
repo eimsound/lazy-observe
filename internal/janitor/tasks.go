@@ -702,3 +702,58 @@ func safeBlobSegment(value string) string {
 	}
 	return b.String()
 }
+
+type IssueAIJobStore interface {
+	GetAISettings(context.Context) (meta.AISettings, bool, error)
+	DeleteExpiredIssueAIJobs(context.Context, meta.IssueAIJobStatus, time.Duration, int) (int64, error)
+}
+
+type IssueAIJobs struct {
+	Metadata         IssueAIJobStore
+	DefaultRetention time.Duration
+}
+
+// Clean passes a duration so that the store computes the cutoff on the database clock.
+func (c IssueAIJobs) Clean(ctx context.Context, _ time.Time) (int, error) {
+	if c.Metadata == nil {
+		return 0, nil
+	}
+	settings, exists, err := c.Metadata.GetAISettings(ctx)
+	if err != nil {
+		return 0, err
+	}
+	retention := c.DefaultRetention
+	if days := settings.IssueAnalysisHistoryRetentionDays; exists && days != nil {
+		retention = time.Duration(*days) * 24 * time.Hour
+	}
+	const batchSize = 100
+	total := 0
+	for _, status := range []meta.IssueAIJobStatus{
+		meta.IssueAIJobStatusSucceeded, meta.IssueAIJobStatusFailed, meta.IssueAIJobStatusCancelled,
+	} {
+		for retries := 0; ; {
+			if err := ctx.Err(); err != nil {
+				return total, err
+			}
+			n, err := c.Metadata.DeleteExpiredIssueAIJobs(ctx, status, retention, batchSize)
+			if errors.Is(err, meta.ErrIssueAIRetryableDeadlock) && retries < 3 {
+				select {
+				case <-ctx.Done():
+					return total, ctx.Err()
+				case <-time.After(10 * time.Millisecond << retries):
+					retries++
+					continue
+				}
+			}
+			if err != nil {
+				return total, fmt.Errorf("delete expired %s issue AI jobs: %w", status, err)
+			}
+			total += int(n)
+			if n < batchSize {
+				break
+			}
+			retries = 0
+		}
+	}
+	return total, nil
+}

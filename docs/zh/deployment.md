@@ -294,7 +294,7 @@ lazy-observe agent --platform-url https://observe.example.com \
 
 各通知类型对应的链接目标如下：
 
-- **Issue 告警**（`new_issue`、`regression`）：`<external_url>/issues/<id>?project=<slug>`
+- **Issue 告警**（`new_issue`、`regression`、`issue_ai_analysis`）：`<external_url>/issues/<id>?project=<slug>`
 - **规则告警**：单条告警指向 `<external_url>/alerts?fingerprint=<fp>&project=<slug>`；聚合多条告警指向 `<external_url>/alerts?project=<slug>&rule=<rule>`
 - **告警风暴**：`<external_url>/alerts?project=<slug>&status=firing`
 - **错误率突增**（`error_rate_spike`）：`<external_url>/issues?project=<slug>`
@@ -305,14 +305,15 @@ lazy-observe agent --platform-url https://observe.example.com \
 - **飞书（Feishu）**：卡片底部主按钮（`View in lazy-observe`）。
 - **钉钉（DingTalk）与企业微信（WeCom）**：Markdown 链接 `[View in lazy-observe](...)`。
 - **Slack**：`mrkdwn` 链接 `<url|View in lazy-observe>`。
-- **邮件（`smtp`）**：正文首行显示 `View in lazy-observe: <url>`，随后附 JSON 载荷。
+- **邮件（`smtp`）**：正文首行显示 `View in lazy-observe: <url>`，随后附 JSON 载荷。`issue_ai_analysis` 邮件仅在链接后附一行摘要。
 - **Webhook**：JSON 载荷附带可选字段 `url` 与 `alerts[].url`。
 
 IM 消息（飞书、钉钉、企业微信、Slack）保持精简。聚合通知只展示 1 条代表告警并附 `(+N more)`。代表告警按级别从高到低（`critical`/`fatal`、`error`、`warning`、`info`）、持续时间最久、指纹最小依次选出；其余告警通过控制台链接查看。
 
 - 规则配置了 `annotations.summary` 时，渲染后的摘要直接作为标题，如 `[FIRING][CRITICAL] prod / node-1 磁盘使用率 95% (+11 more)` 或 `[RESOLVED] prod / node-1 磁盘使用率 95%`，正文不再列出标签。
 - 未配置摘要时，标题回退为规则名，如 `[FIRING][WARNING] prod / DiskFull (+11 more)`，正文为代表告警的一行 `k=v` 标签；已体现在标题里的标签（`alertname`、`project`、`project_id`、`source`、`kind` 与级别）不再重复。
-- Issue 告警标题为 `new_issue: <Issue 标题>` 或 `regression: <Issue 标题>`；自动 Issue AI 分析已完成时，新 Issue 告警附一行 `AI analysis:` 摘要。
+- Issue 告警标题为 `new_issue: <Issue 标题>` 或 `regression: <Issue 标题>`。`new_issue` 告警立即发送，不等待自动 AI 分析。已有摘要时可附带摘要，回归告警不附带旧分析。
+- 在项目 AI 配置中开启 `notify_on_automatic_analysis` 后，自动分析成功时会单独发送 `issue_ai_analysis` 通知。该开关默认关闭，独立于 `new_issue` 开关。完成通知沿用项目已启用的渠道、静默、抑制与限流规则，不参与告警风暴合并。即时消息和邮件正文仅含 `AI analysis: <ai_summary>` 与已配置的控制台链接。Webhook 在 `alerts[].annotations.ai_summary` 中提供摘要。
 - 飞书卡片头按状态着色：恢复为绿色，`critical`、`error` 与告警风暴为红色，`warning` 为橙色，`info` 为蓝色。
 
 打开链接时，浏览器标签页会切换到链接所指项目；项目不存在或无权访问时，控制台显示错误页，不会展示其他项目的数据。

@@ -909,7 +909,7 @@ func TestStorageGatewayE2E(t *testing.T) {
 	aiConfigURL := fmt.Sprintf("%s/api/projects/%d/ai-config", base, p1.ID)
 	var aiConfig map[string]any
 	jsonAPI(t, client, http.MethodGet, aiConfigURL, adminCookie, nil, &aiConfig, http.StatusOK)
-	if _, present := aiConfig["notify_on_automatic_analysis"]; present ||
+	if aiConfig["notify_on_automatic_analysis"] != false ||
 		aiConfig["automatic_issue_analysis_enabled"] != false || aiConfig["automatic_daily_limit"] != float64(20) {
 		t.Fatalf("default project AI config: %#v", aiConfig)
 	}
@@ -924,11 +924,36 @@ func TestStorageGatewayE2E(t *testing.T) {
 		&aiConfig,
 		http.StatusOK,
 	)
-	if _, present := aiConfig["notify_on_automatic_analysis"]; present ||
+	if aiConfig["notify_on_automatic_analysis"] != false ||
 		aiConfig["automatic_issue_analysis_enabled"] != true {
 		t.Fatalf("project AI opt-in: %#v", aiConfig)
 	}
 
+	aiConfig = nil
+	jsonAPI(
+		t,
+		client,
+		http.MethodPut,
+		aiConfigURL,
+		adminCookie,
+		map[string]any{"notify_on_automatic_analysis": true},
+		&aiConfig,
+		http.StatusOK,
+	)
+	if aiConfig["notify_on_automatic_analysis"] != true || aiConfig["automatic_issue_analysis_enabled"] != true ||
+		aiConfig["automatic_daily_limit"] != float64(20) {
+		t.Fatalf("completion notice opt-in: %#v", aiConfig)
+	}
+	jsonAPI(
+		t,
+		client,
+		http.MethodPut,
+		aiConfigURL,
+		adminCookie,
+		map[string]any{"notify_on_automatic_analysis": nil},
+		nil,
+		http.StatusBadRequest,
+	)
 	traceLogMarker := "issue-ai-database-warning-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	postProto(t, client, base+"/v1/logs", token1, traceLogsPayload(defaultTraceID, traceLogMarker))
 	traceLogQuery := base + "/api/v1/logs/query?" + url.Values{

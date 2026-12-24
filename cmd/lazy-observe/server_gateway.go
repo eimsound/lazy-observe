@@ -16,6 +16,7 @@ import (
 
 	"github.com/eimsound/lazy-observe/internal/account"
 	"github.com/eimsound/lazy-observe/internal/ai"
+	"github.com/eimsound/lazy-observe/internal/alert"
 	"github.com/eimsound/lazy-observe/internal/blob"
 	appconfig "github.com/eimsound/lazy-observe/internal/config"
 	"github.com/eimsound/lazy-observe/internal/errortrack"
@@ -194,7 +195,7 @@ func startGateway(
 		cfg, logger, essentials, shared, metadata, signals, monitoring, services, loopback,
 		publicListener, otlpGRPCListener, selfMetrics, cleanups,
 		func(gw *gateway.Gateway, provider metric.MeterProvider) (*issueAIRuntime, error) {
-			return newIssueAIRuntime(gw, cfg, metadata.store, essentials, provider, logger)
+			return newIssueAIRuntime(gw, cfg, metadata.store, services.alerts, essentials, provider, logger)
 		},
 	)
 }
@@ -700,6 +701,7 @@ func newIssueAIRuntime(
 	gw *gateway.Gateway,
 	config appconfig.Config,
 	store *meta.Store,
+	alerts *alert.Service,
 	essentials serverEssentials,
 	provider metric.MeterProvider,
 	logger *slog.Logger,
@@ -723,6 +725,11 @@ func newIssueAIRuntime(
 	sweeper, err := issueai.NewSweeper(issueai.SweeperConfig{Store: store, Metrics: metrics, Logger: logger})
 	if err != nil {
 		return nil, err
+	}
+	if alerts != nil {
+		sweeper.RegisterHook("issue_ai_completion_notices", func(ctx context.Context) error {
+			return alerts.ProcessPendingIssueAICompletionNotices(ctx, metrics)
+		})
 	}
 	runtime := &issueAIRuntime{port: port, sweeper: sweeper}
 	if config.EffectiveAIAgentMode() != appconfig.AIAgentModeEmbedded {

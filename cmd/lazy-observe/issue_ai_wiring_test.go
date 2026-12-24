@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/eimsound/lazy-observe/internal/account"
 	"github.com/eimsound/lazy-observe/internal/ai"
+	"github.com/eimsound/lazy-observe/internal/alert"
 	"github.com/eimsound/lazy-observe/internal/blob"
 	appconfig "github.com/eimsound/lazy-observe/internal/config"
 	"github.com/eimsound/lazy-observe/internal/errortrack"
@@ -110,6 +112,21 @@ func testIssueAIGatewayTopology(t *testing.T, topology, mode string, embedded bo
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Simulate restart after publication, before planning. No channels are configured.
+	db, err := sql.Open("sqlite", cfg.DataDir+"/meta.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var noticeID int
+	if err := db.QueryRowContext(ctx, `INSERT INTO issue_ai_jobs(project_id,issue_id,trigger,status,completion_notice_state,
+ context_cutoff_at,max_attempts,context_budget_bytes,eligible_at,created_at,finished_at,updated_at)
+ VALUES(?,?,'automatic','succeeded','pending',?,1,4096,?,?,?,?) RETURNING id`, p.ID, changes[0].IssueID, at, at, at, at, at).
+		Scan(&noticeID); err != nil {
+		t.Fatal(err)
+	}
+	alerts := alert.NewService(alert.Config{Store: s})
+	defer alerts.Close()
 	// With claiming disabled, only the gateway sweeper can expire this job.
 	settings.Enabled = false
 	if err := s.UpsertAISettings(ctx, settings); err != nil {
@@ -130,7 +147,7 @@ func testIssueAIGatewayTopology(t *testing.T, topology, mode string, embedded bo
 		&serverMetadata{store: s, blobs: blobs},
 		&serverSignalStorage{backend: backend},
 		&selfMonitoring{},
-		&serverServices{},
+		&serverServices{alerts: alerts},
 		&internalLoopback{},
 		listener,
 		nil,
@@ -189,6 +206,14 @@ func testIssueAIGatewayTopology(t *testing.T, topology, mode string, embedded bo
 		job, err := s.GetIssueAIJob(ctx, created.Job.ID)
 		if err != nil {
 			t.Fatal(err)
+		}
+		notice, err := s.GetIssueAIJob(ctx, noticeID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if notice.CompletionNoticeState == nil || *notice.CompletionNoticeState != "skipped" {
+			time.Sleep(10 * time.Millisecond)
+			continue
 		}
 		if !embedded && job.Status == "cancelled" {
 			if len(rows) != 0 {

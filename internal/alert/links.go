@@ -67,7 +67,7 @@ func deriveAlertLink(base, project, rule string, a Alert) string {
 		if kind == "" {
 			kind = rule
 		}
-		if kind == "new_issue" || kind == "regression" {
+		if kind == "new_issue" || kind == "regression" || kind == issueAIAnalysisKind {
 			if id, err := strconv.Atoi(strings.TrimSpace(a.Labels["issue_id"])); err == nil && id > 0 {
 				return buildConsoleURL(base, "/issues/"+strconv.Itoa(id), projectQueryParams(project))
 			}

@@ -2268,13 +2268,17 @@ func (s *Service) planPlatformNotificationEntries(
 		return nil, nil
 	}
 	n = s.attachIssueAIAnalysis(ctx, n)
+	return buildEntries(cfg.ProjectID, enabledPlatformChannels(cfg), n)
+}
+
+func enabledPlatformChannels(cfg meta.ProjectAlertConfigView) []int {
 	channelIDs := make([]int, 0, len(cfg.Channels))
 	for _, ch := range cfg.Channels {
 		if ch.Enabled {
 			channelIDs = append(channelIDs, ch.ID)
 		}
 	}
-	return buildEntries(cfg.ProjectID, channelIDs, n)
+	return channelIDs
 }
 
 // enqueuePlatformNotification re-reads the project's platform alert config,

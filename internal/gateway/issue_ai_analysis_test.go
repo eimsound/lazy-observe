@@ -43,33 +43,45 @@ func TestIssueAIProjectConfig(t *testing.T) {
 		resp, body := requestJSON(t, g, http.MethodGet, path, cookie, nil)
 		var data map[string]any
 		if resp.StatusCode != 200 || json.Unmarshal(body, &data) != nil || data["project_id"] != float64(p.ID) ||
-			bytes.Contains(body, []byte("notify_on_automatic_analysis")) {
+			data["notify_on_automatic_analysis"] == nil {
 			t.Fatalf("GET status=%d body=%s", resp.StatusCode, body)
 		}
 		return data
 	}
 	for _, cookie := range []*http.Cookie{viewer, member} {
 		got := read(gw, cookie)
-		if len(got) != 3 || got["automatic_issue_analysis_enabled"] != false ||
+		if len(got) != 4 || got["notify_on_automatic_analysis"] != false ||
+			got["automatic_issue_analysis_enabled"] != false ||
 			got["automatic_daily_limit"] != float64(20) {
 			t.Fatalf("defaults=%v", got)
 		}
-		resp, _ := requestJSON(t, gw, http.MethodPut, path, cookie, map[string]any{"automatic_daily_limit": 2})
+		resp, _ := requestJSON(
+			t,
+			gw,
+			http.MethodPut,
+			path,
+			cookie,
+			map[string]any{"notify_on_automatic_analysis": true},
+		)
 		if resp.StatusCode != 403 {
 			t.Fatalf("non-admin PUT status=%d", resp.StatusCode)
 		}
 	}
-	seed := meta.DefaultProjectAIConfig(p.ID)
-	seed.NotifyOnAutomaticAnalysis = true
-	if _, err := store.UpsertProjectAIConfig(ctx, seed); err != nil {
-		t.Fatal(err)
-	}
 	invalid := []string{
-		`{"notify_on_automatic_analysis":false}`,
-		`{"auto_` + `analysis_enabled":true}`, `{"daily_` + `budget":20}`, `{"unknown":false}`,
-		`{"automatic_daily_limit":null}`, `{"automatic_issue_analysis_enabled":null}`,
-		`{"automatic_daily_limit":0}`, `{"automatic_daily_limit":-1}`, `{"automatic_daily_limit":10001}`,
-		`{"automatic_daily_limit":2} {}`, `{"automatic_daily_limit":2} garbage`, `null`,
+		`{"notify_on_automatic_analysis":null}`,
+		`{"notify_on_automatic_analysis":"true"}`,
+		`{"notify_on_automatic_analysis":0}`,
+		`{"auto_` + `analysis_enabled":true}`,
+		`{"daily_` + `budget":20}`,
+		`{"unknown":false}`,
+		`{"automatic_daily_limit":null}`,
+		`{"automatic_issue_analysis_enabled":null}`,
+		`{"automatic_daily_limit":0}`,
+		`{"automatic_daily_limit":-1}`,
+		`{"automatic_daily_limit":10001}`,
+		`{"automatic_daily_limit":2} {}`,
+		`{"automatic_daily_limit":2} garbage`,
+		`null`,
 	}
 	for _, body := range invalid {
 		req := httptest.NewRequest(http.MethodPut, path, strings.NewReader(body))
@@ -82,14 +94,14 @@ func TestIssueAIProjectConfig(t *testing.T) {
 		}
 	}
 	for _, payload := range []map[string]any{
-		{"automatic_daily_limit": 1}, {"automatic_issue_analysis_enabled": true}, {"automatic_daily_limit": 10000},
+		{"notify_on_automatic_analysis": true}, {"automatic_daily_limit": 1}, {"automatic_issue_analysis_enabled": true}, {"automatic_daily_limit": 10000},
 	} {
 		resp, body := requestJSON(t, gw, http.MethodPut, path, admin, payload)
 		var data map[string]any
-		if resp.StatusCode != 200 || json.Unmarshal(body, &data) != nil || len(data) != 5 ||
+		if resp.StatusCode != 200 || json.Unmarshal(body, &data) != nil || len(data) != 6 ||
 			data["updated_by"] != "config-admin" ||
 			data["updated_at"] == nil ||
-			bytes.Contains(body, []byte("notify_on_automatic_analysis")) {
+			data["notify_on_automatic_analysis"] != true {
 			t.Fatalf("PUT status=%d body=%s", resp.StatusCode, body)
 		}
 		if payload["automatic_issue_analysis_enabled"] == true && data["automatic_daily_limit"] != float64(1) {
@@ -107,7 +119,8 @@ func TestIssueAIProjectConfig(t *testing.T) {
 	restarted := newMetadataTestGateway(store, cfg)
 	defer func() { _ = restarted.Shutdown() }()
 	got := read(restarted, viewer)
-	if got["automatic_issue_analysis_enabled"] != true || got["automatic_daily_limit"] != float64(10000) ||
+	if got["notify_on_automatic_analysis"] != true || got["automatic_issue_analysis_enabled"] != true ||
+		got["automatic_daily_limit"] != float64(10000) ||
 		got["updated_by"] != "config-admin" ||
 		got["updated_at"] == nil {
 		t.Fatalf("after restart=%v", got)
@@ -126,14 +139,14 @@ func TestIssueAIProjectConfig(t *testing.T) {
 			t.Fatalf("audit=%+v", a)
 		}
 		if a.Success &&
-			(a.ChangedFields == "automatic_daily_limit" || a.ChangedFields == "automatic_issue_analysis_enabled") {
+			(a.ChangedFields == "notify_on_automatic_analysis" || a.ChangedFields == "automatic_daily_limit" || a.ChangedFields == "automatic_issue_analysis_enabled") {
 			successes++
 		}
 		if !a.Success && a.FailureReason != "" {
 			failures++
 		}
 	}
-	if successes != 3 || failures != len(invalid) {
+	if successes != 4 || failures != len(invalid) {
 		t.Fatalf("audits=%+v", audits)
 	}
 }
@@ -150,9 +163,9 @@ func (s failingProjectAIConfigStore) GetProjectAIConfig(ctx context.Context, id 
 	return s.ProjectAIConfigStore.GetProjectAIConfig(ctx, id)
 }
 
-func (s failingProjectAIConfigStore) UpsertProjectAIConfig(
+func (s failingProjectAIConfigStore) PatchProjectAIConfig(
 	context.Context,
-	meta.ProjectAIConfig,
+	meta.ProjectAIConfigPatch,
 ) (meta.ProjectAIConfig, error) {
 	return meta.ProjectAIConfig{}, s.writeErr
 }
@@ -172,8 +185,8 @@ func TestIssueAIProjectConfigStorageErrors(t *testing.T) {
 		get, put int
 	}{
 		{nil, 503, 503},
-		{failingProjectAIConfigStore{readErr: missing}, 404, 404},
-		{failingProjectAIConfigStore{readErr: unavailable}, 503, 503},
+		{failingProjectAIConfigStore{readErr: missing, writeErr: missing}, 404, 404},
+		{failingProjectAIConfigStore{readErr: unavailable, writeErr: unavailable}, 503, 503},
 		{failingProjectAIConfigStore{ProjectAIConfigStore: store, writeErr: missing}, 200, 404},
 		{failingProjectAIConfigStore{ProjectAIConfigStore: store, writeErr: unavailable}, 200, 503},
 	} {
