@@ -25,10 +25,26 @@ import (
 	"github.com/eimsound/lazy-observe/internal/storage"
 )
 
-func TestIssueAIEmbeddedGatewayHA(t *testing.T) {
+func TestIssueAIGatewayTopology(t *testing.T) {
+	for _, tc := range []struct {
+		topology, mode string
+		embedded       bool
+	}{
+		{appconfig.TopologyAllInOne, "auto", true}, {appconfig.TopologyHA, "auto", false},
+		{appconfig.TopologyHA, "embedded", true}, {appconfig.TopologyAllInOne, "external", false},
+	} {
+		t.Run(
+			tc.topology+"/"+tc.mode,
+			func(t *testing.T) { testIssueAIGatewayTopology(t, tc.topology, tc.mode, tc.embedded) },
+		)
+	}
+}
+
+func testIssueAIGatewayTopology(t *testing.T, topology, mode string, embedded bool) {
 	ctx := t.Context()
 	cfg := appconfig.Defaults()
-	cfg.Topology = appconfig.TopologyHA
+	cfg.Topology = topology
+	cfg.AI.Agent.Mode = mode
 	cfg.Listen = "127.0.0.1:0"
 	cfg.DataDir = t.TempDir()
 	cfg.AI.Agent.Concurrency = 3
@@ -78,6 +94,7 @@ func TestIssueAIEmbeddedGatewayHA(t *testing.T) {
 	}
 	settings := meta.DefaultAISettings()
 	settings.Enabled = true
+	settings.Provider, settings.Model = "ollama", "model"
 	if err := s.UpsertAISettings(ctx, settings); err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +143,10 @@ func TestIssueAIEmbeddedGatewayHA(t *testing.T) {
 	drain, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	defer func() {
-		if err := gw.gateway.Drain(drain); err != nil {
+		http.DefaultClient.CloseIdleConnections()
+		shutdown, stop := context.WithTimeout(ctx, 10*time.Second)
+		defer stop()
+		if err := gw.gateway.Drain(shutdown); err != nil {
 			t.Error(err)
 		}
 	}()
@@ -170,13 +190,102 @@ func TestIssueAIEmbeddedGatewayHA(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(rows) == 1 && rows[0].Mode == meta.AIAgentModeEmbedded && rows[0].Concurrency == 3 &&
+		if !embedded && job.Status == "cancelled" {
+			if len(rows) != 0 {
+				t.Fatal("unexpected embedded agent", rows)
+			}
+			testExternalGateway(t, s, base, p.ID)
+			return
+		}
+		if embedded && len(rows) == 1 && rows[0].Mode == meta.AIAgentModeEmbedded && rows[0].Concurrency == 3 &&
 			job.Status == "cancelled" {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatal("HA gateway did not register agent and sweep expired job")
+	t.Fatal("gateway did not reach expected agent and sweep state")
+}
+
+func testExternalGateway(t *testing.T, s *meta.Store, base string, projectID int) {
+	ctx := t.Context()
+	_, token, err := s.CreateAIAgentToken(ctx, "external", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := agentapi.NewClient(agentapi.ClientConfig{PlatformURL: base, Token: agentapi.NewWireSecret(token)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []string{"register", "claim", "start-attempt", "renew-lease", "complete-attempt", "release"} {
+		req, err := http.NewRequestWithContext(ctx, "POST", base+"/api/ai/agent-port/"+op, strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Close = true
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 409 || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatal(op, resp.StatusCode)
+		}
+	}
+	settings := meta.DefaultAISettings()
+	settings.Enabled = true
+	if err := s.UpsertAISettings(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for i := range 9 {
+		fp := fmt.Sprint("external-", i)
+		changes, err := s.ApplyIssueDeltas(
+			ctx,
+			[]errortrack.IssueDelta{
+				{
+					ProjectID:   projectID,
+					Fingerprint: fp,
+					Title:       fp,
+					Level:       "error",
+					Count:       1,
+					FirstSeen:   now,
+					LastSeen:    now,
+					AcceptedAt:  now,
+					AppliedAt:   now,
+					LastEventID: fp,
+				},
+			},
+		)
+		if err != nil || len(changes) != 1 {
+			t.Fatal(err)
+		}
+		_, err = s.CreateManualIssueAIJob(
+			ctx,
+			meta.CreateManualIssueAIJobInput{
+				ProjectID:      projectID,
+				IssueID:        changes[0].IssueID,
+				Actor:          "admin",
+				IdempotencyKey: fp,
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, want := range []int{8, 0, 1} {
+		owner := "external"
+		if i == 2 {
+			owner = "another"
+		}
+		resp, err := client.Claim(
+			ctx,
+			agentapi.ClaimRequest{ProtocolVersion: agentapi.ProtocolVersion, Owner: owner, Limit: 64},
+		)
+		if err != nil || len(resp.Claims) != want {
+			t.Fatal(resp, err)
+		}
+	}
 }
 
 type gatewayLoopProbe struct {

@@ -28,6 +28,7 @@ func newRootCommand() *cobra.Command {
 	}
 	command.AddCommand(
 		newServerCommand(),
+		newAgentCommand(),
 		newAdminCommand(),
 		newDoctorCommand(),
 		newMCPCommand(),

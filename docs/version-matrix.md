@@ -142,7 +142,24 @@ These endpoints require an instance administrator. Session requests that create 
 | `DELETE /api/ai/agent-tokens/:tokenID` | Revokes the numeric ID and returns `204`. Repeating the request preserves the original revocation time. |
 | `GET /api/ai/agents` | Lists registered agents, newest heartbeat first. `alive` includes heartbeats exactly 90 seconds old by the database clock. |
 
-`loa_` bearer tokens are reserved for the Issue AI agent port. Ingest, source map upload, query and admin APIs reject them with `403 agent_only_token`. The agent port rejects `lo_`, `los_` and `lou_` with `403 agent_token_required`. Missing, invalid or revoked credentials and sessions alone receive `401`. Every authentication checks the database, so revocation takes effect on the next request across all replicas without Redis. Agent work endpoints are not exposed in this version.
+`loa_` bearer tokens are reserved for the six endpoints below. Other protected HTTP routes return `403 agent_only_token` and OTLP/gRPC returns `Unauthenticated`. The agent port rejects `lo_`, `los_` and `lou_` with `403 agent_token_required`. Missing, invalid or revoked credentials and sessions alone receive `401`. Every authentication checks the database, so revocation takes effect on the next request across replicas.
+
+#### Issue AI agent HTTP port
+
+Send `Authorization: Bearer loa_…` and the JSON field `protocol_version: "issue-ai-agent/v1"` on every request. The body limit is 20 MiB. Unknown fields are rejected. All responses carry `Cache-Control: no-store`. The last four operations require `job_id`, `owner` and `claim_epoch`.
+
+| Endpoint | Behavior |
+| --- | --- |
+| `POST /api/ai/agent-port/register` | Register or send a heartbeat. The platform sets the token ID from authentication and forces mode `external`. |
+| `POST /api/ai/agent-port/claim` | Supply `owner` and `limit` to receive claims, epochs and `lease_duration_ms`. |
+| `POST /api/ai/agent-port/start-attempt` | Obtain the fixed invocation, credentials and `attempt_id`. Replaying within an epoch reuses that attempt. |
+| `POST /api/ai/agent-port/renew-lease` | Extend a lease and return remaining time, cancellation or a stale epoch. |
+| `POST /api/ai/agent-port/complete-attempt` | Submit one provider result or error. Replaying returns the original settlement. |
+| `POST /api/ai/agent-port/release` | Return an unstarted job at shutdown. |
+
+Check the operation outcome even on HTTP 200. A version mismatch returns `409 protocol_mismatch` with `retryable: true` and `expected_protocol_version`. On a mismatch, network failure or 5xx (including `503 transient`), the agent retains the same provider response and pauses claims while retrying settlement within its lease. A `400 invalid_request`, `422 rejected`, 401, 403 or stale epoch ends that submission.
+
+`ai.agent.mode` defaults to `auto`, resolving to `external` in HA and `embedded` elsewhere. `ai.agent.concurrency` defaults to 1 (1–64, at most 8 held per instance on SQLite), `ai.agent.lease_duration` to 30s and `ai.agent.lease_renew_interval` to 10s. Run `lazy-observe agent --platform-url https://observe.example.com --token-file /run/secrets/agent`. Tokens come only from files. Non-loopback URLs require HTTPS by default. Connectivity tests originate at the gateway. See the [deployment guide](deployment.md).
 
 #### Alert notification payloads
 

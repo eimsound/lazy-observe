@@ -161,6 +161,10 @@ cp config.example.yaml config.yaml
 | `security.admin_password_file` | 空 | 运维托管的首次 `admin` 密码文件路径 |
 | `security.outbound_allowlist` | `[]` | 从出站 SSRF 非公网地址拦截（回环、RFC 1918 / ULA 内网、CGNAT、NAT64、废弃 IPv4 兼容 `::/96`、废弃站点本地 `fec0::/10`、6to4 `2002::/16`、Teredo `2001::/32`、组播与保留网段）中显式豁免的 CIDR、主机名或 `host:port` 列表，作用于抓取目标（保存时校验，并在抓取建连时经进程内受鉴权回环出站代理强制执行）、通知渠道（含项目内 `member` 管理与测试的渠道）和 AI 端点；链路本地地址（`169.254.0.0/16`、`fe80::/10` 以及链路本地组播 `224.0.0.0/24`、`ff02::/16`）与云元数据地址（`169.254.169.254`、Azure WireServer `168.63.129.16`、`100.100.100.200`、`fd00:ec2::254`、GCP IPv6 `fd20:ce::254`、NAT64 `64:ff9b::/96` 或 `::/96` 中嵌入的对应 IPv4 地址以及元数据主机名）始终拦截。含 IPv6 zone 标识的条目（如 `fc00::1%eth0` 或 `[::1%lo]:9100`）会在配置校验阶段被拒绝 |
 | `ai.pricing_file` | 空 | 可选静态 LLM Token 定价覆写文件路径 |
+| `ai.agent.mode` | `auto` | 网关根据实际拓扑选择执行方式。可显式指定 `embedded` 或 `external` |
+| `ai.agent.concurrency` | `1` | 每个 Agent 的并发数，范围 1–64。SQLite 上限为 8 |
+| `ai.agent.lease_duration` | `30s` | 平台下发的租约时长，最短 1ms |
+| `ai.agent.lease_renew_interval` | `10s` | 正数，实际续租间隔不超过租约时长的三分之一 |
 
 ### 首次管理员密码
 
@@ -263,9 +267,26 @@ Helm Chart 会将单一 Secret 以只读方式挂载到 `/etc/lazy-observe-key/s
 
 ### 可选 AI 访问层
 
-AI 功能默认关闭，仅管理员可在 **系统 → AI 设置** 中配置 Provider（`openai`、`anthropic`、`deepseek` 或 `ollama`）、可选 `base_url`、模型与 API Key。Provider 配置和 API Key 存于元数据数据库，API Key 由 `security.secret_key_file` 加密且绝不返回浏览器。服务端 YAML 与 `LO_AI_*` 环境变量不提供 Provider 或 API Key 配置项，仅支持通过 `ai.pricing_file`（`LO_AI_PRICING_FILE`）配置静态 LLM Token 定价覆写。
+AI 功能默认关闭，仅管理员可在 **系统 → AI 设置** 中配置 Provider（`openai`、`anthropic`、`deepseek` 或 `ollama`）、可选 `base_url`、模型与 API Key。Provider 配置和 API Key 存于元数据数据库，API Key 由 `security.secret_key_file` 加密且绝不返回浏览器。服务端 YAML 与 `LO_AI_*` 环境变量不提供 Provider 或 API Key 配置项，可通过 `ai.pricing_file`（`LO_AI_PRICING_FILE`）配置静态 LLM Token 定价覆写。
 
 启用后，网关提供管理员连通性测试、自然语言生成与解释 MetricsQL/LogsQL，以及新 Issue 的异步分析。AI 生成的查询仍经过按项目隔离的网关执行，并受响应大小与耗时上限约束。Issue 分析采用有界的跨信号证据，不会阻塞错误上报；除非 SDK 显式开启，否则不采集 Prompt 与 Completion 原文。
+
+### HA 与外置 Issue AI Agent
+
+`ai.agent.mode`（`LO_AI_AGENT_MODE` 或 `--ai-agent-mode`）为 `auto` 时，`all-in-one` 和 `standalone` 运行内嵌 Agent，`ha` 使用外置 Agent。升级 HA 部署时请安排独立的 Agent。外置模式下每个网关继续维护任务、清扫过期租约，只有 Agent 执行 Issue 分析的模型请求。没有 Agent 时任务保持 `pending`，超过可领取时间 24 小时会被取消。
+
+管理员通过 `POST /api/ai/agent-tokens` 创建凭据，将仅显示一次的 `value` 写入权限为 `0600` 的文件。`loa_` 持有者能读取任意项目可领取任务的遥测上下文及 Provider API Key。限制文件和 Secret 的读取权限。禁止把明文 Token 放入命令参数或环境变量。
+
+```sh
+lazy-observe agent --platform-url https://observe.example.com \
+  --token-file /run/secrets/issue-ai --name worker-east --concurrency 2
+```
+
+必填参数也可由 `LO_AI_AGENT_PLATFORM_URL`、`LO_AI_AGENT_TOKEN_FILE` 提供。平台地址不能包含用户信息、查询串或片段，客户端不跟随重定向。除回环地址外默认要求 HTTPS。仅在可信隔离网络上显式传入 `--allow-insecure-http` 才允许明文传输，连接上能看到所有凭据。
+
+`--instance-id` 默认随机生成，运行中的每个进程都必须唯一。`--name` 默认使用实例 ID。默认每 `3s` 轮询一次（`--poll-interval`），每 `30s` 发送心跳（`--heartbeat-interval`）。用 `--concurrency` 和 `--lease-renew-interval` 调整并发度和续租间隔。这些参数及明文开关对应的环境变量使用 `LO_AI_AGENT_` 前缀，参数名大写且连字符改为下划线。通过 `GET /api/ai/agents` 确认 `mode=external` 和 `alive=true`。轮换时替换文件并重启进程，确认上线后吊销旧 Token。SIGTERM 或 SIGINT 会取消在途请求。
+
+`--config` 可读取 YAML 的 `ai.agent.concurrency`、`ai.agent.lease_renew_interval`、`outbound.allowed_hosts` 列表与 `outbound.allow_private_destinations`。命令行优先于环境变量，环境变量优先于文件。外置进程独立控制出站访问。私有 Provider 优先用 `--outbound-allowed-hosts`（`LO_OUTBOUND_ALLOWED_HOSTS`）按主机和端口放行。`--allow-private-outbound`（`LO_OUTBOUND_ALLOW_PRIVATE_DESTINATIONS`）会扩大允许范围。保存设置时还要满足网关白名单。`POST /api/ai/test` 由网关发起，请用一次手工分析验证 Agent 的实际连通性。
 
 ### 告警通知中的控制台链接
 
@@ -448,6 +469,21 @@ helm upgrade --install lazy-observe deploy/helm/lazy-observe \
   --set mode=allinone \
   --set persistence.size=50Gi
 ```
+
+### 在 Helm 中启用外置 Agent
+
+默认 `standalone-ha` 下，网关 Pod 不运行内嵌 Agent，Chart 也不会自动创建外置 Agent。首次部署后，按上文创建 Token 并执行以下命令。
+
+```sh
+kubectl -n lazy-observe create secret generic issue-ai-agent \
+  --from-file=token=/run/secrets/issue-ai
+helm upgrade lazy-observe deploy/helm/lazy-observe --namespace lazy-observe \
+  --reuse-values --set aiAgent.enabled=true \
+  --set aiAgent.token.existingSecret=issue-ai-agent \
+  --set aiAgent.platformURL=https://observe.example.com
+```
+
+Agent Deployment 复用网关镜像与 digest，只读挂载 `aiAgent.token.key`（默认 `token`）。用 `aiAgent.replicas` 和 `aiAgent.concurrency` 调整容量。若省略平台 URL，Chart 依次使用 `externalURL` 和集群内 HTTP Service。使用 HTTP Service 必须显式设置 `aiAgent.allowInsecureHTTP=true`，否则 Agent 拒绝启动。
 
 ### 按 digest 固定网关镜像
 

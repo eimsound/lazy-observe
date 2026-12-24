@@ -1435,8 +1435,27 @@ func TestRemovedStorageMetricsKindRejected(t *testing.T) {
 	})
 }
 
+func TestAIAgentMode(t *testing.T) {
+	for _, tc := range []struct{ topology, mode, want string }{
+		{TopologyAllInOne, "auto", "embedded"}, {TopologyStandalone, "", "embedded"}, {TopologyHA, " Auto ", "external"},
+		{TopologyHA, "Embedded", "embedded"}, {TopologyAllInOne, "external", "external"},
+	} {
+		c := Defaults()
+		c.Topology, c.AI.Agent.Mode = tc.topology, tc.mode
+		if got := c.EffectiveAIAgentMode(); got != tc.want {
+			t.Errorf("%+v: %s", tc, got)
+		}
+	}
+	for _, mode := range []string{" EXTERNAL ", "invalid"} {
+		c, _, err := Load(nil, func(k string) (string, bool) { return mode, k == "LO_AI_AGENT_MODE" })
+		if mode == "invalid" && err == nil || mode != "invalid" && (err != nil || c.AI.Agent.Mode != "external") {
+			t.Fatal(mode, err)
+		}
+	}
+}
+
 func TestAIAgentConfig(t *testing.T) {
-	if got := Defaults().AI.Agent; got != (AIAgent{1, Duration(30 * time.Second), Duration(10 * time.Second)}) {
+	if got := Defaults().AI.Agent; got != (AIAgent{AIAgentModeAuto, 1, Duration(30 * time.Second), Duration(10 * time.Second)}) {
 		t.Fatal(got)
 	}
 	path := filepath.Join(t.TempDir(), "agent.yaml")
@@ -1452,7 +1471,8 @@ func TestAIAgentConfig(t *testing.T) {
 		[]string{"--config", path, "--ai-agent-concurrency", "8"},
 		func(k string) (string, bool) { v, ok := env[k]; return v, ok },
 	)
-	if err != nil || cfg.AI.Agent != (AIAgent{8, Duration(time.Millisecond), Duration(3 * time.Second)}) {
+	if err != nil ||
+		cfg.AI.Agent != (AIAgent{AIAgentModeAuto, 8, Duration(time.Millisecond), Duration(3 * time.Second)}) {
 		t.Fatal(cfg.AI.Agent, err)
 	}
 	for _, tc := range []struct {
