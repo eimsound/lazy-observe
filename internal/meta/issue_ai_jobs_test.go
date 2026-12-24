@@ -3234,3 +3234,79 @@ func TestIssueAIJobAutomaticDailyLimitAndPendingExpiry(t *testing.T) {
 		}
 	})
 }
+
+func TestIssueAIJobWaitingForAgent(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, s *Store) {
+		ctx := t.Context()
+		clock := newTestAtomicClock(time.Date(2035, 1, 2, 3, 4, 5, 123000000, time.UTC))
+		s.SetDatabaseClockForTest(clock.Now)
+		enableGlobalAIForTest(t, s, 1, 24576)
+		p, err := s.CreateProject(ctx, "Waiting", "waiting")
+		if err != nil {
+			t.Fatal(err)
+		}
+		configureProjectAIForTest(t, s, p.ID, true, 1, false)
+		issueID := seedIssueForAITest(t, s, p.ID, "waiting", issue.StatusOpen, clock.Now())
+		result, err := s.CreateAutomaticIssueAIJob(ctx, CreateAutomaticIssueAIJobInput{
+			ProjectID: p.ID, IssueID: issueID, LifecycleEventID: 1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := result.Job.ID
+		check := func(jobID int, want bool) {
+			t.Helper()
+			if got, err := s.IsIssueAIJobWaitingForAgent(ctx, jobID); err != nil || got != want {
+				t.Fatalf("job %d at %s: waiting=%v, want %v, err=%v", jobID, clock.Now(), got, want, err)
+			}
+		}
+		for _, bad := range []int{0, -1} {
+			if _, err := s.IsIssueAIJobWaitingForAgent(ctx, bad); !errors.Is(err, ErrIssueAIInvalidInput) {
+				t.Fatalf("job %d: %v", bad, err)
+			}
+		}
+		check(id+1, false)
+		check(1<<40, false)
+		clock.Advance(10*time.Second - time.Millisecond)
+		check(id, false)
+		clock.Advance(time.Millisecond)
+		check(id, true)
+		for _, fields := range []string{
+			"status = 'running', claim_owner = 'one', claim_epoch = 1, lease_until = eligible_at",
+			"status = 'succeeded', claim_owner = NULL, lease_until = NULL, finished_at = eligible_at",
+			"status = 'failed', terminal_reason = 'failure'",
+			"status = 'cancelled', terminal_reason = 'cancelled'",
+		} {
+			if _, err := s.db.ExecContext(
+				ctx,
+				bind(s.dialect, "UPDATE issue_ai_jobs SET "+fields+" WHERE id = ?"),
+				id,
+			); err != nil {
+				t.Fatal(err)
+			}
+			check(id, false)
+		}
+		manual, err := s.CreateManualIssueAIJob(ctx, CreateManualIssueAIJobInput{
+			ProjectID: p.ID, IssueID: issueID, Actor: "alice", IdempotencyKey: "manual",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id = manual.Job.ID
+		_, err = s.RegisterOrHeartbeatAIAgent(ctx, RegisterAIAgentInput{
+			InstanceID:      "one",
+			Name:            "agent",
+			Mode:            AIAgentModeEmbedded,
+			Version:         "1",
+			ProtocolVersion: "v1",
+			Concurrency:     1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		clock.Advance(90 * time.Second)
+		check(id, false)
+		clock.Advance(time.Second)
+		check(id, true)
+	})
+}

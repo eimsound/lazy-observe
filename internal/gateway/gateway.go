@@ -133,6 +133,9 @@ type IssueAIJobStore interface {
 	CreateManualIssueAIJob(context.Context, meta.CreateManualIssueAIJobInput) (meta.CreateIssueAIJobResult, error)
 	GetIssueAIJob(context.Context, int) (meta.IssueAIJob, error)
 	GetActiveIssueAIJob(context.Context, int, int) (meta.IssueAIJob, bool, error)
+	GetIssueAIContextSnapshot(context.Context, int) (meta.IssueAIContextSnapshot, bool, error)
+	ListIssueAIAttempts(context.Context, int) ([]meta.IssueAIAttempt, error)
+	IsIssueAIJobWaitingForAgent(context.Context, int) (bool, error)
 }
 
 // ErrorIntake is the durable error Inbox as the gateway uses it: it accepts
@@ -1472,6 +1475,24 @@ func (g *Gateway) registerSessionAPI() {
 		"/api/issue-ai/jobs/:job_id",
 		routePolicy{auth: authUser, projectScope: true},
 		g.getIssueAIJob,
+	)
+	g.route(
+		fiber.MethodGet,
+		"/api/issue-ai/jobs/:job_id/attempts",
+		routePolicy{auth: authUser, projectScope: true},
+		g.getIssueAIAttempts,
+	)
+	g.route(
+		fiber.MethodGet,
+		"/api/issue-ai/jobs/:job_id/attempts/:seq/invocation",
+		routePolicy{auth: authUser, projectScope: true},
+		g.getIssueAIInvocation,
+	)
+	g.route(
+		fiber.MethodGet,
+		"/api/issue-ai/jobs/:job_id/context",
+		routePolicy{auth: authUser, projectScope: true},
+		g.getIssueAIContext,
 	)
 	g.route(
 		fiber.MethodPost,

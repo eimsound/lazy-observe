@@ -122,8 +122,15 @@ Project readers, including viewers, can use these endpoints.
 - `GET /api/issues/:id/ai-analysis` returns `200 OK` with `{analysis, active_job}`. Either value can be `null`. The latest successful analysis includes `summary`, `probable_causes`, `suggested_actions`, `ai_analysis_at`, optional `job_id` and `stale` (newer events exist). It stays available during a refresh and after failure or cancellation.
 - `GET /api/issue-ai/jobs/:job_id` returns `404` for missing jobs and jobs in other projects. Poll while `status` is `pending` or `running`. Stop at `succeeded`, `failed` or `cancelled`. Reader-visible fields include job, project and issue IDs, trigger, requester, status, terminal reason, timestamps, attempt counts and limits, preparation failures and context budget. Owner, epoch, lease and credentials are excluded.
 - `GET /api/issues/:id` and `GET /api/v1/issues/:id` may include the same job object as `active_ai_job` while a run is active.
+- `GET /api/issue-ai/jobs/:job_id/attempts` returns `{job_id, attempts}` in sequence order, with an empty array before the first attempt. Each record includes the model configuration, response content, non-streaming `response_reasoning` when supplied, timing and diagnostics. `raw_usage` preserves the provider's JSON as a string. Unknown token counts are `null`.
+- `GET /api/issue-ai/jobs/:job_id/attempts/:seq/invocation` returns the system prompt, messages, public model settings, endpoint and request limits for one attempt. A missing sequence returns `404`.
+- `GET /api/issue-ai/jobs/:job_id/context` returns the immutable `context_text`, `context_bytes`, SHA-256 `digest`, creation time and versioned `omission_manifest` with counts, bytes and reasons by evidence category. It returns `404` until the snapshot is saved.
 
-If the gateway cannot create a job or read the analysis or job status, the corresponding endpoint returns `503 service_unavailable`. Issue detail remains available without `active_ai_job` if the active job lookup fails.
+These reads use non-streaming REST responses and consume no AI capacity. Issue AI has no SSE endpoints. Every job subresource returns `404` for missing jobs and jobs in other projects.
+
+The job field `waiting_for_agent` is true only when the job is `pending`, `eligible_at` has arrived and no agent has sent a heartbeat in the last 90 seconds by the database clock. A heartbeat exactly 90 seconds old still counts as live.
+
+If the gateway cannot create a job, read its data or validate a stored manifest, the corresponding endpoint returns `503 service_unavailable`. Issue detail remains available without `active_ai_job` if the active job lookup fails. If only the agent check fails, issue detail keeps the job with `waiting_for_agent: false`.
 
 #### Automatic Issue AI analysis by project
 

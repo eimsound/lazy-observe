@@ -353,6 +353,11 @@ test("Issue AI reads only public job fields and validates the Go wire types", ()
   };
   const active = { ...job, claim_epoch: 1, claim_owner: "secret", lease_until: at };
   assert.deepEqual(normalizeIssueAiJob(active), job);
+  for (const waiting_for_agent of [true, false]) {
+    const pending = { ...job, status: "pending", waiting_for_agent };
+    assert.deepEqual(normalizeIssueAiJob(pending), pending);
+  }
+  assert.throws(() => normalizeIssueAiJob({ ...job, waiting_for_agent: "false" }));
   assert.deepEqual(normalizeIssueAiAnalysisStatus({ analysis: null, active_job: active }), {
     analysis: null, active_job: job,
   });

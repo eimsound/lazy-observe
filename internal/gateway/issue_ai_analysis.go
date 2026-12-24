@@ -146,6 +146,7 @@ type issueAIJobDTO struct {
 	Trigger            meta.IssueAIJobTrigger `json:"trigger"`
 	RequestedBy        *string                `json:"requested_by,omitempty"`
 	Status             meta.IssueAIJobStatus  `json:"status"`
+	WaitingForAgent    bool                   `json:"waiting_for_agent"`
 	TerminalReason     *string                `json:"terminal_reason,omitempty"`
 	ContextCutoffAt    time.Time              `json:"context_cutoff_at"`
 	MaxAttempts        int                    `json:"max_attempts"`
@@ -159,14 +160,23 @@ type issueAIJobDTO struct {
 	UpdatedAt          time.Time              `json:"updated_at"`
 }
 
-func issueAIJobJSON(job meta.IssueAIJob) issueAIJobDTO {
-	return issueAIJobDTO{
+func (g *Gateway) issueAIJobJSON(ctx context.Context, job meta.IssueAIJob) (*issueAIJobDTO, error) {
+	dto := &issueAIJobDTO{
 		ID: job.ID, ProjectID: job.ProjectID, IssueID: job.IssueID,
 		Trigger: job.Trigger, RequestedBy: job.RequestedBy, Status: job.Status, TerminalReason: job.TerminalReason,
 		ContextCutoffAt: job.ContextCutoffAt, MaxAttempts: job.MaxAttempts, ContextBudgetBytes: job.ContextBudgetBytes,
 		AttemptsUsed: job.AttemptsUsed, PrepareFailures: job.PrepareFailures, EligibleAt: job.EligibleAt,
 		CreatedAt: job.CreatedAt, StartedAt: job.StartedAt, FinishedAt: job.FinishedAt, UpdatedAt: job.UpdatedAt,
 	}
+	if job.Status == meta.IssueAIJobStatusPending {
+		waiting, err := g.issueAIJobs.IsIssueAIJobWaitingForAgent(ctx, job.ID)
+		if err != nil {
+			g.logger.Warn("read issue AI agent availability failed", "job_id", job.ID, "error", err)
+			return dto, err
+		}
+		dto.WaitingForAgent = waiting
+	}
+	return dto, nil
 }
 
 func issueAIUnavailable(c fiber.Ctx) error {
@@ -174,29 +184,54 @@ func issueAIUnavailable(c fiber.Ctx) error {
 		JSON(fiber.Map{"code": "service_unavailable", "error": "issue AI analysis unavailable"})
 }
 
-func (g *Gateway) getIssueAIJob(c fiber.Ctx) error {
+func (g *Gateway) projectIssueAIJob(c fiber.Ctx) (meta.IssueAIJob, bool) {
 	id, ok := pathID(c, "job_id")
 	if !ok {
-		return nil
+		return meta.IssueAIJob{}, false
 	}
 	if g.issueAIJobs == nil {
-		return issueAIUnavailable(c)
+		_ = issueAIUnavailable(c)
+		return meta.IssueAIJob{}, false
 	}
 	job, err := g.issueAIJobs.GetIssueAIJob(c.Context(), id)
 	if err != nil {
 		if meta.IsNotFound(err) {
-			return apiError(c, err)
+			_ = apiError(c, err)
+		} else {
+			g.logger.Warn("read issue AI job failed", "job_id", id, "error", err)
+			_ = issueAIUnavailable(c)
 		}
-		g.logger.Warn("read issue AI job failed", "job_id", id, "error", err)
-		return issueAIUnavailable(c)
+		return meta.IssueAIJob{}, false
 	}
 	if job.ProjectID != currentProject(c).ID {
-		return apiError(c, &meta.NotFoundError{Label: "issue_ai_job"})
+		_ = apiError(c, &meta.NotFoundError{Label: "issue_ai_job"})
+		return meta.IssueAIJob{}, false
 	}
-	return c.JSON(issueAIJobJSON(job))
+	return job, true
 }
 
+func (g *Gateway) getIssueAIJob(c fiber.Ctx) error {
+	job, ok := g.projectIssueAIJob(c)
+	if !ok {
+		return nil
+	}
+	dto, err := g.issueAIJobJSON(c.Context(), job)
+	if err != nil {
+		return issueAIUnavailable(c)
+	}
+	return c.JSON(dto)
+}
+
+// Issue detail can still show the active job if the liveness query failed.
 func (g *Gateway) activeIssueAIJob(c fiber.Ctx, id int) (*issueAIJobDTO, error) {
+	dto, err := g.readActiveIssueAIJob(c, id)
+	if dto != nil {
+		return dto, nil
+	}
+	return nil, err
+}
+
+func (g *Gateway) readActiveIssueAIJob(c fiber.Ctx, id int) (*issueAIJobDTO, error) {
 	projectID := currentProject(c).ID
 	job, found, err := g.issueAIJobs.GetActiveIssueAIJob(c.Context(), projectID, id)
 	if err != nil {
@@ -206,8 +241,7 @@ func (g *Gateway) activeIssueAIJob(c fiber.Ctx, id int) (*issueAIJobDTO, error) 
 	if !found {
 		return nil, nil
 	}
-	dto := issueAIJobJSON(job)
-	return &dto, nil
+	return g.issueAIJobJSON(c.Context(), job)
 }
 
 type issueAIAnalysisPayload struct {
@@ -237,7 +271,7 @@ func (g *Gateway) getIssueAIAnalysis(c fiber.Ctx) error {
 	if g.issueAIJobs == nil {
 		return issueAIUnavailable(c)
 	}
-	active, err := g.activeIssueAIJob(c, id)
+	active, err := g.readActiveIssueAIJob(c, id)
 	if err != nil {
 		return issueAIUnavailable(c)
 	}
