@@ -252,10 +252,17 @@ type Scrape struct {
 	Mode string `yaml:"mode"`
 }
 
-// AI groups static LLM observability configuration. BYO AI provider credentials
-// remain managed exclusively through the admin UI.
+// AI configures LLM token pricing overrides and Issue AI agent concurrency and leases.
+// Administrators manage provider credentials through the web UI.
 type AI struct {
-	PricingFile string `yaml:"pricing_file"`
+	PricingFile string  `yaml:"pricing_file"`
+	Agent       AIAgent `yaml:"agent"`
+}
+
+type AIAgent struct {
+	Concurrency        int      `yaml:"concurrency"`
+	LeaseDuration      Duration `yaml:"lease_duration"`
+	LeaseRenewInterval Duration `yaml:"lease_renew_interval"`
 }
 
 type ErrorInbox struct {
@@ -292,7 +299,16 @@ type Process struct {
 
 func Defaults() Config {
 	return Config{
-		Listen: ":3100", DataDir: "./data", ServeWebUI: true,
+		AI: AI{
+			Agent: AIAgent{
+				Concurrency:        1,
+				LeaseDuration:      Duration(30 * time.Second),
+				LeaseRenewInterval: Duration(10 * time.Second),
+			},
+		},
+		Listen:     ":3100",
+		DataDir:    "./data",
+		ServeWebUI: true,
 		OTLPGRPC: OTLPGRPC{
 			Enabled:      false,
 			Listen:       ":4317",
@@ -522,6 +538,14 @@ func bindFlags(fs *pflag.FlagSet, cfg *Config, configPath *string) {
 	fs.StringVar(&cfg.Blob.S3.SecretKey, "s3-secret-key", cfg.Blob.S3.SecretKey, "S3 secret key")
 	fs.Var(&cfg.Retention.Replay, "retention-replay", "replay retention period")
 	fs.Var(&cfg.Replay.CleanupInterval, "replay-cleanup-interval", "replay cleanup interval")
+	fs.IntVar(
+		&cfg.AI.Agent.Concurrency,
+		"ai-agent-concurrency",
+		cfg.AI.Agent.Concurrency,
+		"concurrent Issue AI jobs (1–64, SQLite up to 8)",
+	)
+	fs.Var(&cfg.AI.Agent.LeaseDuration, "ai-agent-lease-duration", "Issue AI job lease duration")
+	fs.Var(&cfg.AI.Agent.LeaseRenewInterval, "ai-agent-lease-renew-interval", "Issue AI lease renewal interval")
 	fs.IntVar(&cfg.Alert.StormThreshold, "alert-storm-threshold", cfg.Alert.StormThreshold, "alert storm threshold")
 	fs.StringVar(
 		&cfg.Scrape.Mode,
@@ -914,6 +938,8 @@ func applyEnv(c *Config, lookup func(string) (string, bool)) error {
 		"LO_RETENTION_ALERT_EVENTS":        &c.Retention.AlertEvents,
 		"LO_RETENTION_PROFILES":            &c.Retention.Profiles,
 		"LO_ERROR_INBOX_RECEIPT_RETENTION": &c.ErrorInbox.ReceiptRetention,
+		"LO_AI_AGENT_LEASE_DURATION":       &c.AI.Agent.LeaseDuration,
+		"LO_AI_AGENT_LEASE_RENEW_INTERVAL": &c.AI.Agent.LeaseRenewInterval,
 		"LO_PROCESS_STARTUP_TIMEOUT":       &c.Process.StartupTimeout,
 		"LO_PROCESS_SHUTDOWN_TIMEOUT":      &c.Process.ShutdownTimeout,
 		"LO_PROCESS_RESTART_INITIAL":       &c.Process.RestartInitial,
@@ -927,6 +953,13 @@ func applyEnv(c *Config, lookup func(string) (string, bool)) error {
 				return fmt.Errorf("parse %s: %w", name, err)
 			}
 		}
+	}
+	if v, ok := lookup("LO_AI_AGENT_CONCURRENCY"); ok {
+		parsed, err := strconv.Atoi(v)
+		if err != nil {
+			return fmt.Errorf("parse LO_AI_AGENT_CONCURRENCY: %w", err)
+		}
+		c.AI.Agent.Concurrency = parsed
 	}
 	if v, ok := lookup("LO_ALERT_STORM_THRESHOLD"); ok {
 		parsed, err := strconv.Atoi(v)
@@ -1144,6 +1177,17 @@ func (c Config) Validate() error {
 		if err := validateOptionalHTTPURL(field.name, field.raw); err != nil {
 			return err
 		}
+	}
+	if n := c.AI.Agent.Concurrency; n < 1 || n > 64 {
+		return fmt.Errorf("ai.agent.concurrency must be between 1 and 64")
+	} else if !IsPostgresURL(c.Meta.DBURL) && n > 8 {
+		return fmt.Errorf("ai.agent.concurrency must not exceed 8 on SQLite")
+	}
+	if c.AI.Agent.LeaseDuration.Value() < time.Millisecond {
+		return fmt.Errorf("ai.agent.lease_duration must be at least 1ms")
+	}
+	if c.AI.Agent.LeaseRenewInterval <= 0 {
+		return fmt.Errorf("ai.agent.lease_renew_interval must be positive")
 	}
 	if c.Meta.MigrationLockTimeout <= 0 || c.Replay.CleanupInterval <= 0 || c.Alert.StormThreshold <= 0 ||
 		c.Process.StartupTimeout <= 0 ||

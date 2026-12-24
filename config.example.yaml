@@ -206,9 +206,14 @@ security:
 # deepseek, ollama), optional base_url, model, and the API key. The key is
 # encrypted with the platform key above and never returned to the browser. AI
 # defaults to disabled and an unavailable provider never blocks core
-# ingest/query behavior. Only static LLM token pricing overrides live here.
+# ingest/query behavior. Use pricing_file for token pricing overrides and
+# agent for Issue AI concurrency, lease duration, and renewal interval.
 ai:
   pricing_file: ""
+  agent:
+    concurrency: 1
+    lease_duration: 30s
+    lease_renew_interval: 10s
 
 # Environment names use LO_ and upper-case field paths. Common examples:
 # LO_LISTEN, LO_EXTERNAL_URL, LO_OTLP_GRPC_ENABLED, LO_OTLP_GRPC_LISTEN, LO_OTLP_GRPC_MAX_RECV_BYTES,

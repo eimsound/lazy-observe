@@ -37,3 +37,15 @@ func TestWireSecret(t *testing.T) {
 		t.Fatal("forged token")
 	}
 }
+
+func TestAuthRejected(t *testing.T) {
+	for _, code := range []PortErrorCode{PortErrorUnauthorized, PortErrorForbidden} {
+		err := fmt.Errorf("wrapped: %w", &PortError{Code: code})
+		if !IsAuthRejected(err) || IsRetryable(err) || IsExplicitReject(err) {
+			t.Fatal(code)
+		}
+	}
+	if IsAuthRejected(&PortError{Code: PortErrorProtocolMismatch}) {
+		t.Fatal("mismatch treated as auth failure")
+	}
+}

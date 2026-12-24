@@ -79,6 +79,8 @@ const (
 	PortErrorProtocolMismatch PortErrorCode = "protocol_mismatch"
 	PortErrorTransient        PortErrorCode = "transient"
 	PortErrorInvalidRequest   PortErrorCode = "invalid_request"
+	PortErrorUnauthorized     PortErrorCode = "unauthorized"
+	PortErrorForbidden        PortErrorCode = "forbidden"
 	PortErrorRejected         PortErrorCode = "rejected"
 )
 
@@ -101,6 +103,12 @@ func IsRetryable(err error) bool {
 	e, ok := errors.AsType[*PortError](err)
 	return ok && e.Retryable
 }
+
+func IsAuthRejected(err error) bool {
+	e, ok := errors.AsType[*PortError](err)
+	return ok && (e.Code == PortErrorUnauthorized || e.Code == PortErrorForbidden)
+}
+
 func IsExplicitReject(err error) bool {
 	e, ok := errors.AsType[*PortError](err)
 	return ok && (e.Code == PortErrorInvalidRequest || e.Code == PortErrorRejected)

@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"time"
+
+	"entgo.io/ent/dialect"
 
 	"github.com/eimsound/lazy-observe/internal/ai"
 )
@@ -208,29 +211,66 @@ func (s *Store) UpsertAISettings(ctx context.Context, settings AISettings) error
 // CompareAndSwapAISettings returns false on conflict. A nil expected row
 // requires an insert, including when another replica races the first write.
 func (s *Store) CompareAndSwapAISettings(ctx context.Context, expected *AISettings, next AISettings) (bool, error) {
+	swapped, _, err := s.compareAndSwapAISettings(ctx, expected, next, "")
+	return swapped, err
+}
+
+// CompareAndSwapAISettingsAndCancelIssueAIJobs commits a disabled settings
+// snapshot and cancellation of all outstanding jobs as a single write.
+func (s *Store) CompareAndSwapAISettingsAndCancelIssueAIJobs(
+	ctx context.Context,
+	expected *AISettings,
+	next AISettings,
+	terminalReason string,
+) (swapped bool, cancelled CancelAllIssueAIJobsResult, retErr error) {
+	if next.Enabled || strings.TrimSpace(terminalReason) == "" {
+		return false, cancelled, ErrIssueAIInvalidInput
+	}
+	if err := validateIssueAIText(terminalReason); err != nil {
+		return false, cancelled, err
+	}
+	defer func() {
+		retErr = wrapIssueAIDeadlockErr(ctx, "CompareAndSwapAISettingsAndCancelIssueAIJobs", 0, retErr)
+	}()
+	return s.compareAndSwapAISettings(ctx, expected, next, terminalReason)
+}
+
+func (s *Store) compareAndSwapAISettings(
+	ctx context.Context,
+	expected *AISettings,
+	next AISettings,
+	terminalReason string,
+) (bool, CancelAllIssueAIJobsResult, error) {
+	var cancelled CancelAllIssueAIJobsResult
 	next = next.withDefaults()
 	encoded, err := next.encodeProviderSettings()
 	if err != nil {
-		return false, err
+		return false, CancelAllIssueAIJobsResult{}, err
 	}
 	s.aiSettingsMu.Lock()
 	defer s.aiSettingsMu.Unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, err
+		return false, CancelAllIssueAIJobsResult{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	query := selectAISettings
-	if s.dialect == "postgres" {
+	if s.dialect == dialect.Postgres {
 		query += " FOR UPDATE"
+	} else {
+		// Reserve the SQLite writer before reading the CAS snapshot. Upgrading
+		// a read transaction can fail immediately when a creator holds the lock.
+		if _, err := tx.ExecContext(ctx, "UPDATE ai_settings SET updated_at = updated_at WHERE id = 1"); err != nil {
+			return false, cancelled, err
+		}
 	}
 	current, exists, err := scanAISettings(tx.QueryRowContext(ctx, bind(s.dialect, query), aiSettingsRowID))
 	if err != nil {
-		return false, err
+		return false, CancelAllIssueAIJobsResult{}, err
 	}
 	if exists != (expected != nil) || (exists && !sameAISettingsRow(current, *expected)) {
-		return false, nil
+		return false, CancelAllIssueAIJobsResult{}, nil
 	}
 
 	write := insertAISettings + "DO NOTHING"
@@ -242,15 +282,21 @@ func (s *Store) CompareAndSwapAISettings(ctx context.Context, expected *AISettin
 	next.UpdatedAt = nextMonotonicAISettingsUpdatedAt(previous, next.UpdatedAt)
 	result, err := tx.ExecContext(ctx, bind(s.dialect, write), next.values(encoded)...)
 	if err != nil {
-		return false, err
+		return false, CancelAllIssueAIJobsResult{}, err
 	}
 	if n, err := result.RowsAffected(); err != nil || n != 1 {
-		return false, err
+		return false, CancelAllIssueAIJobsResult{}, err
+	}
+	if terminalReason != "" {
+		cancelled, err = s.CancelAllActiveIssueAIJobsTx(ctx, tx, terminalReason)
+		if err != nil {
+			return false, CancelAllIssueAIJobsResult{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
-		return false, err
+		return false, CancelAllIssueAIJobsResult{}, err
 	}
-	return true, nil
+	return true, cancelled, nil
 }
 
 // Equal compares row values independently of map order, pointer identity

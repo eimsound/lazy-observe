@@ -27,6 +27,15 @@ type AISettingsStore interface {
 	UpsertAISettings(context.Context, meta.AISettings) error
 }
 
+type aiSettingsCASDisableStore interface {
+	CompareAndSwapAISettingsAndCancelIssueAIJobs(
+		context.Context,
+		*meta.AISettings,
+		meta.AISettings,
+		string,
+	) (bool, meta.CancelAllIssueAIJobsResult, error)
+}
+
 // aiSettingsCASStore is an optional atomic compare-and-swap extension
 // implemented by *meta.Store so concurrent writers across replicas cannot
 // silently lose updates.
@@ -490,6 +499,7 @@ func (g *Gateway) aiSettingsPut(c fiber.Ctx) error {
 	defer m.writeMu.Unlock()
 
 	casStore, hasCAS := m.store.(aiSettingsCASStore)
+	disableStore, hasDisable := m.store.(aiSettingsCASDisableStore)
 	for attempt := 0; attempt < aiSettingsCASRetries; attempt++ {
 		// Merge with the persisted row: absent fields keep their stored values.
 		// The merged values outlive this request in the running snapshot and AI
@@ -587,13 +597,27 @@ func (g *Gateway) aiSettingsPut(c fiber.Ctx) error {
 		}
 
 		next.ProviderSettings = snap.providerSettings
-		if hasCAS {
+		if hasCAS || (!next.Enabled && hasDisable) {
 			var expected *meta.AISettings
 			if ok {
 				cp := stored
 				expected = &cp
 			}
-			swapped, casErr := casStore.CompareAndSwapAISettings(c.Context(), expected, next)
+			var swapped bool
+			var casErr error
+			if !next.Enabled && hasDisable {
+				swapped, _, casErr = disableStore.CompareAndSwapAISettingsAndCancelIssueAIJobs(
+					c.Context(),
+					expected,
+					next,
+					meta.IssueAITerminalReasonAIDisabled,
+				)
+				if errors.Is(casErr, meta.ErrIssueAIRetryableDeadlock) && attempt+1 < aiSettingsCASRetries {
+					continue
+				}
+			} else {
+				swapped, casErr = casStore.CompareAndSwapAISettings(c.Context(), expected, next)
+			}
 			if casErr != nil {
 				return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "save AI settings failed"})
 			}
@@ -611,6 +635,9 @@ func (g *Gateway) aiSettingsPut(c fiber.Ctx) error {
 			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "save AI settings failed"})
 		}
 
+		if !next.Enabled {
+			g.notifyGlobalAIDisabled()
+		}
 		m.mu.Lock()
 		snap.revision = m.current.revision + 1
 		m.current = snap

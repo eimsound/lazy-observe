@@ -66,6 +66,7 @@ func TestConfigReflectionCompleteness(t *testing.T) {
 
 	// Distinct valid non-default values (yaml, env, flag) for fields with semantic constraints.
 	customValues := map[string][3]string{
+		"ai.agent.concurrency": {"2", "4", "6"},
 		"external_url": {
 			`"https://yaml.example.com"`,
 			"https://env.example.com",
