@@ -8,6 +8,9 @@ data:
   config.yaml: |
     listen: ":3100"
     data_dir: /data
+    ai:
+      agent:
+        mode: {{ .Values.ai.agent.mode | default "auto" | quote }}
     external_url: {{ .Values.externalURL | quote }}
     standalone: {{ eq .Values.mode "standalone-ha" }}
     meta:

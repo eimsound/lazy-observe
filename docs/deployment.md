@@ -161,6 +161,10 @@ The example configuration lists canonical path-shaped environment variable names
 | `security.admin_password_file` | empty | Operator-managed initial `admin` password file path |
 | `security.outbound_allowlist` | `[]` | Explicit CIDRs, hosts, or `host:port` entries exempted from outbound SSRF non-public address blocking (loopback, RFC 1918/ULA private, CGNAT, NAT64, deprecated IPv4-compatible `::/96`, deprecated site-local `fec0::/10`, 6to4 `2002::/16`, Teredo `2001::/32`, multicast, and reserved ranges) for scrape targets (enforced at both save time and scrape dial time through an authenticated loopback egress proxy), alert channels (managed and tested by project `member` and `admin` users), and AI endpoints; link-local (`169.254.0.0/16`, `fe80::/10`, and link-local multicast `224.0.0.0/24`, `ff02::/16`) and cloud metadata addresses (`169.254.169.254`, Azure WireServer `168.63.129.16`, `100.100.100.200`, `fd00:ec2::254`, GCP IPv6 `fd20:ce::254`, embedded IPv4 forms under NAT64 `64:ff9b::/96` or `::/96`, and metadata hostnames) remain blocked. Entries containing IPv6 zone identifiers (such as `fc00::1%eth0` or `[::1%lo]:9100`) are rejected during configuration validation |
 | `ai.pricing_file` | empty | Optional static LLM token pricing override file path |
+| `ai.agent.mode` | `auto` | Gateways resolve the topology or honor an explicit `embedded` or `external` |
+| `ai.agent.concurrency` | `1` | Concurrent jobs per agent, 1–64 with a SQLite cap of 8 |
+| `ai.agent.lease_duration` | `30s` | Lease issued by the platform, minimum 1ms |
+| `ai.agent.lease_renew_interval` | `10s` | Positive interval, capped at one third of the issued lease |
 
 ### First admin password
 
@@ -263,9 +267,26 @@ Back up the key with the same care as the metadata database, because losing it m
 
 ### Optional AI access layer
 
-AI is disabled by default. Administrators configure the provider (`openai`, `anthropic`, `deepseek`, or `ollama`), optional `base_url`, model, and API key exclusively in **System > AI settings**. The server stores provider settings and the API key in metadata, encrypts the API key with `security.secret_key_file`, and never returns the key to the browser. There is no server YAML or `LO_AI_*` interface for provider configuration or API keys. Only static LLM token pricing overrides live in server configuration under `ai.pricing_file` (`LO_AI_PRICING_FILE`).
+AI is disabled by default. Administrators configure the provider (`openai`, `anthropic`, `deepseek`, or `ollama`), optional `base_url`, model, and API key exclusively in **System > AI settings**. The server stores provider settings and the API key in metadata, encrypts the API key with `security.secret_key_file`, and never returns the key to the browser. There is no server YAML or `LO_AI_*` interface for provider configuration or API keys. Static LLM token pricing overrides live in server configuration under `ai.pricing_file` (`LO_AI_PRICING_FILE`).
 
 When enabled, the gateway supports admin connectivity testing, natural-language MetricsQL and LogsQL generation and explanation, and asynchronous analysis for new Issues. Generated queries run through the project-isolated gateway with response and time limits. Issue analysis gathers bounded cross-signal evidence and never delays error ingestion. Prompt and completion content is not collected unless an SDK opts in.
+
+### HA and external Issue AI agents
+
+With `ai.agent.mode` (`LO_AI_AGENT_MODE` or `--ai-agent-mode`) set to `auto`, `all-in-one` and `standalone` run an embedded agent. **HA needs a separate agent by default.** Plan for this when upgrading. In external mode every gateway manages jobs and sweeps expired leases. Only agents call models for Issue analysis. Without an agent, jobs remain `pending` and are cancelled after more than 24 hours of eligibility.
+
+As an administrator, create a credential with `POST /api/ai/agent-tokens` and save the one-time `value` in a file with mode `0600`. A `loa_` holder can read eligible jobs’ telemetry across projects and obtain the provider API key. Restrict access to the file and Kubernetes Secret. The agent accepts the token only from a file. Keep plaintext out of arguments and environment variables.
+
+```sh
+lazy-observe agent --platform-url https://observe.example.com \
+  --token-file /run/secrets/issue-ai --name worker-east --concurrency 2
+```
+
+The required options can also come from `LO_AI_AGENT_PLATFORM_URL` and `LO_AI_AGENT_TOKEN_FILE`. URLs must omit user information, queries and fragments. The client refuses redirects and requires HTTPS outside loopback by default. Only use `--allow-insecure-http` on an isolated trusted network where exposing credentials in transit is acceptable.
+
+Each running process needs a unique `--instance-id` (random by default). The display `--name` defaults to that ID. Agents poll every `3s` (`--poll-interval`) and send heartbeats every `30s` (`--heartbeat-interval`). Adjust `--concurrency` and `--lease-renew-interval` as needed. These options and the insecure HTTP switch also accept environment variables formed by prefixing the uppercase option name with `LO_AI_AGENT_` and replacing hyphens with underscores. Check `GET /api/ai/agents` for `mode=external` and `alive=true`. To rotate, replace the file and restart the agent, verify registration, then revoke the old token. SIGTERM and SIGINT cancel in-flight requests.
+
+An optional `--config` YAML file supplies `ai.agent.concurrency`, `ai.agent.lease_renew_interval`, the `outbound.allowed_hosts` list and `outbound.allow_private_destinations`. Flags override environment variables, which override file values. The external process has its own outbound policy. Prefer specific provider hosts and ports via `--outbound-allowed-hosts` (`LO_OUTBOUND_ALLOWED_HOSTS`). The broader `--allow-private-outbound` (`LO_OUTBOUND_ALLOW_PRIVATE_DESTINATIONS`) permits private destinations. Saving settings also requires the gateway allowlist. The **gateway** runs `POST /api/ai/test`. Verify agent connectivity with a manual analysis.
 
 ### Console links in alert notifications
 
@@ -448,6 +469,21 @@ helm upgrade --install lazy-observe deploy/helm/lazy-observe \
   --set mode=allinone \
   --set persistence.size=50Gi
 ```
+
+### Enable an external agent with Helm
+
+In the default `standalone-ha` mode gateway pods run no embedded agent. The chart leaves the agent Deployment disabled. After installing the gateway, issue a token as described above and run the following commands.
+
+```sh
+kubectl -n lazy-observe create secret generic issue-ai-agent \
+  --from-file=token=/run/secrets/issue-ai
+helm upgrade lazy-observe deploy/helm/lazy-observe --namespace lazy-observe \
+  --reuse-values --set aiAgent.enabled=true \
+  --set aiAgent.token.existingSecret=issue-ai-agent \
+  --set aiAgent.platformURL=https://observe.example.com
+```
+
+The Deployment uses the gateway image and digest and mounts `aiAgent.token.key` (default `token`) read-only. Scale with `aiAgent.replicas` and `aiAgent.concurrency`. If the platform URL is empty, the chart falls back to `externalURL`, then the in-cluster HTTP Service. Using that Service requires explicit `aiAgent.allowInsecureHTTP=true` or the agent refuses to start.
 
 ### Pinning the gateway image by digest
 

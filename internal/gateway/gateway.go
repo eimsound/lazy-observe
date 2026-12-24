@@ -27,6 +27,7 @@ import (
 	"github.com/eimsound/lazy-observe/internal/errortrack"
 	"github.com/eimsound/lazy-observe/internal/ingestlimit"
 	"github.com/eimsound/lazy-observe/internal/issueai"
+	"github.com/eimsound/lazy-observe/internal/issueai/agentapi"
 	"github.com/eimsound/lazy-observe/internal/llmcost"
 	"github.com/eimsound/lazy-observe/internal/management"
 	observemcp "github.com/eimsound/lazy-observe/internal/mcp"
@@ -219,6 +220,7 @@ type Config struct {
 	ProjectAIConfigs          ProjectAIConfigStore
 	IssueAIAutoJobs           IssueAIAutoJobStore
 	IssueAIJobs               IssueAIJobStore
+	IssueAIAgentPort          agentapi.Port
 	// OutboundPolicy restricts outbound destinations for BYO AI requests.
 	OutboundPolicy      outbound.Policy
 	LLMPricing          *llmcost.Table
@@ -326,6 +328,7 @@ type gatewayAI struct {
 	ai                        *aiManager
 	aiAssistant               *assistantService
 	issueAIJobs               IssueAIJobStore
+	issueAIAgentPort          agentapi.Port
 	issueAIManualActorLimit   *ingestlimit.Window
 	issueAIManualProjectLimit *ingestlimit.Window
 	projectAIConfigs          ProjectAIConfigStore
@@ -591,7 +594,8 @@ func New(cfg Config) *Gateway {
 			scrapeUnavailableReason: cfg.ScrapeUnavailableReason,
 		},
 		gatewayAI: gatewayAI{
-			issueAIJobs: cfg.IssueAIJobs,
+			issueAIJobs:      cfg.IssueAIJobs,
+			issueAIAgentPort: cfg.IssueAIAgentPort,
 			issueAIManualActorLimit: ingestlimit.NewWindow(
 				ingestlimit.WindowConfig{Limit: 6, Window: time.Minute, Now: cfg.Now},
 			),
@@ -860,6 +864,7 @@ func (g *Gateway) routes() {
 	g.registerPlatformRoutes()
 	g.registerAuthRoutes()
 	g.registerTelemetryRoutes()
+	g.registerAgentPortRoutes()
 	g.registerSessionAPI()
 	g.app.Use(g.serveWebUI)
 }
@@ -885,6 +890,8 @@ func (g *Gateway) registerMiddlewareAndProbes() {
 			)
 		},
 	}))
+	// Include errors returned before authentication, such as malformed gzip.
+	g.app.Use(agentPortBase, func(c fiber.Ctx) error { c.Set("Cache-Control", "no-store"); return c.Next() })
 	// Bound content-coding expansion before any route can read the body.
 	g.app.Use(boundedRequestDecodingWithPolicy(g.gzipPassthrough))
 	// Register kubelet probes before optional instrumentation. In particular,

@@ -194,7 +194,7 @@ func startGateway(
 		cfg, logger, essentials, shared, metadata, signals, monitoring, services, loopback,
 		publicListener, otlpGRPCListener, selfMetrics, cleanups,
 		func(gw *gateway.Gateway, provider metric.MeterProvider) (*issueAIRuntime, error) {
-			return newIssueAIRuntime(gw, cfg.AI.Agent, metadata.store, essentials, provider, logger)
+			return newIssueAIRuntime(gw, cfg, metadata.store, essentials, provider, logger)
 		},
 	)
 }
@@ -314,6 +314,7 @@ func startGatewayWithRuntime(
 	if err := gw.AttachIssueAIRuntime(runtime); err != nil {
 		return nil, err
 	}
+	gw.AttachIssueAIAgentPort(runtime.port)
 	inboxOptions := errortrack.InboxOptions{
 		Logger: logger,
 		Capacity: errortrack.InboxCapacity{
@@ -383,7 +384,9 @@ func startGatewayWithRuntime(
 	// owns both loops, including when the server exits unexpectedly.
 	bgCtx := context.Background()
 	runtime.sweeper.Start(bgCtx)
-	runtime.agent.Start(bgCtx)
+	if runtime.agent != nil {
+		runtime.agent.Start(bgCtx)
+	}
 	started = true
 	serverErr := make(chan error, 3)
 	go func() { serverErr <- gw.Serve(listener) }()
@@ -688,18 +691,20 @@ func embeddedURL(address string, offset int) string {
 }
 
 type issueAIRuntime struct {
+	port    *issueai.PlatformPort
 	agent   *issueai.Agent
 	sweeper *issueai.Sweeper
 }
 
 func newIssueAIRuntime(
 	gw *gateway.Gateway,
-	cfg appconfig.AIAgent,
+	config appconfig.Config,
 	store *meta.Store,
 	essentials serverEssentials,
 	provider metric.MeterProvider,
 	logger *slog.Logger,
 ) (*issueAIRuntime, error) {
+	cfg := config.AI.Agent
 	snapshots, err := issueai.NewContextSnapshotBuilder(
 		issueai.ContextSnapshotBuilderConfig{Store: store, Querier: gw.Querier(), Logger: logger},
 	)
@@ -710,7 +715,7 @@ func newIssueAIRuntime(
 	port, err := issueai.NewPlatformPort(issueai.PlatformPortConfig{
 		Store: store, Registry: issueai.NewMetaAgentRegistry(store), Snapshots: snapshots,
 		Decrypt: essentials.secretBox.Decrypt, LeaseDuration: cfg.LeaseDuration.Value(), IsSQLite: !store.IsClustered(),
-		MaxInFlightPerOwner: cfg.Concurrency, Logger: logger, Metrics: metrics,
+		MaxInFlightPerOwner: 64, Logger: logger, Metrics: metrics,
 	})
 	if err != nil {
 		return nil, err
@@ -718,6 +723,10 @@ func newIssueAIRuntime(
 	sweeper, err := issueai.NewSweeper(issueai.SweeperConfig{Store: store, Metrics: metrics, Logger: logger})
 	if err != nil {
 		return nil, err
+	}
+	runtime := &issueAIRuntime{port: port, sweeper: sweeper}
+	if config.EffectiveAIAgentMode() != appconfig.AIAgentModeEmbedded {
+		return runtime, nil
 	}
 	agent, err := issueai.NewAgent(issueai.AgentConfig{
 		Port: port, Executor: ai.NewExecutor(ai.ExecutorConfig{Outbound: essentials.outboundPolicy}),
@@ -728,12 +737,24 @@ func newIssueAIRuntime(
 	if err != nil {
 		return nil, err
 	}
-	return &issueAIRuntime{agent: agent, sweeper: sweeper}, nil
+	runtime.agent = agent
+	return runtime, nil
 }
 
-func (r *issueAIRuntime) Wake()           { r.agent.Wake() }
-func (r *issueAIRuntime) CancelInFlight() { r.agent.CancelInFlight() }
+func (r *issueAIRuntime) Wake() {
+	if r.agent != nil {
+		r.agent.Wake()
+	}
+}
+func (r *issueAIRuntime) CancelInFlight() {
+	if r.agent != nil {
+		r.agent.CancelInFlight()
+	}
+}
 func (r *issueAIRuntime) Close(ctx context.Context) error {
+	if r.agent == nil {
+		return r.sweeper.Close(ctx)
+	}
 	var wg sync.WaitGroup
 	var sweepErr error
 	wg.Go(func() { sweepErr = r.sweeper.Close(ctx) })

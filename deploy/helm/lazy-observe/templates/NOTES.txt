@@ -8,6 +8,16 @@ Before the pods start, create Secret {{ include "lazy-observe.secretName" . }} w
     --from-literal={{ .Values.secret.keys.s3AccessKey }}='...' \
     --from-literal={{ .Values.secret.keys.s3SecretKey }}='...'
 All replicas share PostgreSQL, Redis, S3, VictoriaMetrics, VictoriaLogs, and VictoriaTraces.
+
+{{- if eq .Values.ai.agent.mode "embedded" }}
+Gateway pods run embedded Issue AI agents by explicit configuration.
+{{- else }}
+Gateway pods do not run embedded Issue AI agents (ai.agent.mode: {{ .Values.ai.agent.mode }} -> external).
+Issue analysis waits for a registered agent. Create an Agent Token in the admin API,
+store it in a Secret and upgrade with aiAgent.enabled=true, aiAgent.token.existingSecret
+and aiAgent.platformURL set to the HTTPS gateway URL.
+{{- end }}
+
 Use values-standalone-ha-cluster.yaml as the clustered-storage reference:
   - metrics queryURL targets vmselect and ingestURL targets vminsert;
   - logs.url routes /insert/* to vlinsert and /select/* to vlselect;

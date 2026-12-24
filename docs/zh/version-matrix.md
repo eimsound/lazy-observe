@@ -149,7 +149,24 @@
 | `DELETE /api/ai/agent-tokens/:tokenID` | 按数字 ID 吊销，返回 `204`。重复吊销保留首次吊销时间。 |
 | `GET /api/ai/agents` | 按最近心跳从新到旧列出已注册的 Agent。按数据库时钟计算，最近一次心跳距今不超过 90 秒时 `alive` 为真。 |
 
-`loa_` 仅供 Issue AI Agent 端口使用。摄取、Source Map 上传、查询及管理 API 会返回 `403 agent_only_token`。Agent 端口对 `lo_`、`los_` 和 `lou_` 返回 `403 agent_token_required`，对缺失、无效、已吊销的凭据或仅带会话的请求返回 `401`。每次鉴权直接查库，吊销提交后所有副本在下一次鉴权时立即生效，无需 Redis。本版本尚未开放 Agent 执行任务的 HTTP 端点。
+除这六个端点外，受保护的 HTTP 路由对 `loa_` 返回 `403 agent_only_token`，OTLP/gRPC 返回 `Unauthenticated`。Agent 端口对 `lo_`、`los_`、`lou_` 返回 `403 agent_token_required`，对缺失、无效、已吊销的凭据或仅带会话的请求返回 `401`。每次鉴权直接查库，吊销提交后各副本立即生效。
+
+#### Issue AI Agent HTTP 端口
+
+每次请求使用 `Authorization: Bearer loa_…` 和 JSON 字段 `protocol_version: "issue-ai-agent/v1"`。正文上限 20 MiB，拒绝未知字段。所有响应带 `Cache-Control: no-store`。最后四项都需要 `job_id`、`owner` 和 `claim_epoch`。
+
+| 端点 | 行为 |
+| --- | --- |
+| `POST /api/ai/agent-port/register` | 注册或心跳。平台从凭据确定 Token ID，强制使用 `external`。 |
+| `POST /api/ai/agent-port/claim` | 用 `owner` 和 `limit` 领取任务，返回接管纪元及 `lease_duration_ms`。 |
+| `POST /api/ai/agent-port/start-attempt` | 返回固定的模型请求、凭据与 `attempt_id`。同纪元重放不会新增尝试。 |
+| `POST /api/ai/agent-port/renew-lease` | 续租并返回剩余时间，或报告取消、纪元陈旧。 |
+| `POST /api/ai/agent-port/complete-attempt` | 提交一次 Provider 结果或错误。重复提交返回原结算结果。 |
+| `POST /api/ai/agent-port/release` | 关闭时归还尚未开始尝试的任务。 |
+
+操作返回 HTTP 200 时仍需检查业务结果。版本不匹配返回 `409 protocol_mismatch`、`retryable: true` 与 `expected_protocol_version`。遇到版本不匹配、网络故障或 5xx（含 `503 transient`）时，Agent 在租约内保留同一模型响应，暂停领取并重试结算。`400 invalid_request`、`422 rejected`、401、403 或陈旧纪元会终止该次提交。
+
+`ai.agent.mode` 默认 `auto`，在 HA 下解析为 `external`，其他拓扑解析为 `embedded`。`ai.agent.concurrency` 默认 1（1–64，SQLite 每个实例最多持有 8 个任务），`ai.agent.lease_duration` 默认 30s，`ai.agent.lease_renew_interval` 默认 10s。外置进程使用 `lazy-observe agent --platform-url https://observe.example.com --token-file /run/secrets/agent`。Token 仅从文件读取，非回环地址默认要求 HTTPS。连接测试由网关发起，另见[部署指南](deployment.md)。
 
 #### 告警通知载荷
 

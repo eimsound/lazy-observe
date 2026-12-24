@@ -259,7 +259,14 @@ type AI struct {
 	Agent       AIAgent `yaml:"agent"`
 }
 
+const (
+	AIAgentModeAuto     = "auto"
+	AIAgentModeEmbedded = "embedded"
+	AIAgentModeExternal = "external"
+)
+
 type AIAgent struct {
+	Mode               string   `yaml:"mode"`
 	Concurrency        int      `yaml:"concurrency"`
 	LeaseDuration      Duration `yaml:"lease_duration"`
 	LeaseRenewInterval Duration `yaml:"lease_renew_interval"`
@@ -301,6 +308,7 @@ func Defaults() Config {
 	return Config{
 		AI: AI{
 			Agent: AIAgent{
+				Mode:               AIAgentModeAuto,
 				Concurrency:        1,
 				LeaseDuration:      Duration(30 * time.Second),
 				LeaseRenewInterval: Duration(10 * time.Second),
@@ -538,6 +546,12 @@ func bindFlags(fs *pflag.FlagSet, cfg *Config, configPath *string) {
 	fs.StringVar(&cfg.Blob.S3.SecretKey, "s3-secret-key", cfg.Blob.S3.SecretKey, "S3 secret key")
 	fs.Var(&cfg.Retention.Replay, "retention-replay", "replay retention period")
 	fs.Var(&cfg.Replay.CleanupInterval, "replay-cleanup-interval", "replay cleanup interval")
+	fs.StringVar(
+		&cfg.AI.Agent.Mode,
+		"ai-agent-mode",
+		cfg.AI.Agent.Mode,
+		"Issue AI agent mode: auto, embedded or external",
+	)
 	fs.IntVar(
 		&cfg.AI.Agent.Concurrency,
 		"ai-agent-concurrency",
@@ -954,6 +968,9 @@ func applyEnv(c *Config, lookup func(string) (string, bool)) error {
 			}
 		}
 	}
+	if v, ok := lookup("LO_AI_AGENT_MODE"); ok {
+		c.AI.Agent.Mode = strings.ToLower(strings.TrimSpace(v))
+	}
 	if v, ok := lookup("LO_AI_AGENT_CONCURRENCY"); ok {
 		parsed, err := strconv.Atoi(v)
 		if err != nil {
@@ -997,6 +1014,19 @@ type CheckResult struct {
 // IsPostgresURL reports whether dbURL uses a PostgreSQL scheme.
 func IsPostgresURL(dbURL string) bool {
 	return strings.HasPrefix(dbURL, "postgres://") || strings.HasPrefix(dbURL, "postgresql://")
+}
+
+// EffectiveAIAgentMode resolves auto after topology inference.
+func (c Config) EffectiveAIAgentMode() string {
+	switch mode := strings.ToLower(strings.TrimSpace(c.AI.Agent.Mode)); mode {
+	case "", AIAgentModeAuto:
+		if c.EffectiveTopology() == TopologyHA {
+			return AIAgentModeExternal
+		}
+		return AIAgentModeEmbedded
+	default:
+		return mode
+	}
 }
 
 // EffectiveTopology returns the resolved deployment topology. When Topology is
@@ -1177,6 +1207,9 @@ func (c Config) Validate() error {
 		if err := validateOptionalHTTPURL(field.name, field.raw); err != nil {
 			return err
 		}
+	}
+	if mode := c.EffectiveAIAgentMode(); mode != AIAgentModeEmbedded && mode != AIAgentModeExternal {
+		return fmt.Errorf("ai.agent.mode must be auto, embedded or external")
 	}
 	if n := c.AI.Agent.Concurrency; n < 1 || n > 64 {
 		return fmt.Errorf("ai.agent.concurrency must be between 1 and 64")

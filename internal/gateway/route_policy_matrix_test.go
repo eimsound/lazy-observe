@@ -600,9 +600,21 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 
 			status, code, body = doReq(method, target, withBearer(agentToken, "default"))
 			switch policy.auth {
-			case authSessionOnly, authMetricsScrapeToken:
-				assertDenied(t, "agent token", status, code, body, http.StatusUnauthorized, "")
-			case authProjectToken, authUploadToken, authUser, authUserTokenOnly:
+			case authAgentToken:
+				assertPassedPolicy(t, "agent token", status, code, body)
+				for _, token := range []string{projectToken, uploadToken, adminToken, viewerToken, adminScopedToken} {
+					status, code, body = doReq(method, target, withBearer(token, "default"))
+					assertDenied(t, "non-agent token", status, code, body, http.StatusForbidden, "agent_token_required")
+				}
+				status, code, body = doReq(method, target, withSession(adminCookie, true, "default"))
+				assertDenied(t, "admin cookie", status, code, body, http.StatusUnauthorized, "")
+				return
+			case authSessionOnly,
+				authMetricsScrapeToken,
+				authProjectToken,
+				authUploadToken,
+				authUser,
+				authUserTokenOnly:
 				assertDenied(t, "agent token", status, code, body, http.StatusForbidden, "agent_only_token")
 			default:
 				t.Fatalf("unhandled authMode %v", policy.auth)

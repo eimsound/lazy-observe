@@ -211,6 +211,7 @@ security:
 ai:
   pricing_file: ""
   agent:
+    mode: auto # embedded on all-in-one and standalone, external on ha
     concurrency: 1
     lease_duration: 30s
     lease_renew_interval: 10s

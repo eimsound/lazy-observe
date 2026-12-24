@@ -265,6 +265,10 @@ func (g *Gateway) policyMiddleware(policy routePolicy) fiber.Handler {
 		return nil
 	}
 	return func(c fiber.Ctx) error {
+		if (policy.auth == authSessionOnly || policy.auth == authMetricsScrapeToken) &&
+			classifyBearer(c).kind == bearerAgentToken {
+			return agentOnlyToken(c)
+		}
 		switch policy.auth {
 		case authProjectToken:
 			return g.authenticateAndLimitIngest(c, policy)
