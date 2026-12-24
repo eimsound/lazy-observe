@@ -218,6 +218,8 @@ func startGateway(
 		gateway.Config{
 			Tokens:                  metadata.store,
 			UploadTokens:            metadata.store,
+			AIAgentTokens:           metadata.store,
+			AIAgentAdmin:            metadata.store,
 			Store:                   metadata.store,
 			Account:                 accounts,
 			Management:              management.New(metadata.store).WithSessions(sessionAdapter),

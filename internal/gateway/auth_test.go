@@ -221,6 +221,12 @@ func wireMetadataCapabilities(cfg *Config) {
 	if cfg.UploadTokens == nil {
 		cfg.UploadTokens = store
 	}
+	if cfg.AIAgentTokens == nil {
+		cfg.AIAgentTokens = store
+	}
+	if cfg.AIAgentAdmin == nil {
+		cfg.AIAgentAdmin = store
+	}
 }
 
 func newMetadataTestGateway(store *meta.Store, cfg Config) *Gateway {
