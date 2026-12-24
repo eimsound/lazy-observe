@@ -202,15 +202,12 @@ func TestIssueAISchemaEntCRUDUniquenessAndConstraints(t *testing.T) {
 			t.Fatal("expected negative project_ai_configs.automatic_daily_limit to fail CHECK")
 		}
 
-		// 2. ai_settings new defaults via existing UpsertAISettings path + bounds checks.
-		if err := store.UpsertAISettings(ctx, AISettings{
-			Enabled:   false,
-			Provider:  "deepseek",
-			Model:     "deepseek-chat",
-			UpdatedAt: now,
-			UpdatedBy: "admin",
-		}); err != nil {
-			t.Fatalf("UpsertAISettings: %v", err)
+		// 2. Omit all Issue AI columns to exercise the database defaults.
+		// The store now writes every column, including an explicit zero retry count.
+		if _, err := store.db.ExecContext(
+			ctx, bind(store.dialect, `INSERT INTO ai_settings (id, updated_at) VALUES (?, ?)`), aiSettingsRowID, now,
+		); err != nil {
+			t.Fatalf("insert ai_settings: %v", err)
 		}
 		aiRow, err := store.client.AISetting.Get(ctx, aiSettingsRowID)
 		if err != nil {

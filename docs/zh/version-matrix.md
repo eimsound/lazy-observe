@@ -92,6 +92,23 @@
 - **方法规范化**：标准 HTTP 方法（`CONNECT`、`DELETE`、`GET`、`HEAD`、`OPTIONS`、`PATCH`、`POST`、`PUT`、`TRACE`）按原值记录；其余进入中间件的方法在 Span、指标和错误事件标签中统一记为 `http.request.method="_OTHER"`，仅在 Span 上记录 `http.request.method_original`，并将 Span 名称的方法段设为 `"HTTP"`（`HTTP` 或 `HTTP <route>`）。（默认 Fiber 在进入中间件前对非标准方法直接返回 `501`，除非通过 `RequestMethods` 显式放行；Node HTTP 解析器会在进入 Express 前对 `FOO123` 等非法方法返回 `400`，但会放行 `PROPFIND` 等扩展方法进入中间件。）
 - **性能接口与滚动升级提示**：`GET /api/v1/performance/endpoints` 不再丢弃缺失 `http.route` 的序列，也不使用魔数字符串，而是以 `{ route: null, route_unmatched: true }` 显式表示未匹配路由（已匹配路由返回 `{ route: "<模板>", route_unmatched: false }`）。由于 Web 控制台会严格校验该响应结构，在多副本滚动升级期间，若新版前端资源访问到旧版网关（或已打开的旧版标签页收到 `route: null`），「性能 → 后端接口」查询会暂时进入错误态，待全部副本完成升级并刷新页面后恢复正常。
 
+#### Issue AI 设置与连接测试
+
+管理员通过 `GET /api/ai/settings` 读取设置，通过 `PUT /api/ai/settings` 更新设置。PUT 省略字段时保留原值，两个可空字段可用 `null` 清除。共享的 `max_tokens` 与 Issue AI 输出上限分别配置。
+
+| 字段 | 默认值 | 允许值 |
+| --- | --- | --- |
+| `issue_analysis_retry_count` | 1 | 重试 0–5 次 |
+| `issue_analysis_context_budget_bytes` | 24576 | 4096–1048576 字节 |
+| `issue_analysis_history_retention_days` | `null` | 1–365 天，`null` 表示继承日志保留期 |
+| `issue_analysis_max_output_tokens` | `null` | 1024–1000000 个 token 或 `null` |
+| `issue_analysis_connect_timeout_seconds` | 3 | 1–60 秒，涵盖 DNS、TCP 与 TLS |
+| `issue_analysis_total_timeout_seconds` | 300 | 30–3600 秒，计至读完 HTTP 响应体 |
+
+`provider_settings` 是对象。省略时，同一供应商保留原设置，切换供应商则恢复新供应商的默认值。显式提交对象时整体替换，缺失的键使用默认值。DeepSeek 支持两个独立的字符串键，`thinking.type` 可选 `enabled`（默认）或 `disabled`，`reasoning_effort` 可选 `low`、`high`（默认）或 `max`。关闭思考仍保留已配置的强度。OpenAI、Anthropic 和 Ollama 仅接受 `{}`。即使 AI 已关闭，未知键、无效值或将对象设为 `null` 都会返回 HTTP 400。响应中的 `provider_field_specs` 按供应商列出字段名、类型、选项、默认值和说明。
+
+`POST /api/ai/test` 由网关使用已保存并启用的 Issue AI 思考、输出上限和超时设置，同步发起一次非流式请求。输出上限为空时，Anthropic 使用 `max_tokens: 16384`，OpenAI、DeepSeek 和 Ollama 省略输出上限。成功响应含 `executed_from: "gateway"`、`latency_ms`、`model`、`echo` 和 `finish_reason`，有请求 ID 时还会返回 `provider_request_id`。AI 关闭时返回 HTTP 409。供应商调用失败时返回 HTTP 502、诊断类别 `kind` 和 `executed_from`，不回显供应商错误原文或凭据，不回滚设置或禁用 AI。
+
 #### 告警通知载荷
 
 当服务端配置了 `external_url`（`LO_EXTERNAL_URL`）时，出站告警通知会在发送阶段派生绝对控制台链接（未配置 `external_url` 时省略所有链接字段，载荷与既有 **v0** 完全一致；新增可选字段向后兼容，协议版本保持 **v0**）：
