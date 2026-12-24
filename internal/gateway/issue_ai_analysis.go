@@ -41,11 +41,13 @@ func (g *Gateway) HandleErrorEvents(ctx context.Context, occurrences []errortrac
 }
 
 type projectAIConfigWire struct {
+	NotifyOnAutomaticAnalysis     optionalValue[bool]  `json:"notify_on_automatic_analysis"`
 	AutomaticIssueAnalysisEnabled optionalValue[bool]  `json:"automatic_issue_analysis_enabled"`
 	AutomaticDailyLimit           optionalValue[int64] `json:"automatic_daily_limit"`
 }
 
 type projectAIConfigResponse struct {
+	NotifyOnAutomaticAnalysis     bool      `json:"notify_on_automatic_analysis"`
 	ProjectID                     int       `json:"project_id"`
 	AutomaticIssueAnalysisEnabled bool      `json:"automatic_issue_analysis_enabled"`
 	AutomaticDailyLimit           int64     `json:"automatic_daily_limit"`
@@ -55,6 +57,7 @@ type projectAIConfigResponse struct {
 
 func sendProjectAIConfig(c fiber.Ctx, cfg meta.ProjectAIConfig) error {
 	return c.JSON(projectAIConfigResponse{
+		NotifyOnAutomaticAnalysis:     cfg.NotifyOnAutomaticAnalysis,
 		ProjectID:                     cfg.ProjectID,
 		AutomaticIssueAnalysisEnabled: cfg.AutomaticIssueAnalysisEnabled,
 		AutomaticDailyLimit:           cfg.AutomaticDailyLimit,
@@ -113,16 +116,17 @@ func (g *Gateway) putProjectAIConfig(c fiber.Ctx) error {
 		audit.FailureReason = "invalid_input"
 		return badRequestMessage(c, "automatic_daily_limit must be between 1 and 10000")
 	}
-	cfg, err := g.projectAIConfigs.GetProjectAIConfig(c.Context(), project.ID)
-	if err != nil {
-		return storeError(err)
+	cfg := meta.ProjectAIConfigPatch{ProjectID: project.ID}
+	if body.NotifyOnAutomaticAnalysis.Set {
+		cfg.NotifyOnAutomaticAnalysis = &body.NotifyOnAutomaticAnalysis.Value
+		audit.ChangedFields = append(audit.ChangedFields, "notify_on_automatic_analysis")
 	}
 	if body.AutomaticIssueAnalysisEnabled.Set {
-		cfg.AutomaticIssueAnalysisEnabled = body.AutomaticIssueAnalysisEnabled.Value
+		cfg.AutomaticIssueAnalysisEnabled = &body.AutomaticIssueAnalysisEnabled.Value
 		audit.ChangedFields = append(audit.ChangedFields, "automatic_issue_analysis_enabled")
 	}
 	if body.AutomaticDailyLimit.Set {
-		cfg.AutomaticDailyLimit = body.AutomaticDailyLimit.Value
+		cfg.AutomaticDailyLimit = &body.AutomaticDailyLimit.Value
 		audit.ChangedFields = append(audit.ChangedFields, "automatic_daily_limit")
 	}
 	user, _ := c.Locals(userLocal).(meta.UserInfo)
@@ -131,7 +135,7 @@ func (g *Gateway) putProjectAIConfig(c fiber.Ctx) error {
 		cfg.UpdatedBy = strconv.Itoa(user.ID)
 	}
 	cfg.UpdatedAt = g.now().UTC()
-	saved, err := g.projectAIConfigs.UpsertProjectAIConfig(c.Context(), cfg)
+	saved, err := g.projectAIConfigs.PatchProjectAIConfig(c.Context(), cfg)
 	if err != nil {
 		return storeError(err)
 	}

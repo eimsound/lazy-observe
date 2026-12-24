@@ -294,7 +294,7 @@ Set `external_url` (`LO_EXTERNAL_URL` or `--external-url`; Helm value `externalU
 
 Link targets by notification type:
 
-- **Issue alerts (`new_issue`, `regression`).** `<external_url>/issues/<id>?project=<slug>`
+- **Issue alerts (`new_issue`, `regression`, `issue_ai_analysis`).** `<external_url>/issues/<id>?project=<slug>`
 - **Rule alerts.** `<external_url>/alerts?fingerprint=<fp>&project=<slug>`, or `<external_url>/alerts?project=<slug>&rule=<rule>` for grouped multi-alert notifications
 - **Alert storm.** `<external_url>/alerts?project=<slug>&status=firing`
 - **Error rate spike.** `<external_url>/issues?project=<slug>`
@@ -305,14 +305,15 @@ Per-channel rendering:
 - **Feishu.** Primary card action button (`View in lazy-observe`).
 - **DingTalk and WeCom.** Markdown link `[View in lazy-observe](...)`.
 - **Slack.** `mrkdwn` link `<url|View in lazy-observe>`.
-- **Email (`smtp`).** `View in lazy-observe: <url>` on the first line of the message body, followed by the JSON payload.
+- **Email (`smtp`).** `View in lazy-observe: <url>` on the first line of the message body, followed by the JSON payload or the short summary for `issue_ai_analysis`.
 - **Webhook.** Optional `url` and `alerts[].url` JSON fields.
 
 IM messages (Feishu, DingTalk, WeCom, Slack) stay short. A grouped notification shows one representative alert plus `(+N more)`. The representative is chosen by severity in descending order (`critical` or `fatal`, then `error`, then `warning`, then `info`), followed by the longest-running alert, and then the smallest fingerprint. The console link lists the rest.
 
 - When the rule sets `annotations.summary`, the rendered summary is the title, for example `[FIRING][CRITICAL] prod / node-1 disk usage 95% (+11 more)` or `[RESOLVED] prod / node-1 disk usage 95%`, and the body lists no labels.
 - Without a summary, the title falls back to the rule name, for example `[FIRING][WARNING] prod / DiskFull (+11 more)`, followed by one `k=v` line of the representative alert's labels. Labels already shown in the title (`alertname`, `project`, `project_id`, `source`, `kind`, and the severity) are omitted.
-- Issue alerts are titled `new_issue: <issue title>` or `regression: <issue title>`. New-issue alerts add one `AI analysis:` line when automatic Issue AI analysis has already finished.
+- Issue alerts are titled `new_issue: <issue title>` or `regression: <issue title>`. `new_issue` alerts go out immediately without waiting for automatic AI analysis. They can include a summary if one is already available. Regression alerts omit past analysis.
+- Enable `notify_on_automatic_analysis` in the project AI configuration to send a separate `issue_ai_analysis` notification after a successful automatic analysis. This setting defaults to off and works independently of the `new_issue` switch. The notification uses the same enabled project channels, silences, inhibition rules and rate limits, and stays separate from alert storms. Chat and email bodies contain only `AI analysis: <ai_summary>` and the configured console link. Webhooks carry the summary in `alerts[].annotations.ai_summary`.
 - Feishu card headers are colored by state: green for resolved, red for critical, error, and alert storms, orange for warning, and blue for info.
 
 Opening a link switches the browser tab to the linked project. If that project does not exist or the user cannot access it, the console shows an error page instead of another project's data.

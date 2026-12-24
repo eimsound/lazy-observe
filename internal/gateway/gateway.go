@@ -162,7 +162,7 @@ type SourceMapStore interface {
 
 type ProjectAIConfigStore interface {
 	GetProjectAIConfig(context.Context, int) (meta.ProjectAIConfig, error)
-	UpsertProjectAIConfig(context.Context, meta.ProjectAIConfig) (meta.ProjectAIConfig, error)
+	PatchProjectAIConfig(context.Context, meta.ProjectAIConfigPatch) (meta.ProjectAIConfig, error)
 }
 
 type IssueAIAutoJobStore = issueai.AutomaticJobCreator

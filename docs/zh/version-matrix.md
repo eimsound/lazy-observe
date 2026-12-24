@@ -134,9 +134,9 @@
 
 #### 项目自动 Issue AI 分析
 
-有项目访问权限的查看者、成员和管理员可通过 `GET /api/projects/:id/ai-config` 读取配置。响应包含 `project_id`、`automatic_issue_analysis_enabled`（默认 `false`）、`automatic_daily_limit`（整数 1–10000，默认 `20`），有更新记录时还会返回 `updated_at` 和 `updated_by`。
+有项目访问权限的查看者、成员和管理员可通过 `GET /api/projects/:id/ai-config` 读取配置。响应包含 `project_id`、`automatic_issue_analysis_enabled`（默认 `false`）、`automatic_daily_limit`（整数 1–10000，默认 `20`）、`notify_on_automatic_analysis`（布尔值，默认 `false`），有更新记录时还会返回 `updated_at` 和 `updated_by`。
 
-仅管理员可通过 `PUT /api/projects/:id/ai-config` 更新开关或上限，也可以同时更新两者。请求使用 JSON 对象，省略的字段保留原值。未知字段、空值或超出范围的上限返回 HTTP 400。响应返回保存后的配置。元数据数据库持久保存配置，重启后仍生效，并按最近 24 小时统计自动任务数。仅当全局 AI 和项目开关均开启时，新 Issue 才会触发自动分析。
+仅管理员可通过 `PUT /api/projects/:id/ai-config` 更新配置。JSON 请求体可包含 `automatic_issue_analysis_enabled`、`automatic_daily_limit` 和 `notify_on_automatic_analysis` 的任意组合。省略的字段保留原值。未知字段、空值、类型错误或超出范围的上限返回 HTTP 400。响应返回保存后的配置。元数据数据库持久保存配置，重启后仍生效，并按最近 24 小时统计自动任务数。仅当全局 AI 和 `automatic_issue_analysis_enabled` 均开启时，新 Issue 才会触发自动分析。
 
 #### Issue AI Agent 凭据与注册表
 
@@ -173,9 +173,9 @@
 当服务端配置了 `external_url`（`LO_EXTERNAL_URL`）时，出站告警通知会在发送阶段派生绝对控制台链接（未配置 `external_url` 时省略所有链接字段，载荷与既有 **v0** 完全一致；新增可选字段向后兼容，协议版本保持 **v0**）：
 
 - **Webhook JSON**：顶层可选字符串字段 `url` 与每条告警可选字符串字段 `alerts[].url`（未配置 `external_url` 时省略；风暴与渠道测试通知不填 `alerts[].url`）。Issue 告警既有的相对路径字段 `annotations.link` 与 `annotations.issue` 保持不变。
-- **Email（`smtp`）**：邮件正文为缩进 JSON 载荷，编码时不做 HTML 转义（`&`、`<`、`>` 保持原样）。存在顶层 `url` 时，正文首行为 `View in lazy-observe: <url>`，随后接 `\r\n\r\n` 与 JSON。
+- **Email（`smtp`）**：`issue_ai_analysis` 的正文仅含一行 `AI analysis: <ai_summary>`，可在上方附控制台链接。其他通知的正文为缩进 JSON 载荷，编码时不做 HTML 转义（`&`、`<`、`>` 保持原样）。存在顶层 `url` 时，正文首行为 `View in lazy-observe: <url>`，随后接 `\r\n\r\n` 与 JSON。
 - **渲染后的注解**：原生规则告警携带评估期渲染后的注解（渲染失败时为模板原文），Webhook `alerts[].annotations`、SMTP JSON 正文、IM 渠道与控制台告警事件看到的是同一份结果。`resolved` 告警复用最后一次 firing 评估时渲染的注解。
-- **Issue AI 分析**：自动 Issue AI 分析已完成时，`new_issue` 告警可携带 `annotations.ai_summary`（单行，最多 500 字符）。不再输出 `ai_probable_causes` 与 `ai_suggested_actions`，`regression` 告警不带任何 AI 注解；完整分析仍在控制台的 Issue 详情中展示。
+- **Issue AI 分析**：若发布时 `notify_on_automatic_analysis` 为 `true`，自动任务成功后会触发 `issue_ai_analysis` 通知，携带该任务的 `annotations.ai_summary` 和已配置的控制台链接。手工任务不触发此通知。自动 Issue AI 分析已完成时，`new_issue` 告警可携带 `annotations.ai_summary`（单行，最多 500 字符）。不再输出 `ai_probable_causes` 与 `ai_suggested_actions`，`regression` 告警不带任何 AI 注解；完整分析仍在控制台的 Issue 详情中展示。
 - **邮件主题**：`Subject` 与 IM 渠道使用同一标题（如 `[FIRING][CRITICAL] <project> / <summary> (+2 more)`），含非 ASCII 字符时按 RFC 2047 编码。
 - **控制台深链查询参数**：控制台链接基于 `<external_url>` 构造，任意控制台路由均支持 `project=<slug>`，`/alerts` 页面还支持 `fingerprint`、`rule` 与 `status` 查询参数（例如 `/alerts?fingerprint=<fp>&project=<slug>`、`/alerts?project=<slug>&rule=<rule>`、`/alerts?project=<slug>&status=firing`、`/issues/<id>?project=<slug>`、`/issues?project=<slug>` 与 `/alerts/channels?project=<slug>`）。当前登录用户无法打开链接中的 `project`（已删除、已改名或无权限）时，控制台显示错误页，不会回落到其他项目。
 

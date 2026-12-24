@@ -211,6 +211,11 @@ func buildRetentionJanitor(
 ) *janitor.Janitor {
 	retentionJanitor := janitor.New(logger, janitor.DefaultInterval)
 	retentionJanitor.SetCoordinator(metadata.store)
+	retentionJanitor.Register(
+		"issue_ai_jobs",
+		cfg.Retention.Logs.Value(),
+		janitor.IssueAIJobs{Metadata: metadata.store, DefaultRetention: cfg.Retention.Logs.Value()},
+	)
 	retentionJanitor.RegisterWithInterval(
 		"replay",
 		cfg.Retention.Replay.Value(),

@@ -429,14 +429,20 @@ func EmailPayload(from string, to []string, n Notification) []byte {
 	// plain ASCII) so 7-bit MTAs do not mangle the Subject header. Fold
 	// multi-word encodings with CRLF+SP (RFC 2047 §2) so long UTF-8 subjects
 	// stay within RFC 5322 §2.1.1's 998-byte line limit.
-	encoded := mime.QEncoding.Encode("utf-8", sanitizeEmailHeader(buildNotificationView(n).Title))
+	view := buildNotificationView(n)
+	encoded := mime.QEncoding.Encode("utf-8", sanitizeEmailHeader(view.Title))
 	title := strings.ReplaceAll(encoded, "?= =?", "?=\r\n =?")
-	var jsonBuf bytes.Buffer
-	enc := json.NewEncoder(&jsonBuf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	_ = enc.Encode(n)
-	body := string(bytes.TrimSuffix(jsonBuf.Bytes(), []byte("\n")))
+	var body string
+	if n.Rule == issueAIAnalysisKind && len(n.Alerts) == 1 && n.Alerts[0].Labels["source"] == "platform" {
+		body = strings.Join(view.Lines, "\r\n")
+	} else {
+		var jsonBuf bytes.Buffer
+		enc := json.NewEncoder(&jsonBuf)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(n)
+		body = string(bytes.TrimSuffix(jsonBuf.Bytes(), []byte("\n")))
+	}
 	if safeURL := sanitizeEmailHeader(n.URL); safeURL != "" {
 		body = consoleLinkCTA + ": " + safeURL + "\r\n\r\n" + body
 	}
