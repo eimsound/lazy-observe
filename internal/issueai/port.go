@@ -342,8 +342,9 @@ func (p *PlatformPort) CompleteAttempt(
 		p.warn(ctx, "complete", r.JobID, r.AttemptID, r.Owner, r.ClaimEpoch, "stale_epoch")
 		p.cfg.Metrics.settlement(ctx, "stale_epoch", "")
 		return agentapi.CompleteAttemptResponse{
-			Outcome:     agentapi.CompleteAttemptStaleEpoch,
-			Disposition: agentapi.SettlementAccepted,
+			ProtocolVersion: agentapi.ProtocolVersion,
+			Outcome:         agentapi.CompleteAttemptStaleEpoch,
+			Disposition:     agentapi.SettlementAccepted,
 		}, nil
 	}
 	if err != nil {
@@ -390,7 +391,8 @@ func (p *PlatformPort) settle(
 		return agentapi.CompleteAttemptResponse{}, e
 	}
 	out := agentapi.CompleteAttemptResponse{
-		Outcome: agentapi.CompleteAttemptOutcome(res.Outcome), Disposition: agentapi.SettlementAccepted,
+		ProtocolVersion: agentapi.ProtocolVersion,
+		Outcome:         agentapi.CompleteAttemptOutcome(res.Outcome), Disposition: agentapi.SettlementAccepted,
 		JobStatus: res.Job.Status, AttemptStatus: res.Attempt.Status, Published: res.Published,
 		Requeued: res.Requeued, NextRetryAt: res.Attempt.NextRetryAt,
 	}
@@ -412,7 +414,6 @@ func (p *PlatformPort) settle(
 		out.Requeued = res.Attempt.NextRetryAt != nil
 	case meta.IssueAICompleteOutcomeSettled:
 		if rejected {
-			out.ProtocolVersion = agentapi.ProtocolVersion
 			out.Outcome = agentapi.CompleteAttemptRejected
 			out.Disposition = agentapi.SettlementRejected
 		}

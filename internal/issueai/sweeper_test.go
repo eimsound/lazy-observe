@@ -1,8 +1,10 @@
 package issueai
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -108,4 +110,39 @@ func TestSweeperLifecycle(t *testing.T) {
 			}
 		}
 	})
+}
+
+type panicSweepStore struct{ called chan struct{} }
+
+func (s panicSweepStore) SweepIssueAIJobs(
+	context.Context,
+	meta.SweepIssueAIJobsInput,
+) (meta.SweepIssueAIJobsResult, error) {
+	close(s.called)
+	panic("store panic")
+}
+
+func TestSweeperTickRecoversStorePanic(t *testing.T) {
+	var logs bytes.Buffer
+	store := panicSweepStore{make(chan struct{})}
+	s, err := NewSweeper(SweeperConfig{Store: store, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	s.Start(ctx)
+	select {
+	case <-store.called:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := s.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"level=ERROR", `panic="store panic"`, "stack="} {
+		if !strings.Contains(logs.String(), want) {
+			t.Fatal(logs.String())
+		}
+	}
 }

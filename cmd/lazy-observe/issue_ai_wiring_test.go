@@ -1,0 +1,261 @@
+package main
+
+import (
+	"context"
+	"log/slog"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"go.opentelemetry.io/otel/metric"
+
+	"github.com/eimsound/lazy-observe/internal/ai"
+	"github.com/eimsound/lazy-observe/internal/blob"
+	appconfig "github.com/eimsound/lazy-observe/internal/config"
+	"github.com/eimsound/lazy-observe/internal/errortrack"
+	"github.com/eimsound/lazy-observe/internal/gateway"
+	"github.com/eimsound/lazy-observe/internal/issueai"
+	"github.com/eimsound/lazy-observe/internal/issueai/agentapi"
+	"github.com/eimsound/lazy-observe/internal/meta"
+	"github.com/eimsound/lazy-observe/internal/storage"
+)
+
+func TestIssueAIEmbeddedGatewayHA(t *testing.T) {
+	ctx := t.Context()
+	cfg := appconfig.Defaults()
+	cfg.Topology = appconfig.TopologyHA
+	cfg.Listen = "127.0.0.1:0"
+	cfg.DataDir = t.TempDir()
+	cfg.AI.Agent.Concurrency = 3
+	box, err := loadSecretBox(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := meta.OpenStore(ctx, cfg.DataDir+"/meta.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	blobs, err := blob.NewLocal(cfg.DataDir + "/blobs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const endpoint = "http://127.0.0.1:1"
+	backend, err := storage.New(endpoint, endpoint, endpoint, endpoint, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.CreateProject(ctx, "HA", "ha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-26 * time.Hour)
+	s.SetDatabaseClockForTest(func() time.Time { return at })
+	changes, err := s.ApplyIssueDeltas(
+		ctx,
+		[]errortrack.IssueDelta{
+			{
+				ProjectID:   p.ID,
+				Fingerprint: "old",
+				Title:       "old",
+				Level:       "error",
+				Count:       1,
+				FirstSeen:   at,
+				LastSeen:    at,
+				AcceptedAt:  at,
+				AppliedAt:   at,
+				LastEventID: "old",
+			},
+		},
+	)
+	if err != nil || len(changes) != 1 {
+		t.Fatal(err)
+	}
+	settings := meta.DefaultAISettings()
+	settings.Enabled = true
+	if err := s.UpsertAISettings(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	created, err := s.CreateManualIssueAIJob(
+		ctx,
+		meta.CreateManualIssueAIJobInput{
+			ProjectID:      p.ID,
+			IssueID:        changes[0].IssueID,
+			Actor:          "admin",
+			IdempotencyKey: "old",
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// With claiming disabled, only the gateway sweeper can expire this job.
+	settings.Enabled = false
+	if err := s.UpsertAISettings(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	s.SetDatabaseClockForTest(nil)
+	gw, err := startGateway(
+		cfg,
+		slog.Default(),
+		serverEssentials{secretBox: box},
+		&serverSharedState{},
+		&serverMetadata{store: s, blobs: blobs},
+		&serverSignalStorage{backend: backend},
+		&selfMonitoring{},
+		&serverServices{},
+		&internalLoopback{},
+		nil,
+		nil,
+		nil,
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	defer func() {
+		if err := gw.gateway.Drain(drain); err != nil {
+			t.Error(err)
+		}
+	}()
+	for drain.Err() == nil {
+		rows, err := s.ListAIAgents(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		job, err := s.GetIssueAIJob(ctx, created.Job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) == 1 && rows[0].Mode == meta.AIAgentModeEmbedded && rows[0].Concurrency == 3 &&
+			job.Status == "cancelled" {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("HA gateway did not register agent and sweep expired job")
+}
+
+type gatewayLoopProbe struct {
+	agentapi.Port
+	registrations, sweeps, stopped atomic.Int32
+}
+
+func (p *gatewayLoopProbe) Register(
+	ctx context.Context,
+	_ agentapi.RegisterRequest,
+) (agentapi.RegisterResponse, error) {
+	p.registrations.Add(1)
+	<-ctx.Done()
+	p.stopped.Add(1)
+	return agentapi.RegisterResponse{}, ctx.Err()
+}
+
+func (*gatewayLoopProbe) Claim(context.Context, agentapi.ClaimRequest) (agentapi.ClaimResponse, error) {
+	return agentapi.ClaimResponse{}, nil
+}
+
+func (p *gatewayLoopProbe) SweepIssueAIJobs(
+	ctx context.Context,
+	_ meta.SweepIssueAIJobsInput,
+) (meta.SweepIssueAIJobsResult, error) {
+	p.sweeps.Add(1)
+	<-ctx.Done()
+	p.stopped.Add(1)
+	return meta.SweepIssueAIJobsResult{}, ctx.Err()
+}
+
+func TestIssueAIGatewayLoopShutdown(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		name := "drain"
+		if fail {
+			name = "listener failure"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			cfg := appconfig.Defaults()
+			cfg.DataDir = t.TempDir()
+			cfg.Listen = "127.0.0.1:0"
+			if fail {
+				cfg.Listen = "invalid"
+			}
+			store, err := meta.OpenStore(ctx, cfg.DataDir+"/meta.db")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			blobs, err := blob.NewLocal(cfg.DataDir + "/blobs")
+			if err != nil {
+				t.Fatal(err)
+			}
+			const endpoint = "http://127.0.0.1:1"
+			backend, err := storage.New(endpoint, endpoint, endpoint, endpoint, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := &gatewayLoopProbe{}
+			a, err := issueai.NewAgent(issueai.AgentConfig{
+				Port: p, InstanceID: "shutdown", Executor: ai.NewExecutor(ai.ExecutorConfig{}),
+				HeartbeatInterval: time.Millisecond,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sw, err := issueai.NewSweeper(issueai.SweeperConfig{Store: p, Interval: time.Millisecond})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer a.Close(context.Background())
+			defer sw.Close(context.Background())
+			waitStarted := func() {
+				t.Helper()
+				for p.registrations.Load() == 0 || p.sweeps.Load() == 0 {
+					select {
+					case <-ctx.Done():
+						t.Fatal("agent and sweeper did not both start")
+					case <-time.After(time.Millisecond):
+					}
+				}
+			}
+			build := func(*gateway.Gateway, metric.MeterProvider) (*issueAIRuntime, error) {
+				if fail {
+					// Start both loops early so failed startup must close the attached runtime.
+					a.Start(t.Context())
+					sw.Start(t.Context())
+					waitStarted()
+				}
+				return &issueAIRuntime{agent: a, sweeper: sw}, nil
+			}
+			gw, err := startGatewayWithRuntime(cfg, slog.Default(), serverEssentials{}, &serverSharedState{},
+				&serverMetadata{store: store, blobs: blobs}, &serverSignalStorage{backend: backend}, &selfMonitoring{},
+				&serverServices{}, &internalLoopback{}, nil, nil, nil, nil, build)
+			if fail {
+				if err == nil || !strings.Contains(err.Error(), "listen gateway") || gw != nil {
+					t.Fatal(gw, err)
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				waitStarted()
+				if err := gw.gateway.Drain(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if n := p.stopped.Load(); n != 2 {
+				t.Fatalf("only %d of 2 calls exited before shutdown returned", n)
+			}
+			// Leave the database open across several more heartbeat and sweep intervals.
+			time.Sleep(5 * time.Millisecond)
+			if p.registrations.Load() != 1 || p.sweeps.Load() != 1 {
+				t.Fatal(p.registrations.Load(), p.sweeps.Load())
+			}
+			if _, err := store.ListAIAgents(ctx); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

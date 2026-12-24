@@ -129,27 +129,30 @@ func (p *PlatformPort) StartAttempt(
 	case meta.IssueAIStartAttemptStarted, meta.IssueAIStartAttemptReplayed:
 		provider := strings.ToLower(strings.TrimSpace(a.Provider))
 		if settings.Provider != provider || settings.BaseURL != canonicalAIBaseURL(provider, a.BaseURL) {
-			return p.failStart(ctx, r, a, true)
+			return p.failStart(ctx, r, a, meta.IssueAIErrorClassConfigurationChanged)
 		}
 		if started.Outcome == meta.IssueAIStartAttemptStarted && configErr != nil {
-			return p.failStart(ctx, r, a, false)
+			return p.failStart(ctx, r, a, "invalid_invocation")
 		}
 	default:
 		return refused(agentapi.StartAttemptOutcome(started.Outcome))
 	}
 	inv, err := storedInvocation(a)
 	if err != nil {
-		return p.failStart(ctx, r, a, false)
+		return p.failStart(ctx, r, a, "invalid_stored_invocation")
 	}
 	var key string
 	if settings.APIKeyCiphertext != "" {
 		if p.cfg.Decrypt == nil {
-			return p.failStart(ctx, r, a, false)
+			return p.failStart(ctx, r, a, "missing_decryptor")
 		}
 		key, err = p.cfg.Decrypt(settings.APIKeyCiphertext)
 	}
-	if err != nil || (strings.TrimSpace(key) == "" && settings.Provider != "ollama") {
-		return p.failStart(ctx, r, a, false)
+	if err != nil {
+		return p.failStart(ctx, r, a, "decryption_failed")
+	}
+	if strings.TrimSpace(key) == "" && settings.Provider != "ollama" {
+		return p.failStart(ctx, r, a, "missing_key")
 	}
 	inv.APIKey = agentapi.NewWireSecret(key)
 	return agentapi.StartAttemptResponse{
@@ -164,7 +167,7 @@ func (p *PlatformPort) failStart(
 	ctx context.Context,
 	r agentapi.StartAttemptRequest,
 	a meta.IssueAIAttempt,
-	changed bool,
+	reason string,
 ) (agentapi.StartAttemptResponse, error) {
 	in := meta.CompleteIssueAIAttemptInput{
 		JobID:        r.JobID,
@@ -175,10 +178,25 @@ func (p *PlatformPort) failStart(
 		ErrorClass:   "configuration_error",
 		ErrorMessage: new("AI provider configuration is invalid"),
 	}
-	if changed {
+	if reason == meta.IssueAIErrorClassConfigurationChanged {
 		in.Kind = meta.IssueAICompleteRetryableFailure
 		in.ErrorClass = meta.IssueAIErrorClassConfigurationChanged
 		in.ErrorMessage = new("AI provider or base URL changed before replayed attempt could start")
+	} else {
+		p.cfg.Logger.WarnContext(
+			ctx,
+			"issue AI provider configuration invalid",
+			"job_id",
+			r.JobID,
+			"attempt_id",
+			a.ID,
+			"owner",
+			safeLogText(r.Owner),
+			"claim_epoch",
+			r.ClaimEpoch,
+			"reason",
+			reason,
+		)
 	}
 	in.TerminalReason = in.ErrorClass
 	settled, err := p.settle(ctx, "start", in)

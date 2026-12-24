@@ -306,10 +306,12 @@ type domainStores struct {
 }
 
 type gatewayAI struct {
-	ai          *aiManager
-	aiAssistant *assistantService
-	issueAI     *issueAIService
-	llmPricing  *llmcost.Table
+	ai             *aiManager
+	aiAssistant    *assistantService
+	issueAI        *issueAIService
+	issueRuntimeMu sync.Mutex
+	issueRuntime   IssueAIRuntime
+	llmPricing     *llmcost.Table
 }
 
 type Gateway struct {
@@ -787,6 +789,11 @@ func (g *Gateway) BeginDrain() {
 // context bounds the whole operation.
 func (g *Gateway) Drain(ctx context.Context) error {
 	g.BeginDrain()
+	var runtimeErr error
+	var workers sync.WaitGroup
+	if rt := g.issueAIRuntime(); rt != nil {
+		workers.Go(func() { runtimeErr = rt.Close(ctx) })
+	}
 	shutdownErr := g.app.ShutdownWithContext(ctx)
 	if g.authSubCancel != nil {
 		g.authSubCancel()
@@ -804,7 +811,8 @@ func (g *Gateway) Drain(ctx context.Context) error {
 	if g.ai != nil {
 		aiSyncErr = g.ai.Close(ctx)
 	}
-	return errors.Join(shutdownErr, errorTrackErr, aiErr, aiSyncErr)
+	workers.Wait()
+	return errors.Join(shutdownErr, errorTrackErr, aiErr, aiSyncErr, runtimeErr)
 }
 
 func (g *Gateway) Shutdown() error {
@@ -1698,5 +1706,39 @@ func currentSubject(c fiber.Ctx) account.AccessSubject {
 	return account.AccessSubject{
 		UserID:     u.ID,
 		GlobalRole: u.Role,
+	}
+}
+
+type IssueAIRuntime interface {
+	Close(context.Context) error
+	CancelInFlight()
+	Wake()
+}
+
+func (g *Gateway) Querier() query.ProjectQuerier { return g.querier }
+func (g *Gateway) InstanceID() string            { return g.instanceID }
+
+func (g *Gateway) AttachIssueAIRuntime(rt IssueAIRuntime) error {
+	g.issueRuntimeMu.Lock()
+	defer g.issueRuntimeMu.Unlock()
+	if rt == nil {
+		return errors.New("issue AI runtime is required")
+	}
+	if g.issueRuntime != nil {
+		return errors.New("issue AI runtime already attached")
+	}
+	g.issueRuntime = rt
+	return nil
+}
+
+func (g *Gateway) issueAIRuntime() IssueAIRuntime {
+	g.issueRuntimeMu.Lock()
+	defer g.issueRuntimeMu.Unlock()
+	return g.issueRuntime
+}
+
+func (g *Gateway) notifyGlobalAIDisabled() {
+	if rt := g.issueAIRuntime(); rt != nil {
+		rt.CancelInFlight()
 	}
 }

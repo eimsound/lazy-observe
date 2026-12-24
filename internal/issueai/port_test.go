@@ -313,7 +313,9 @@ func TestPortReplayAndRepair(t *testing.T) {
 		bad.Result.FinishReason.Raw = "stop"
 		bad.Result.ProviderRequestID = "id"
 		res, err := f.port.CompleteAttempt(ctx, bad)
-		if err != nil || !res.Requeued || res.ErrorClass != "output_contract_error" || res.NextRetryAt == nil ||
+		if err != nil || res.ProtocolVersion != agentapi.ProtocolVersion || !res.Requeued ||
+			res.ErrorClass != "output_contract_error" ||
+			res.NextRetryAt == nil ||
 			res.Disposition != "accepted" {
 			t.Fatal(res, err)
 		}
@@ -343,7 +345,9 @@ func TestPortReplayAndRepair(t *testing.T) {
 		good := completion(next, b)
 		for _, outcome := range []agentapi.CompleteAttemptOutcome{"settled", "already_settled"} {
 			res, err = f.port.CompleteAttempt(ctx, good)
-			if err != nil || !res.Published || res.Outcome != outcome || res.JobStatus != "succeeded" {
+			if err != nil || res.ProtocolVersion != agentapi.ProtocolVersion || !res.Published ||
+				res.Outcome != outcome ||
+				res.JobStatus != "succeeded" {
 				t.Fatal(res, err)
 			}
 		}
@@ -411,7 +415,9 @@ func TestPortJSONSanitization(t *testing.T) {
 				c.Result.RawUsage = tc.raw
 				c.Result.ToolCalls = []ai.ToolCall{{Arguments: tc.raw}}
 				res, err := f.port.CompleteAttempt(t.Context(), c)
-				if err != nil || res.ErrorClass != "unexpected_tool_call" || res.Requeued {
+				if err != nil || res.ProtocolVersion != agentapi.ProtocolVersion ||
+					res.ErrorClass != "unexpected_tool_call" ||
+					res.Requeued {
 					t.Fatal(res, err)
 				}
 				a := f.attempts(r.JobID)[0]
@@ -438,7 +444,8 @@ func TestPortSanitization(t *testing.T) {
 			ToolCalls: []ai.ToolCall{{ID: dirty, Type: dirty, Name: dirty}},
 		}
 		res, err := f.port.CompleteAttempt(t.Context(), c)
-		if err != nil || res.ErrorClass != "unexpected_tool_call" || res.Requeued {
+		if err != nil || res.ProtocolVersion != agentapi.ProtocolVersion || res.ErrorClass != "unexpected_tool_call" ||
+			res.Requeued {
 			t.Fatal(res, err)
 		}
 		a := f.attempts(req.JobID)[0]
@@ -460,7 +467,7 @@ func TestPortSanitization(t *testing.T) {
 			ProviderRequestID: dirty,
 		}
 		res, err = f.port.CompleteAttempt(t.Context(), c)
-		if err != nil || res.ErrorClass != "authentication_failed" {
+		if err != nil || res.ProtocolVersion != agentapi.ProtocolVersion || res.ErrorClass != "authentication_failed" {
 			t.Fatal(res, err)
 		}
 		a = f.attempts(req.JobID)[0]
@@ -472,7 +479,7 @@ func TestPortSanitization(t *testing.T) {
 		c = completion(req, f.start(req))
 		c.Result.Content = strings.Replace(validAnalysis, "fixed", "f\x00\xffix\\u0000ed", 1)
 		res, err = f.port.CompleteAttempt(t.Context(), c)
-		if err != nil || !res.Published {
+		if err != nil || res.ProtocolVersion != agentapi.ProtocolVersion || !res.Published {
 			t.Fatal(res, err)
 		}
 	})
@@ -492,7 +499,10 @@ func TestPortProtocol(t *testing.T) {
 	errs = append(errs, err3)
 	_, err4 := p.Release(ctx, agentapi.ReleaseRequest{})
 	errs = append(errs, err4)
-	_, err5 := p.CompleteAttempt(ctx, agentapi.CompleteAttemptRequest{})
+	resp, err5 := p.CompleteAttempt(ctx, agentapi.CompleteAttemptRequest{})
+	if resp != (agentapi.CompleteAttemptResponse{}) || !agentapi.IsProtocolMismatch(err5) {
+		t.Fatal(resp, err5)
+	}
 	errs = append(errs, err5)
 	for _, err := range errs {
 		e, ok := errors.AsType[*agentapi.PortError](err)
@@ -518,7 +528,10 @@ func TestPortProtocol(t *testing.T) {
 		}
 		corrupt(&c)
 		logs.Reset()
-		_, err := p.CompleteAttempt(ctx, c)
+		resp, err := p.CompleteAttempt(ctx, c)
+		if resp != (agentapi.CompleteAttemptResponse{}) {
+			t.Fatal(resp, err)
+		}
 		e, ok := errors.AsType[*agentapi.PortError](err)
 		if !ok || e.Code != agentapi.PortErrorInvalidRequest || e.Retryable ||
 			!strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "code=invalid_request") {
@@ -557,6 +570,23 @@ func TestPortFencing(t *testing.T) {
 		if err != nil || release.Outcome != "attempt_started" {
 			t.Fatal(release, err)
 		}
+		wrongOwner := completion(second, a)
+		wrongOwner.Owner = "other"
+		res, err := f.port.CompleteAttempt(ctx, wrongOwner)
+		if err != nil || res.Outcome != agentapi.CompleteAttemptStaleEpoch ||
+			res.ProtocolVersion != agentapi.ProtocolVersion {
+			t.Fatal(res, err)
+		}
+		// Change the switch alone to exercise the publish guard on a still-running job.
+		f.settings.Enabled = false
+		f.save()
+		res, err = f.port.CompleteAttempt(ctx, completion(second, a))
+		if err != nil || res.Outcome != agentapi.CompleteAttemptAIDisabled ||
+			res.ProtocolVersion != agentapi.ProtocolVersion {
+			t.Fatal(res, err)
+		}
+		f.settings.Enabled = true
+		f.save()
 		for i, want := range []string{"stale_epoch", "cancelled", "stale_epoch"} {
 			switch i {
 			case 1:
@@ -571,7 +601,8 @@ func TestPortFencing(t *testing.T) {
 			}
 			f.logs.Reset()
 			res, err := f.port.CompleteAttempt(ctx, completion(r, a))
-			if err != nil || string(res.Outcome) != want || res.Disposition != "accepted" {
+			if err != nil || res.ProtocolVersion != agentapi.ProtocolVersion || string(res.Outcome) != want ||
+				res.Disposition != "accepted" {
 				t.Fatal(res, err)
 			}
 			check := func(op string, attempt int) {
@@ -660,7 +691,7 @@ func TestPortPrepareFailure(t *testing.T) {
 				if res, err := f.port.CompleteAttempt(
 					ctx,
 					completion(next, f.start(next)),
-				); err != nil ||
+				); err != nil || res.ProtocolVersion != agentapi.ProtocolVersion ||
 					!res.Published {
 					t.Fatal(res, err)
 				}
@@ -799,7 +830,9 @@ func TestPortInterruptedResponse(t *testing.T) {
 				t.Fatal(tc.reason, in)
 			}
 			res, err := f.port.CompleteAttempt(t.Context(), c)
-			if err != nil || !res.Requeued || res.ErrorClass != tc.class || res.NextRetryAt == nil {
+			if err != nil || res.ProtocolVersion != agentapi.ProtocolVersion || !res.Requeued ||
+				res.ErrorClass != tc.class ||
+				res.NextRetryAt == nil {
 				t.Fatal(tc.reason, res, err)
 			}
 			a := f.attempts(r.JobID)[0]
@@ -834,7 +867,7 @@ func TestPortInvalidSubmission(t *testing.T) {
 			}
 			f.logs.Reset()
 			res, err := f.port.CompleteAttempt(t.Context(), c)
-			if err != nil || string(res.Outcome) != want {
+			if err != nil || res.ProtocolVersion != agentapi.ProtocolVersion || string(res.Outcome) != want {
 				t.Fatal(want, res, err)
 			}
 			if want != "rejected" {
@@ -845,7 +878,7 @@ func TestPortInvalidSubmission(t *testing.T) {
 				continue
 			}
 			f.requireWarning("operation=complete", "code=rejected", "token counts")
-			if res.ProtocolVersion != testProtocol || res.Disposition != "rejected" || res.JobStatus != "failed" ||
+			if res.Disposition != "rejected" || res.JobStatus != "failed" ||
 				res.AttemptStatus != "failed" ||
 				res.ErrorClass != "invalid_submission" ||
 				res.TerminalReason != "invalid_submission" ||
@@ -890,7 +923,17 @@ func TestPortStoreFailure(t *testing.T) {
 			agentapi.ClaimRequest{ProtocolVersion: testProtocol, Owner: r.Owner, Limit: 1},
 		)
 		check(err, "claim", 0, 0, 0)
-		_, err = f.port.CompleteAttempt(t.Context(), c)
+		resp, err := f.port.CompleteAttempt(t.Context(), c)
+		if resp != (agentapi.CompleteAttemptResponse{}) {
+			t.Fatal(resp, err)
+		}
+		check(err, "complete", c.JobID, c.AttemptID, c.ClaimEpoch)
+		in := classifyResult(*c.Result, 1)
+		in.JobID, in.AttemptID, in.Owner, in.ClaimEpoch = c.JobID, c.AttemptID, c.Owner, c.ClaimEpoch
+		resp, err = f.port.settle(t.Context(), "complete", in)
+		if resp != (agentapi.CompleteAttemptResponse{}) {
+			t.Fatal(resp, err)
+		}
 		check(err, "complete", c.JobID, c.AttemptID, c.ClaimEpoch)
 	})
 }
