@@ -92,6 +92,23 @@ Backend SDKs (Go, Node, and Python) default OTLP/HTTP payload compression to `"n
 - **Method normalization.** Standard HTTP methods (`CONNECT`, `DELETE`, `GET`, `HEAD`, `OPTIONS`, `PATCH`, `POST`, `PUT`, `TRACE`) are recorded verbatim. Any other method that reaches middleware is normalized to `http.request.method="_OTHER"` on spans, metrics, and error-event tags, with `http.request.method_original` recorded on spans only and `"HTTP"` used as the span name's method prefix (`HTTP` or `HTTP <route>`). (Default Fiber rejects non-standard methods with `501` before middleware runs unless enabled via `RequestMethods`; Node's HTTP parser rejects unrecognized tokens such as `FOO123` with `400` before Express runs while passing extended methods such as `PROPFIND` to middleware.)
 - **Performance API and rolling upgrades.** `GET /api/v1/performance/endpoints` represents series without `http.route` explicitly as `{ route: null, route_unmatched: true }` rather than dropping them or using sentinel strings, and matched routes as `{ route: "<template>", route_unmatched: false }`. Because the web console strictly validates this response shape, during a multi-replica rolling upgrade where new web assets reach an older gateway (or an open browser tab from an older build receives `route: null`), the Performance Endpoints query temporarily enters an error state until the rollout completes and open tabs refresh.
 
+#### Issue AI settings and connectivity
+
+Administrators use `GET /api/ai/settings` and `PUT /api/ai/settings`. PUT preserves omitted fields. Send `null` to clear either nullable limit. The shared `max_tokens` setting remains separate from the Issue AI output limit.
+
+| Field | Default | Accepted values |
+| --- | --- | --- |
+| `issue_analysis_retry_count` | 1 | 0–5 retries |
+| `issue_analysis_context_budget_bytes` | 24576 | 4096–1048576 bytes |
+| `issue_analysis_history_retention_days` | `null` | 1–365 days or `null` to inherit log retention |
+| `issue_analysis_max_output_tokens` | `null` | 1024–1000000 tokens or `null` |
+| `issue_analysis_connect_timeout_seconds` | 3 | 1–60 seconds for DNS, TCP and TLS |
+| `issue_analysis_total_timeout_seconds` | 300 | 30–3600 seconds through the end of the HTTP response body |
+
+`provider_settings` is an object. Omitting it preserves settings for the same provider and selects defaults when switching providers. Supplying an object replaces the settings and fills missing keys with defaults. DeepSeek accepts two independent string keys, `thinking.type` (`enabled` by default or `disabled`) and `reasoning_effort` (`low`, `high` by default, or `max`). Disabling thinking preserves the configured effort. OpenAI, Anthropic and Ollama accept only `{}`. Unknown keys, invalid values and a `null` object return HTTP 400 even when AI is disabled. Responses include `provider_field_specs`, which lists each provider’s keys, types, options, defaults and descriptions.
+
+`POST /api/ai/test` makes one synchronous, non-streaming request from the gateway using the saved, enabled Issue AI thinking, output and timeout settings. With a null output limit, Anthropic receives `max_tokens: 16384`. OpenAI, DeepSeek and Ollama omit the output limit. A successful response includes `executed_from: "gateway"`, `latency_ms`, `model`, `echo`, `finish_reason` and, when available, `provider_request_id`. Disabled AI returns HTTP 409. A failed provider call returns HTTP 502 with a diagnostic `kind` and `executed_from`. It leaves settings and the enabled state unchanged and omits provider error text and credentials.
+
 #### Alert notification payloads
 
 When the server configures `external_url` (`LO_EXTERNAL_URL`), outbound alert notifications derive absolute console URLs at send time (leaving `external_url` empty omits all link fields and produces byte-identical payloads to prior **v0** releases; adding these optional fields is backward-compatible and keeps the protocol at **v0**):

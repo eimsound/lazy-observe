@@ -6,6 +6,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -665,5 +668,159 @@ func TestAISettingsRejectsRetainingStoredKeyAcrossProviderOrBaseURLChange(t *tes
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("rotate key + base_url status=%d body=%s", resp.StatusCode, body)
+	}
+}
+
+func aiSettingsRequest(
+	t *testing.T,
+	gw *Gateway,
+	admin *http.Cookie,
+	payload map[string]any,
+	status int,
+) map[string]any {
+	t.Helper()
+	method := http.MethodPut
+	if payload == nil {
+		method = http.MethodGet
+	}
+	resp, body := requestJSON(t, gw, method, "/api/ai/settings", admin, payload)
+	defer resp.Body.Close()
+	var result map[string]any
+	if resp.StatusCode != status || json.Unmarshal(body, &result) != nil {
+		t.Fatalf("status=%d want=%d body=%s", resp.StatusCode, status, body)
+	}
+	return result
+}
+
+func TestAISettingsIssueAnalysisLimits(t *testing.T) {
+	_, gw, _, admin, _, key := dynamicAITestApp(t)
+	limits := []struct {
+		key      string
+		min, max int
+		initial  any
+	}{
+		{"issue_analysis_retry_count", 0, 5, 1.0},
+		{"issue_analysis_context_budget_bytes", 4096, 1048576, 24576.0},
+		{"issue_analysis_history_retention_days", 1, 365, nil},
+		{"issue_analysis_max_output_tokens", 1024, 1000000, nil},
+		{"issue_analysis_connect_timeout_seconds", 1, 60, 3.0},
+		{"issue_analysis_total_timeout_seconds", 30, 3600, 300.0},
+	}
+	fresh := aiSettingsRequest(t, gw, admin, nil, 200)
+	for _, tc := range limits {
+		if v, ok := fresh[tc.key]; !ok || v != tc.initial {
+			t.Fatalf("fresh %s = %v present=%v", tc.key, v, ok)
+		}
+	}
+	for _, enabled := range []bool{false, true} {
+		aiSettingsRequest(
+			t,
+			gw,
+			admin,
+			map[string]any{"enabled": enabled, "provider": "openai", "model": "test", "api_key": key},
+			200,
+		)
+		for _, tc := range limits {
+			for _, value := range []int{tc.min, tc.max} {
+				got := aiSettingsRequest(t, gw, admin, map[string]any{tc.key: value}, 200)
+				if got[tc.key] != float64(value) {
+					t.Fatalf("%s = %v want %d", tc.key, got[tc.key], value)
+				}
+			}
+			invalid := []any{tc.min - 1, tc.max + 1, false, "1", 1.5}
+			if tc.min > 1 {
+				invalid = append(invalid, 0)
+			}
+			if tc.initial != nil {
+				invalid = append(invalid, nil)
+			}
+			for _, v := range invalid {
+				aiSettingsRequest(t, gw, admin, map[string]any{tc.key: v}, 400)
+			}
+		}
+		got := aiSettingsRequest(t, gw, admin, map[string]any{"max_tokens": 777}, 200)
+		for _, tc := range limits {
+			if got[tc.key] != float64(tc.max) {
+				t.Fatalf("lost %s: %v", tc.key, got)
+			}
+		}
+		aiSettingsRequest(
+			t,
+			gw,
+			admin,
+			map[string]any{"issue_analysis_history_retention_days": nil, "issue_analysis_max_output_tokens": nil},
+			200,
+		)
+		got = aiSettingsRequest(t, gw, admin, nil, 200)
+		for _, tc := range limits {
+			if v, ok := got[tc.key]; tc.initial == nil && (!ok || v != nil) {
+				t.Fatal(got)
+			}
+		}
+		if got["max_tokens"] != 777.0 {
+			t.Fatal(got)
+		}
+		aiSettingsRequest(t, gw, admin, map[string]any{"max_tokens": -1}, 400)
+		for _, v := range []string{"\r", "\n", "\x00", "\t", "\x1f", "\x7f"} {
+			aiSettingsRequest(t, gw, admin, map[string]any{"api_key": key + v}, 400)
+		}
+	}
+}
+
+func TestAISettingsProviderFields(t *testing.T) {
+	_, gw, store, admin, _, _ := dynamicAITestApp(t)
+	got := aiSettingsRequest(t, gw, admin, map[string]any{"provider": " DeepSeek "}, 200)
+	defaults := map[string]any{"thinking.type": "enabled", "reasoning_effort": "high"}
+	specs, ok := got["provider_field_specs"].(map[string]any)
+	if !ok || len(specs) != 4 || len(specs["deepseek"].([]any)) != 2 || !reflect.DeepEqual(specs["openai"], []any{}) ||
+		!reflect.DeepEqual(got["provider_settings"], defaults) {
+		t.Fatal(got)
+	}
+	for _, v := range []any{nil, 1, "{}", []any{}, map[string]any{"thinking.type": "yes"}, map[string]any{"reasoning_effort": true},
+		map[string]any{"thinking.type": "disabled", "reasoning_effort": "medium"}, map[string]any{"other": "max"}} {
+		aiSettingsRequest(t, gw, admin, map[string]any{"provider_settings": v}, 400)
+	}
+	custom := map[string]any{"thinking.type": "disabled", "reasoning_effort": "max"}
+	aiSettingsRequest(t, gw, admin, map[string]any{"provider_settings": custom}, 200)
+	got = aiSettingsRequest(t, gw, admin, map[string]any{"model": "new"}, 200)
+	saved, _, err := store.GetAISettings(t.Context())
+	if err != nil || !reflect.DeepEqual(saved.ProviderSettings, custom) ||
+		!reflect.DeepEqual(got["provider_settings"], custom) {
+		t.Fatal(got, err)
+	}
+	got = aiSettingsRequest(t, gw, admin, map[string]any{"provider": "anthropic"}, 200)
+	if !reflect.DeepEqual(got["provider_settings"], map[string]any{}) {
+		t.Fatal(got)
+	}
+	aiSettingsRequest(t, gw, admin, map[string]any{"provider_settings": custom}, 400)
+	got = aiSettingsRequest(t, gw, admin, map[string]any{"provider": "deepseek"}, 200)
+	if !reflect.DeepEqual(got["provider_settings"], defaults) {
+		t.Fatal(got)
+	}
+}
+
+func TestAISettingsIssuePolicyAudit(t *testing.T) {
+	_, gw, store, admin, _, key := dynamicAITestApp(t)
+	payload := map[string]any{
+		"provider": "deepseek", "api_key": key,
+		"issue_analysis_retry_count": 0, "issue_analysis_context_budget_bytes": 5000,
+		"issue_analysis_history_retention_days": nil, "issue_analysis_max_output_tokens": nil,
+		"issue_analysis_connect_timeout_seconds": 5, "issue_analysis_total_timeout_seconds": 60,
+		"provider_settings": map[string]any{"thinking.type": "disabled"},
+	}
+	aiSettingsRequest(t, gw, admin, payload, 200)
+	events, err := store.ListAudit(t.Context(), meta.AuditListOptions{Action: "ai_settings.update"})
+	if err != nil || len(events) != 1 || !events[0].Success {
+		t.Fatal(events, err)
+	}
+	fields := strings.Split(events[0].ChangedFields, ",")
+	for name := range payload {
+		if !slices.Contains(fields, name) {
+			t.Errorf("missing %s in %v", name, fields)
+		}
+	}
+	data, err := json.Marshal(events)
+	if err != nil || bytes.Contains(data, []byte(key)) || bytes.Contains(data, []byte("thinking.type")) {
+		t.Fatal("audit contains settings values", err)
 	}
 }
