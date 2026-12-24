@@ -21,11 +21,11 @@ status: accepted
 | **Source Map 上传 Token** | `los_` | 接入方 CI Secret（保密） | **仅所属项目 Source Map 上传**（`POST /api/releases/:release/sourcemaps`） | 访问摄取、查询、`/mcp` 或管理 API 返回 `403 upload_only_token` |
 | **用户 API Token** | `lou_` | 本地脚本 / MCP / Grafana | **仅关联用户的有权限读取与 MCP**（配合 `X-LO-Project`，受 [ADR 0018](0018-project-scoped-access-control.md) 范围控制） | 访问摄取或 Source Map 上传返回 `403 source_map_upload_token_required` / 鉴权拒绝 |
 | **Web 登录会话** | `lss_` | HTTP-only Cookie | Web UI 读写与自观测引导（`authSessionOnly`） | 新签会话前缀故意区别于 `los_`，防混用 |
-| **Agent Token** | `loa_` | 外置 Issue AI Agent 所在主机的文件（保密） | **仅 Issue AI 的 Agent 端口**（领取、续租、提交结果；见 [ADR 0019](0019-issue-ai-agent-pulls-work.md)） | 访问其他任何路由均被拒绝；其他凭据访问 Agent 端口同样被拒绝 |
+| **Agent Token** | `loa_` | 外置 Issue AI Agent 所在主机的文件（保密） | **仅 Issue AI 的 Agent 端口**（领取、续租、提交结果；见 [ADR 0019](0019-issue-ai-agent-pulls-work.md)） | 访问摄取、上传、查询或管理 API 返回 `403 agent_only_token`；`lo_`、`los_`、`lou_` 访问 Agent 端口返回 `403 agent_token_required`，仅带会话或未认证返回 `401` |
 
-- **物理分表而不靠单表 `kind` 字段**：`project_api_tokens`、`user_api_tokens` 与 `source_map_upload_tokens` 分别建表并绑定各自独立的认证器（Authenticator）。摄取路径结构上无法识别 `los_` 或 `lou_`，上传路径结构上无法识别 `lo_` 或 `lou_`，杜绝任意新查询漏写 `kind` 条件带来的提权漏洞；代价是接受 `source_map_upload_tokens` 与 `project_api_tokens` 的结构代码重复。
+- **物理分表而不靠单表 `kind` 字段**：`project_api_tokens`、`user_api_tokens`、`source_map_upload_tokens` 与 `ai_agent_tokens` 分别建表并绑定各自独立的认证器（Authenticator）。摄取路径结构上无法识别 `los_` 或 `lou_`，上传路径结构上无法识别 `lo_` 或 `lou_`，杜绝任意新查询漏写 `kind` 条件带来的提权漏洞；代价是接受 `source_map_upload_tokens` 与 `project_api_tokens` 的结构代码重复。
 - **DSN 形态兼容但能力分流**：客户端 SDK 与 Source Map 上传工具/插件均保持 `<origin>/p/<slug>@<token>` 形式，但遥测 DSN 只认 `lo_`，`los_` 专供构建期上传工具，`/mcp` 与外部仪表盘数据源只认 `lou_` + `X-LO-Project`。
-- **管理与吊销语义**：`lo_` 与 `los_`（受保护自观测项目的特殊引导生命周期见 [ADR 0016](0016-web-self-monitoring.md)）均由 `admin` 通过对应项目管理接口创建与吊销并写审计日志（含 `source_map_upload_token.create` / `revoke`，不含明文密钥）。吊销在当前副本借助存储 revision 缓存立即生效，其余 HA 副本最迟随 30 秒认证缓存过期失效；`last_used_at` 至多每分钟更新一次且更新失败不阻塞业务。
+- **管理与吊销语义**：`lo_` 与 `los_`（受保护自观测项目的特殊引导生命周期见 [ADR 0016](0016-web-self-monitoring.md)）均由 `admin` 通过对应项目管理接口创建与吊销并写审计日志（含 `source_map_upload_token.create` / `revoke`，不含明文密钥）。吊销在当前副本借助存储 revision 缓存立即生效，其余 HA 副本最迟随 30 秒认证缓存过期失效；`last_used_at` 至多每分钟更新一次且更新失败不阻塞业务。`loa_` 由实例管理员创建与吊销，审计记录 `ai_agent_token.create` / `ai_agent_token.revoke`，不含明文。Agent 端口每次请求直接查库，不缓存鉴权结果；吊销提交后所有副本的下一次鉴权立即生效，无需 Redis。
 
 ## 已拒绝的方案
 

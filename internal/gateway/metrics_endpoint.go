@@ -669,6 +669,8 @@ func isAdminAPIPath(requestPath string) bool {
 	return strings.HasPrefix(requestPath, "/api/users") ||
 		strings.HasPrefix(requestPath, "/api/projects") ||
 		strings.HasPrefix(requestPath, "/api/audit") ||
+		strings.HasPrefix(requestPath, "/api/ai/agent-tokens") ||
+		strings.HasPrefix(requestPath, "/api/ai/agents") ||
 		strings.HasPrefix(requestPath, "/api/ai/settings") ||
 		strings.HasPrefix(requestPath, "/api/ai/test") ||
 		strings.HasPrefix(requestPath, "/api/system/error-inbox")
@@ -679,6 +681,8 @@ func surfaceForRoute(routePath string, policy routePolicy) selfmetrics.Surface {
 		return selfmetrics.SurfaceMetrics
 	}
 	switch policy.auth {
+	case authAgentToken:
+		return selfmetrics.SurfaceAdmin
 	case authProjectToken, authUploadToken:
 		return selfmetrics.SurfaceIngest
 	case authPublic:

@@ -155,6 +155,8 @@ type Config struct {
 	InstanceID              string
 	Tokens                  TokenStore
 	UploadTokens            UploadTokenStore
+	AIAgentTokens           AIAgentTokenAuthStore
+	AIAgentAdmin            AIAgentAdminStore
 	AuthInvalidator         state.AuthInvalidator
 	Store                   ManagementStore
 	Account                 account.Behavior
@@ -259,6 +261,7 @@ type Config struct {
 type gatewaySecurity struct {
 	auth                     *Authenticator
 	uploadAuth               *Authenticator
+	agentAuth                *AgentAuthenticator
 	userAuth                 *userAuthCache
 	authInvalidator          state.AuthInvalidator
 	invalidatorWG            sync.WaitGroup
@@ -285,6 +288,7 @@ type gatewayLifecycle struct {
 }
 
 type domainStores struct {
+	aiAgentAdmin                 AIAgentAdminStore
 	store                        ManagementStore
 	management                   *management.Manager
 	alerts                       *alert.Service
@@ -529,6 +533,7 @@ func New(cfg Config) *Gateway {
 		gatewaySecurity: gatewaySecurity{
 			auth:                     auth,
 			uploadAuth:               uploadAuth,
+			agentAuth:                newAgentAuthenticator(cfg.AIAgentTokens),
 			userAuth:                 userAuth,
 			authInvalidator:          cfg.AuthInvalidator,
 			account:                  cfg.Account,
@@ -548,6 +553,7 @@ func New(cfg Config) *Gateway {
 			authSubCancel:  authSubCancel,
 		},
 		domainStores: domainStores{
+			aiAgentAdmin:            cfg.AIAgentAdmin,
 			store:                   cfg.Store,
 			management:              cfg.Management,
 			alerts:                  cfg.Alerts,
@@ -1056,6 +1062,34 @@ func (g *Gateway) registerTelemetryRoutes() {
 func (g *Gateway) registerSessionAPI() {
 	g.route(fiber.MethodGet, "/api/ai/status", routePolicy{auth: authUser}, g.aiStatus)
 	g.route(fiber.MethodPost, "/api/ai/test", routePolicy{auth: authUser, role: roleAdmin, csrf: true}, g.aiTest)
+	g.route(
+		fiber.MethodGet,
+		"/api/ai/agent-tokens",
+		routePolicy{auth: authUser, role: roleAdmin},
+		g.requireAIAgentAdminStore,
+		g.listAIAgentTokens,
+	)
+	g.route(
+		fiber.MethodPost,
+		"/api/ai/agent-tokens",
+		routePolicy{auth: authUser, role: roleAdmin, csrf: true},
+		g.requireAIAgentAdminStore,
+		g.createAIAgentToken,
+	)
+	g.route(
+		fiber.MethodDelete,
+		"/api/ai/agent-tokens/:tokenID",
+		routePolicy{auth: authUser, role: roleAdmin, csrf: true},
+		g.requireAIAgentAdminStore,
+		g.revokeAIAgentToken,
+	)
+	g.route(
+		fiber.MethodGet,
+		"/api/ai/agents",
+		routePolicy{auth: authUser, role: roleAdmin},
+		g.requireAIAgentAdminStore,
+		g.listAIAgents,
+	)
 	g.route(fiber.MethodGet, "/api/ai/settings", routePolicy{auth: authUser, role: roleAdmin}, g.aiSettingsGet)
 	g.route(
 		fiber.MethodPut,

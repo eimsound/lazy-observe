@@ -22,6 +22,7 @@ const (
 	bearerNone bearerKind = iota
 	bearerUserToken
 	bearerUploadToken
+	bearerAgentToken
 	bearerProjectToken
 	bearerOther
 )
@@ -43,6 +44,8 @@ func classifyBearer(c fiber.Ctx) bearerCred {
 		return bearerCred{kind: bearerUserToken, token: token}
 	case strings.HasPrefix(token, meta.SourceMapUploadTokenPrefix):
 		return bearerCred{kind: bearerUploadToken, token: token}
+	case strings.HasPrefix(token, meta.AIAgentTokenPrefix):
+		return bearerCred{kind: bearerAgentToken, token: token}
 	case strings.HasPrefix(token, "lo_"):
 		return bearerCred{kind: bearerProjectToken, token: token}
 	default:
@@ -69,6 +72,7 @@ const (
 	authPublic authMode = iota
 	authProjectToken
 	authUploadToken
+	authAgentToken
 	authMetricsScrapeToken
 	authSessionOnly
 	authUser
@@ -150,8 +154,7 @@ func validateRoutePolicy(method, routePath string, p routePolicy) {
 	if p.allowWhenMustChange && !p.auth.isUserBearing() {
 		panic(fmt.Sprintf("gateway: route %s %s sets allowWhenMustChange without user auth", method, routePath))
 	}
-	if p.projectScope &&
-		(p.auth == authPublic || p.auth == authProjectToken || p.auth == authUploadToken || p.auth == authMetricsScrapeToken) {
+	if p.projectScope && !p.auth.isUserBearing() {
 		panic(fmt.Sprintf("gateway: route %s %s sets projectScope with incompatible auth mode", method, routePath))
 	}
 	if p.projectScope && p.projectIDParam {
@@ -265,6 +268,8 @@ func (g *Gateway) policyMiddleware(policy routePolicy) fiber.Handler {
 		switch policy.auth {
 		case authProjectToken:
 			return g.authenticateAndLimitIngest(c, policy)
+		case authAgentToken:
+			return g.agentAuth.Middleware(c)
 		case authUploadToken:
 			return g.uploadAuth.UploadMiddleware(c)
 		case authMetricsScrapeToken:
@@ -504,12 +509,29 @@ func roleSatisfies(actual string, required routeRole) bool {
 }
 
 func rejectNonQueryBearer(c fiber.Ctx, cred bearerCred) error {
-	if cred.kind == bearerUploadToken {
+	switch cred.kind {
+	case bearerAgentToken:
+		_ = agentOnlyToken(c)
+	case bearerUploadToken:
 		_ = uploadOnlyToken(c)
-		return errResponseWritten
+	default:
+		_ = ingestOnlyToken(c)
 	}
-	_ = ingestOnlyToken(c)
 	return errResponseWritten
+}
+
+func agentOnlyToken(c fiber.Ctx) error {
+	return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+		"code":  "agent_only_token",
+		"error": "agent tokens can only access the Issue AI agent port",
+	})
+}
+
+func agentTokenRequired(c fiber.Ctx) error {
+	return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+		"code":  "agent_token_required",
+		"error": "Issue AI agent port requires an agent token (loa_...); create one in AI settings",
+	})
 }
 
 // ingestOnlyToken rejects a project API token on a read route. Project tokens

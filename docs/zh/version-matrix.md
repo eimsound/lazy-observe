@@ -109,6 +109,19 @@
 
 `POST /api/ai/test` 由网关使用已保存并启用的 Issue AI 思考、输出上限和超时设置，同步发起一次非流式请求。输出上限为空时，Anthropic 使用 `max_tokens: 16384`，OpenAI、DeepSeek 和 Ollama 省略输出上限。成功响应含 `executed_from: "gateway"`、`latency_ms`、`model`、`echo` 和 `finish_reason`，有请求 ID 时还会返回 `provider_request_id`。AI 关闭时返回 HTTP 409。供应商调用失败时返回 HTTP 502、诊断类别 `kind` 和 `executed_from`，不回显供应商错误原文或凭据，不回滚设置或禁用 AI。
 
+#### Issue AI Agent 凭据与注册表
+
+以下端点仅限实例管理员。启用 CSRF 防护时，使用会话创建或吊销令牌还需通过 CSRF 校验。
+
+| 端点 | 结果 |
+| --- | --- |
+| `POST /api/ai/agent-tokens` | 发送 `{"name":"runner"}`，名称非空且最多 128 个字符。`201` 响应在元数据之外仅此一次通过 `value` 返回明文。 |
+| `GET /api/ai/agent-tokens` | 列出令牌前缀、创建者、最近使用和吊销时间等元数据。 |
+| `DELETE /api/ai/agent-tokens/:tokenID` | 按数字 ID 吊销，返回 `204`。重复吊销保留首次吊销时间。 |
+| `GET /api/ai/agents` | 按最近心跳从新到旧列出已注册的 Agent。按数据库时钟计算，最近一次心跳距今不超过 90 秒时 `alive` 为真。 |
+
+`loa_` 仅供 Issue AI Agent 端口使用。摄取、Source Map 上传、查询及管理 API 会返回 `403 agent_only_token`。Agent 端口对 `lo_`、`los_` 和 `lou_` 返回 `403 agent_token_required`，对缺失、无效、已吊销的凭据或仅带会话的请求返回 `401`。每次鉴权直接查库，吊销提交后所有副本在下一次鉴权时立即生效，无需 Redis。本版本尚未开放 Agent 执行任务的 HTTP 端点。
+
 #### 告警通知载荷
 
 当服务端配置了 `external_url`（`LO_EXTERNAL_URL`）时，出站告警通知会在发送阶段派生绝对控制台链接（未配置 `external_url` 时省略所有链接字段，载荷与既有 **v0** 完全一致；新增可选字段向后兼容，协议版本保持 **v0**）：
@@ -134,7 +147,7 @@ http(s)://<host>/p/<project-slug>@<token>[/]
 
 项目 API Token 只能摄取：SDK DSN 里的 Token 只用于第 2.1 节列出的摄取端点。所有读路由（含 `/mcp`、`/api/system/info`）收到项目 Token 时返回 `403`，响应体 `code` 为 `ingest_only_token`；读操作只接受会话 Cookie（新签发会话令牌使用 `lss_...` 前缀，与 `los_...` 上传令牌隔离，存量会话按摘要平滑兼容），或用户 API Token（`lou_...`）加 `X-LO-Project` 请求头（以及 `/api/projects/:id*` 路径参数）。
 
-全局账号角色收口为 `admin` 与 `user` 两档。所有项目（包括 `default` 与受保护的自观测项目 `lazy-observe`）对 `user` 均采用显式授权：须由管理员通过 `/api/projects/:id/members/:userID` 分配项目级 `member` 或 `viewer`。请求目标项目不存在返回 `404 project_not_found`，无权限访问返回 `403 project_forbidden`（绝不返回 `401`）；`GET /api/system/info` 在已登录且无项目权限时仍可读。用户 API Token（`lou_...`）默认 `project_scope: "all_accessible"`，创建时（`POST /api/auth/tokens`）可选设置为 `project_scope: "selected_projects"` 与 `project_ids`；实际生效始终取用户当前可访问项目与 `project_ids` 的交集（含全局 `admin` 持有的范围限定 Token），当绑定项目全部被删除时严格降为 0 个可访问项目（fail-closed）。此外，`selected_projects` 作用域的 `lou_` Token 即使归属全局 `admin`，在全局管理员端点（包括 `/api/users*`、`/api/audit`、`/api/ai/settings`、`POST /api/ai/test`、`POST /api/projects`、`/api/system/error-inbox` 以及 `/metrics`）上也会被拒绝（返回 `403` 与 `code: project_forbidden`）。
+全局账号角色收口为 `admin` 与 `user` 两档。所有项目（包括 `default` 与受保护的自观测项目 `lazy-observe`）对 `user` 均采用显式授权：须由管理员通过 `/api/projects/:id/members/:userID` 分配项目级 `member` 或 `viewer`。请求目标项目不存在返回 `404 project_not_found`，无权限访问返回 `403 project_forbidden`（绝不返回 `401`）；`GET /api/system/info` 在已登录且无项目权限时仍可读。用户 API Token（`lou_...`）默认 `project_scope: "all_accessible"`，创建时（`POST /api/auth/tokens`）可选设置为 `project_scope: "selected_projects"` 与 `project_ids`；实际生效始终取用户当前可访问项目与 `project_ids` 的交集（含全局 `admin` 持有的范围限定 Token），当绑定项目全部被删除时严格降为 0 个可访问项目（fail-closed）。此外，`selected_projects` 作用域的 `lou_` Token 即使归属全局 `admin`，在全局管理员端点（包括 `/api/users*`、`/api/audit`、`/api/ai/settings`、`/api/ai/agent-tokens*`、`/api/ai/agents`、`POST /api/ai/test`、`POST /api/projects`、`/api/system/error-inbox` 以及 `/metrics`）上也会被拒绝（返回 `403` 与 `code: project_forbidden`）。
 
 Source Map 上传使用独立的项目级保密凭据 Source Map 上传 Token（`los_...`）。DSN 形状不变（`http(s)://<host>/p/<project-slug>@<los_...>[/]`），bundler-plugin 与 `lazy-observe-sourcemaps` CLI 照常解析 DSN，只是其中放的是上传 Token；它只放进 CI secret，不下发给浏览器。admin（全局角色，与项目 API Token 的管理权限相同）在 Web UI“系统 → 项目 → 管理令牌”创建与吊销（`GET|POST /api/projects/:id/source-map-upload-tokens`、`DELETE /api/projects/:id/source-map-upload-tokens/:tokenID`，均需 admin；值只在创建响应里返回一次，创建与吊销写审计 `source_map_upload_token.create` / `source_map_upload_token.revoke`）。鉴权规则如下：
 
