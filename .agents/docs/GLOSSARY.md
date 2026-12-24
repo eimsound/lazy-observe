@@ -26,7 +26,7 @@ _避免使用_：Issue AI 协调器（旧称）、Issue AI Agent、AI Provider
 _避免使用_：Issue AI 请求 Worker（旧称）、Issue AI 协调器、AI Provider
 
 **Agent 端口（Agent port）**：
-平台侧向 Issue AI Agent 暴露的唯一接口：注册与心跳、领取、开始尝试、追加流事件、续租、完成尝试、释放。内嵌 Agent 在进程内调用，外置 Agent 经其 HTTP 绑定调用。
+平台侧向 Issue AI Agent 暴露的唯一接口：注册与心跳、领取、开始尝试、续租、完成尝试、释放。内嵌 Agent 在进程内调用，外置 Agent 经其 HTTP 绑定调用。
 _避免使用_：内部 API、Worker 协议
 
 **Agent Token**：
