@@ -21,7 +21,6 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/inhibitionrule"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issue"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattempt"
-	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattemptevent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaicontextsnapshot"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijob"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijobrequest"
@@ -67,7 +66,6 @@ const (
 	TypeInhibitionRule         = "InhibitionRule"
 	TypeIssue                  = "Issue"
 	TypeIssueAIAttempt         = "IssueAIAttempt"
-	TypeIssueAIAttemptEvent    = "IssueAIAttemptEvent"
 	TypeIssueAIContextSnapshot = "IssueAIContextSnapshot"
 	TypeIssueAIJob             = "IssueAIJob"
 	TypeIssueAIJobRequest      = "IssueAIJobRequest"
@@ -9062,16 +9060,12 @@ type IssueAIAttemptMutation struct {
 	provider_request_id        *string
 	finish_reason              *string
 	parse_error                *string
-	events_incomplete          *bool
 	started_at                 *time.Time
 	finished_at                *time.Time
 	next_retry_at              *time.Time
 	clearedFields              map[string]struct{}
 	job                        *int
 	clearedjob                 bool
-	events                     map[int64]struct{}
-	removedevents              map[int64]struct{}
-	clearedevents              bool
 	done                       bool
 	oldValue                   func(context.Context) (*IssueAIAttempt, error)
 	predicates                 []predicate.IssueAIAttempt
@@ -10790,42 +10784,6 @@ func (m *IssueAIAttemptMutation) ResetParseError() {
 	delete(m.clearedFields, issueaiattempt.FieldParseError)
 }
 
-// SetEventsIncomplete sets the "events_incomplete" field.
-func (m *IssueAIAttemptMutation) SetEventsIncomplete(b bool) {
-	m.events_incomplete = &b
-}
-
-// EventsIncomplete returns the value of the "events_incomplete" field in the mutation.
-func (m *IssueAIAttemptMutation) EventsIncomplete() (r bool, exists bool) {
-	v := m.events_incomplete
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldEventsIncomplete returns the old "events_incomplete" field's value of the IssueAIAttempt entity.
-// If the IssueAIAttempt object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *IssueAIAttemptMutation) OldEventsIncomplete(ctx context.Context) (v bool, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldEventsIncomplete is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldEventsIncomplete requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldEventsIncomplete: %w", err)
-	}
-	return oldValue.EventsIncomplete, nil
-}
-
-// ResetEventsIncomplete resets all changes to the "events_incomplete" field.
-func (m *IssueAIAttemptMutation) ResetEventsIncomplete() {
-	m.events_incomplete = nil
-}
-
 // SetStartedAt sets the "started_at" field.
 func (m *IssueAIAttemptMutation) SetStartedAt(t time.Time) {
 	m.started_at = &t
@@ -10987,60 +10945,6 @@ func (m *IssueAIAttemptMutation) ResetJob() {
 	m.clearedjob = false
 }
 
-// AddEventIDs adds the "events" edge to the IssueAIAttemptEvent entity by ids.
-func (m *IssueAIAttemptMutation) AddEventIDs(ids ...int64) {
-	if m.events == nil {
-		m.events = make(map[int64]struct{})
-	}
-	for i := range ids {
-		m.events[ids[i]] = struct{}{}
-	}
-}
-
-// ClearEvents clears the "events" edge to the IssueAIAttemptEvent entity.
-func (m *IssueAIAttemptMutation) ClearEvents() {
-	m.clearedevents = true
-}
-
-// EventsCleared reports if the "events" edge to the IssueAIAttemptEvent entity was cleared.
-func (m *IssueAIAttemptMutation) EventsCleared() bool {
-	return m.clearedevents
-}
-
-// RemoveEventIDs removes the "events" edge to the IssueAIAttemptEvent entity by IDs.
-func (m *IssueAIAttemptMutation) RemoveEventIDs(ids ...int64) {
-	if m.removedevents == nil {
-		m.removedevents = make(map[int64]struct{})
-	}
-	for i := range ids {
-		delete(m.events, ids[i])
-		m.removedevents[ids[i]] = struct{}{}
-	}
-}
-
-// RemovedEvents returns the removed IDs of the "events" edge to the IssueAIAttemptEvent entity.
-func (m *IssueAIAttemptMutation) RemovedEventsIDs() (ids []int64) {
-	for id := range m.removedevents {
-		ids = append(ids, id)
-	}
-	return
-}
-
-// EventsIDs returns the "events" edge IDs in the mutation.
-func (m *IssueAIAttemptMutation) EventsIDs() (ids []int64) {
-	for id := range m.events {
-		ids = append(ids, id)
-	}
-	return
-}
-
-// ResetEvents resets all changes to the "events" edge.
-func (m *IssueAIAttemptMutation) ResetEvents() {
-	m.events = nil
-	m.clearedevents = false
-	m.removedevents = nil
-}
-
 // Where appends a list predicates to the IssueAIAttemptMutation builder.
 func (m *IssueAIAttemptMutation) Where(ps ...predicate.IssueAIAttempt) {
 	m.predicates = append(m.predicates, ps...)
@@ -11075,7 +10979,7 @@ func (m *IssueAIAttemptMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *IssueAIAttemptMutation) Fields() []string {
-	fields := make([]string, 0, 35)
+	fields := make([]string, 0, 34)
 	if m.job != nil {
 		fields = append(fields, issueaiattempt.FieldJobID)
 	}
@@ -11169,9 +11073,6 @@ func (m *IssueAIAttemptMutation) Fields() []string {
 	if m.parse_error != nil {
 		fields = append(fields, issueaiattempt.FieldParseError)
 	}
-	if m.events_incomplete != nil {
-		fields = append(fields, issueaiattempt.FieldEventsIncomplete)
-	}
 	if m.started_at != nil {
 		fields = append(fields, issueaiattempt.FieldStartedAt)
 	}
@@ -11251,8 +11152,6 @@ func (m *IssueAIAttemptMutation) Field(name string) (ent.Value, bool) {
 		return m.FinishReason()
 	case issueaiattempt.FieldParseError:
 		return m.ParseError()
-	case issueaiattempt.FieldEventsIncomplete:
-		return m.EventsIncomplete()
 	case issueaiattempt.FieldStartedAt:
 		return m.StartedAt()
 	case issueaiattempt.FieldFinishedAt:
@@ -11330,8 +11229,6 @@ func (m *IssueAIAttemptMutation) OldField(ctx context.Context, name string) (ent
 		return m.OldFinishReason(ctx)
 	case issueaiattempt.FieldParseError:
 		return m.OldParseError(ctx)
-	case issueaiattempt.FieldEventsIncomplete:
-		return m.OldEventsIncomplete(ctx)
 	case issueaiattempt.FieldStartedAt:
 		return m.OldStartedAt(ctx)
 	case issueaiattempt.FieldFinishedAt:
@@ -11563,13 +11460,6 @@ func (m *IssueAIAttemptMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetParseError(v)
-		return nil
-	case issueaiattempt.FieldEventsIncomplete:
-		v, ok := value.(bool)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetEventsIncomplete(v)
 		return nil
 	case issueaiattempt.FieldStartedAt:
 		v, ok := value.(time.Time)
@@ -11998,9 +11888,6 @@ func (m *IssueAIAttemptMutation) ResetField(name string) error {
 	case issueaiattempt.FieldParseError:
 		m.ResetParseError()
 		return nil
-	case issueaiattempt.FieldEventsIncomplete:
-		m.ResetEventsIncomplete()
-		return nil
 	case issueaiattempt.FieldStartedAt:
 		m.ResetStartedAt()
 		return nil
@@ -12016,12 +11903,9 @@ func (m *IssueAIAttemptMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *IssueAIAttemptMutation) AddedEdges() []string {
-	edges := make([]string, 0, 2)
+	edges := make([]string, 0, 1)
 	if m.job != nil {
 		edges = append(edges, issueaiattempt.EdgeJob)
-	}
-	if m.events != nil {
-		edges = append(edges, issueaiattempt.EdgeEvents)
 	}
 	return edges
 }
@@ -12034,47 +11918,27 @@ func (m *IssueAIAttemptMutation) AddedIDs(name string) []ent.Value {
 		if id := m.job; id != nil {
 			return []ent.Value{*id}
 		}
-	case issueaiattempt.EdgeEvents:
-		ids := make([]ent.Value, 0, len(m.events))
-		for id := range m.events {
-			ids = append(ids, id)
-		}
-		return ids
 	}
 	return nil
 }
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *IssueAIAttemptMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 2)
-	if m.removedevents != nil {
-		edges = append(edges, issueaiattempt.EdgeEvents)
-	}
+	edges := make([]string, 0, 1)
 	return edges
 }
 
 // RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
 // the given name in this mutation.
 func (m *IssueAIAttemptMutation) RemovedIDs(name string) []ent.Value {
-	switch name {
-	case issueaiattempt.EdgeEvents:
-		ids := make([]ent.Value, 0, len(m.removedevents))
-		for id := range m.removedevents {
-			ids = append(ids, id)
-		}
-		return ids
-	}
 	return nil
 }
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *IssueAIAttemptMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 2)
+	edges := make([]string, 0, 1)
 	if m.clearedjob {
 		edges = append(edges, issueaiattempt.EdgeJob)
-	}
-	if m.clearedevents {
-		edges = append(edges, issueaiattempt.EdgeEvents)
 	}
 	return edges
 }
@@ -12085,8 +11949,6 @@ func (m *IssueAIAttemptMutation) EdgeCleared(name string) bool {
 	switch name {
 	case issueaiattempt.EdgeJob:
 		return m.clearedjob
-	case issueaiattempt.EdgeEvents:
-		return m.clearedevents
 	}
 	return false
 }
@@ -12109,649 +11971,8 @@ func (m *IssueAIAttemptMutation) ResetEdge(name string) error {
 	case issueaiattempt.EdgeJob:
 		m.ResetJob()
 		return nil
-	case issueaiattempt.EdgeEvents:
-		m.ResetEvents()
-		return nil
 	}
 	return fmt.Errorf("unknown IssueAIAttempt edge %s", name)
-}
-
-// IssueAIAttemptEventMutation represents an operation that mutates the IssueAIAttemptEvent nodes in the graph.
-type IssueAIAttemptEventMutation struct {
-	config
-	op             Op
-	typ            string
-	id             *int64
-	seq            *int
-	addseq         *int
-	kind           *issueaiattemptevent.Kind
-	data           *string
-	created_at     *time.Time
-	clearedFields  map[string]struct{}
-	attempt        *int
-	clearedattempt bool
-	done           bool
-	oldValue       func(context.Context) (*IssueAIAttemptEvent, error)
-	predicates     []predicate.IssueAIAttemptEvent
-}
-
-var _ ent.Mutation = (*IssueAIAttemptEventMutation)(nil)
-
-// issueaiattempteventOption allows management of the mutation configuration using functional options.
-type issueaiattempteventOption func(*IssueAIAttemptEventMutation)
-
-// newIssueAIAttemptEventMutation creates new mutation for the IssueAIAttemptEvent entity.
-func newIssueAIAttemptEventMutation(c config, op Op, opts ...issueaiattempteventOption) *IssueAIAttemptEventMutation {
-	m := &IssueAIAttemptEventMutation{
-		config:        c,
-		op:            op,
-		typ:           TypeIssueAIAttemptEvent,
-		clearedFields: make(map[string]struct{}),
-	}
-	for _, opt := range opts {
-		opt(m)
-	}
-	return m
-}
-
-// withIssueAIAttemptEventID sets the ID field of the mutation.
-func withIssueAIAttemptEventID(id int64) issueaiattempteventOption {
-	return func(m *IssueAIAttemptEventMutation) {
-		var (
-			err   error
-			once  sync.Once
-			value *IssueAIAttemptEvent
-		)
-		m.oldValue = func(ctx context.Context) (*IssueAIAttemptEvent, error) {
-			once.Do(func() {
-				if m.done {
-					err = errors.New("querying old values post mutation is not allowed")
-				} else {
-					value, err = m.Client().IssueAIAttemptEvent.Get(ctx, id)
-				}
-			})
-			return value, err
-		}
-		m.id = &id
-	}
-}
-
-// withIssueAIAttemptEvent sets the old IssueAIAttemptEvent of the mutation.
-func withIssueAIAttemptEvent(node *IssueAIAttemptEvent) issueaiattempteventOption {
-	return func(m *IssueAIAttemptEventMutation) {
-		m.oldValue = func(context.Context) (*IssueAIAttemptEvent, error) {
-			return node, nil
-		}
-		m.id = &node.ID
-	}
-}
-
-// Client returns a new `ent.Client` from the mutation. If the mutation was
-// executed in a transaction (ent.Tx), a transactional client is returned.
-func (m IssueAIAttemptEventMutation) Client() *Client {
-	client := &Client{config: m.config}
-	client.init()
-	return client
-}
-
-// Tx returns an `ent.Tx` for mutations that were executed in transactions;
-// it returns an error otherwise.
-func (m IssueAIAttemptEventMutation) Tx() (*Tx, error) {
-	if _, ok := m.driver.(*txDriver); !ok {
-		return nil, errors.New("ent: mutation is not running in a transaction")
-	}
-	tx := &Tx{config: m.config}
-	tx.init()
-	return tx, nil
-}
-
-// SetID sets the value of the id field. Note that this
-// operation is only accepted on creation of IssueAIAttemptEvent entities.
-func (m *IssueAIAttemptEventMutation) SetID(id int64) {
-	m.id = &id
-}
-
-// ID returns the ID value in the mutation. Note that the ID is only available
-// if it was provided to the builder or after it was returned from the database.
-func (m *IssueAIAttemptEventMutation) ID() (id int64, exists bool) {
-	if m.id == nil {
-		return
-	}
-	return *m.id, true
-}
-
-// IDs queries the database and returns the entity ids that match the mutation's predicate.
-// That means, if the mutation is applied within a transaction with an isolation level such
-// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
-// or updated by the mutation.
-func (m *IssueAIAttemptEventMutation) IDs(ctx context.Context) ([]int64, error) {
-	switch {
-	case m.op.Is(OpUpdateOne | OpDeleteOne):
-		id, exists := m.ID()
-		if exists {
-			return []int64{id}, nil
-		}
-		fallthrough
-	case m.op.Is(OpUpdate | OpDelete):
-		return m.Client().IssueAIAttemptEvent.Query().Where(m.predicates...).IDs(ctx)
-	default:
-		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
-	}
-}
-
-// SetAttemptID sets the "attempt_id" field.
-func (m *IssueAIAttemptEventMutation) SetAttemptID(i int) {
-	m.attempt = &i
-}
-
-// AttemptID returns the value of the "attempt_id" field in the mutation.
-func (m *IssueAIAttemptEventMutation) AttemptID() (r int, exists bool) {
-	v := m.attempt
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldAttemptID returns the old "attempt_id" field's value of the IssueAIAttemptEvent entity.
-// If the IssueAIAttemptEvent object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *IssueAIAttemptEventMutation) OldAttemptID(ctx context.Context) (v int, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldAttemptID is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldAttemptID requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldAttemptID: %w", err)
-	}
-	return oldValue.AttemptID, nil
-}
-
-// ResetAttemptID resets all changes to the "attempt_id" field.
-func (m *IssueAIAttemptEventMutation) ResetAttemptID() {
-	m.attempt = nil
-}
-
-// SetSeq sets the "seq" field.
-func (m *IssueAIAttemptEventMutation) SetSeq(i int) {
-	m.seq = &i
-	m.addseq = nil
-}
-
-// Seq returns the value of the "seq" field in the mutation.
-func (m *IssueAIAttemptEventMutation) Seq() (r int, exists bool) {
-	v := m.seq
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldSeq returns the old "seq" field's value of the IssueAIAttemptEvent entity.
-// If the IssueAIAttemptEvent object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *IssueAIAttemptEventMutation) OldSeq(ctx context.Context) (v int, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldSeq is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldSeq requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldSeq: %w", err)
-	}
-	return oldValue.Seq, nil
-}
-
-// AddSeq adds i to the "seq" field.
-func (m *IssueAIAttemptEventMutation) AddSeq(i int) {
-	if m.addseq != nil {
-		*m.addseq += i
-	} else {
-		m.addseq = &i
-	}
-}
-
-// AddedSeq returns the value that was added to the "seq" field in this mutation.
-func (m *IssueAIAttemptEventMutation) AddedSeq() (r int, exists bool) {
-	v := m.addseq
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// ResetSeq resets all changes to the "seq" field.
-func (m *IssueAIAttemptEventMutation) ResetSeq() {
-	m.seq = nil
-	m.addseq = nil
-}
-
-// SetKind sets the "kind" field.
-func (m *IssueAIAttemptEventMutation) SetKind(i issueaiattemptevent.Kind) {
-	m.kind = &i
-}
-
-// Kind returns the value of the "kind" field in the mutation.
-func (m *IssueAIAttemptEventMutation) Kind() (r issueaiattemptevent.Kind, exists bool) {
-	v := m.kind
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldKind returns the old "kind" field's value of the IssueAIAttemptEvent entity.
-// If the IssueAIAttemptEvent object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *IssueAIAttemptEventMutation) OldKind(ctx context.Context) (v issueaiattemptevent.Kind, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldKind is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldKind requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldKind: %w", err)
-	}
-	return oldValue.Kind, nil
-}
-
-// ResetKind resets all changes to the "kind" field.
-func (m *IssueAIAttemptEventMutation) ResetKind() {
-	m.kind = nil
-}
-
-// SetData sets the "data" field.
-func (m *IssueAIAttemptEventMutation) SetData(s string) {
-	m.data = &s
-}
-
-// Data returns the value of the "data" field in the mutation.
-func (m *IssueAIAttemptEventMutation) Data() (r string, exists bool) {
-	v := m.data
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldData returns the old "data" field's value of the IssueAIAttemptEvent entity.
-// If the IssueAIAttemptEvent object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *IssueAIAttemptEventMutation) OldData(ctx context.Context) (v string, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldData is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldData requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldData: %w", err)
-	}
-	return oldValue.Data, nil
-}
-
-// ResetData resets all changes to the "data" field.
-func (m *IssueAIAttemptEventMutation) ResetData() {
-	m.data = nil
-}
-
-// SetCreatedAt sets the "created_at" field.
-func (m *IssueAIAttemptEventMutation) SetCreatedAt(t time.Time) {
-	m.created_at = &t
-}
-
-// CreatedAt returns the value of the "created_at" field in the mutation.
-func (m *IssueAIAttemptEventMutation) CreatedAt() (r time.Time, exists bool) {
-	v := m.created_at
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldCreatedAt returns the old "created_at" field's value of the IssueAIAttemptEvent entity.
-// If the IssueAIAttemptEvent object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *IssueAIAttemptEventMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
-	}
-	return oldValue.CreatedAt, nil
-}
-
-// ResetCreatedAt resets all changes to the "created_at" field.
-func (m *IssueAIAttemptEventMutation) ResetCreatedAt() {
-	m.created_at = nil
-}
-
-// ClearAttempt clears the "attempt" edge to the IssueAIAttempt entity.
-func (m *IssueAIAttemptEventMutation) ClearAttempt() {
-	m.clearedattempt = true
-	m.clearedFields[issueaiattemptevent.FieldAttemptID] = struct{}{}
-}
-
-// AttemptCleared reports if the "attempt" edge to the IssueAIAttempt entity was cleared.
-func (m *IssueAIAttemptEventMutation) AttemptCleared() bool {
-	return m.clearedattempt
-}
-
-// AttemptIDs returns the "attempt" edge IDs in the mutation.
-// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
-// AttemptID instead. It exists only for internal usage by the builders.
-func (m *IssueAIAttemptEventMutation) AttemptIDs() (ids []int) {
-	if id := m.attempt; id != nil {
-		ids = append(ids, *id)
-	}
-	return
-}
-
-// ResetAttempt resets all changes to the "attempt" edge.
-func (m *IssueAIAttemptEventMutation) ResetAttempt() {
-	m.attempt = nil
-	m.clearedattempt = false
-}
-
-// Where appends a list predicates to the IssueAIAttemptEventMutation builder.
-func (m *IssueAIAttemptEventMutation) Where(ps ...predicate.IssueAIAttemptEvent) {
-	m.predicates = append(m.predicates, ps...)
-}
-
-// WhereP appends storage-level predicates to the IssueAIAttemptEventMutation builder. Using this method,
-// users can use type-assertion to append predicates that do not depend on any generated package.
-func (m *IssueAIAttemptEventMutation) WhereP(ps ...func(*sql.Selector)) {
-	p := make([]predicate.IssueAIAttemptEvent, len(ps))
-	for i := range ps {
-		p[i] = ps[i]
-	}
-	m.Where(p...)
-}
-
-// Op returns the operation name.
-func (m *IssueAIAttemptEventMutation) Op() Op {
-	return m.op
-}
-
-// SetOp allows setting the mutation operation.
-func (m *IssueAIAttemptEventMutation) SetOp(op Op) {
-	m.op = op
-}
-
-// Type returns the node type of this mutation (IssueAIAttemptEvent).
-func (m *IssueAIAttemptEventMutation) Type() string {
-	return m.typ
-}
-
-// Fields returns all fields that were changed during this mutation. Note that in
-// order to get all numeric fields that were incremented/decremented, call
-// AddedFields().
-func (m *IssueAIAttemptEventMutation) Fields() []string {
-	fields := make([]string, 0, 5)
-	if m.attempt != nil {
-		fields = append(fields, issueaiattemptevent.FieldAttemptID)
-	}
-	if m.seq != nil {
-		fields = append(fields, issueaiattemptevent.FieldSeq)
-	}
-	if m.kind != nil {
-		fields = append(fields, issueaiattemptevent.FieldKind)
-	}
-	if m.data != nil {
-		fields = append(fields, issueaiattemptevent.FieldData)
-	}
-	if m.created_at != nil {
-		fields = append(fields, issueaiattemptevent.FieldCreatedAt)
-	}
-	return fields
-}
-
-// Field returns the value of a field with the given name. The second boolean
-// return value indicates that this field was not set, or was not defined in the
-// schema.
-func (m *IssueAIAttemptEventMutation) Field(name string) (ent.Value, bool) {
-	switch name {
-	case issueaiattemptevent.FieldAttemptID:
-		return m.AttemptID()
-	case issueaiattemptevent.FieldSeq:
-		return m.Seq()
-	case issueaiattemptevent.FieldKind:
-		return m.Kind()
-	case issueaiattemptevent.FieldData:
-		return m.Data()
-	case issueaiattemptevent.FieldCreatedAt:
-		return m.CreatedAt()
-	}
-	return nil, false
-}
-
-// OldField returns the old value of the field from the database. An error is
-// returned if the mutation operation is not UpdateOne, or the query to the
-// database failed.
-func (m *IssueAIAttemptEventMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
-	switch name {
-	case issueaiattemptevent.FieldAttemptID:
-		return m.OldAttemptID(ctx)
-	case issueaiattemptevent.FieldSeq:
-		return m.OldSeq(ctx)
-	case issueaiattemptevent.FieldKind:
-		return m.OldKind(ctx)
-	case issueaiattemptevent.FieldData:
-		return m.OldData(ctx)
-	case issueaiattemptevent.FieldCreatedAt:
-		return m.OldCreatedAt(ctx)
-	}
-	return nil, fmt.Errorf("unknown IssueAIAttemptEvent field %s", name)
-}
-
-// SetField sets the value of a field with the given name. It returns an error if
-// the field is not defined in the schema, or if the type mismatched the field
-// type.
-func (m *IssueAIAttemptEventMutation) SetField(name string, value ent.Value) error {
-	switch name {
-	case issueaiattemptevent.FieldAttemptID:
-		v, ok := value.(int)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetAttemptID(v)
-		return nil
-	case issueaiattemptevent.FieldSeq:
-		v, ok := value.(int)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetSeq(v)
-		return nil
-	case issueaiattemptevent.FieldKind:
-		v, ok := value.(issueaiattemptevent.Kind)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetKind(v)
-		return nil
-	case issueaiattemptevent.FieldData:
-		v, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetData(v)
-		return nil
-	case issueaiattemptevent.FieldCreatedAt:
-		v, ok := value.(time.Time)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetCreatedAt(v)
-		return nil
-	}
-	return fmt.Errorf("unknown IssueAIAttemptEvent field %s", name)
-}
-
-// AddedFields returns all numeric fields that were incremented/decremented during
-// this mutation.
-func (m *IssueAIAttemptEventMutation) AddedFields() []string {
-	var fields []string
-	if m.addseq != nil {
-		fields = append(fields, issueaiattemptevent.FieldSeq)
-	}
-	return fields
-}
-
-// AddedField returns the numeric value that was incremented/decremented on a field
-// with the given name. The second boolean return value indicates that this field
-// was not set, or was not defined in the schema.
-func (m *IssueAIAttemptEventMutation) AddedField(name string) (ent.Value, bool) {
-	switch name {
-	case issueaiattemptevent.FieldSeq:
-		return m.AddedSeq()
-	}
-	return nil, false
-}
-
-// AddField adds the value to the field with the given name. It returns an error if
-// the field is not defined in the schema, or if the type mismatched the field
-// type.
-func (m *IssueAIAttemptEventMutation) AddField(name string, value ent.Value) error {
-	switch name {
-	case issueaiattemptevent.FieldSeq:
-		v, ok := value.(int)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.AddSeq(v)
-		return nil
-	}
-	return fmt.Errorf("unknown IssueAIAttemptEvent numeric field %s", name)
-}
-
-// ClearedFields returns all nullable fields that were cleared during this
-// mutation.
-func (m *IssueAIAttemptEventMutation) ClearedFields() []string {
-	return nil
-}
-
-// FieldCleared returns a boolean indicating if a field with the given name was
-// cleared in this mutation.
-func (m *IssueAIAttemptEventMutation) FieldCleared(name string) bool {
-	_, ok := m.clearedFields[name]
-	return ok
-}
-
-// ClearField clears the value of the field with the given name. It returns an
-// error if the field is not defined in the schema.
-func (m *IssueAIAttemptEventMutation) ClearField(name string) error {
-	return fmt.Errorf("unknown IssueAIAttemptEvent nullable field %s", name)
-}
-
-// ResetField resets all changes in the mutation for the field with the given name.
-// It returns an error if the field is not defined in the schema.
-func (m *IssueAIAttemptEventMutation) ResetField(name string) error {
-	switch name {
-	case issueaiattemptevent.FieldAttemptID:
-		m.ResetAttemptID()
-		return nil
-	case issueaiattemptevent.FieldSeq:
-		m.ResetSeq()
-		return nil
-	case issueaiattemptevent.FieldKind:
-		m.ResetKind()
-		return nil
-	case issueaiattemptevent.FieldData:
-		m.ResetData()
-		return nil
-	case issueaiattemptevent.FieldCreatedAt:
-		m.ResetCreatedAt()
-		return nil
-	}
-	return fmt.Errorf("unknown IssueAIAttemptEvent field %s", name)
-}
-
-// AddedEdges returns all edge names that were set/added in this mutation.
-func (m *IssueAIAttemptEventMutation) AddedEdges() []string {
-	edges := make([]string, 0, 1)
-	if m.attempt != nil {
-		edges = append(edges, issueaiattemptevent.EdgeAttempt)
-	}
-	return edges
-}
-
-// AddedIDs returns all IDs (to other nodes) that were added for the given edge
-// name in this mutation.
-func (m *IssueAIAttemptEventMutation) AddedIDs(name string) []ent.Value {
-	switch name {
-	case issueaiattemptevent.EdgeAttempt:
-		if id := m.attempt; id != nil {
-			return []ent.Value{*id}
-		}
-	}
-	return nil
-}
-
-// RemovedEdges returns all edge names that were removed in this mutation.
-func (m *IssueAIAttemptEventMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 1)
-	return edges
-}
-
-// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
-// the given name in this mutation.
-func (m *IssueAIAttemptEventMutation) RemovedIDs(name string) []ent.Value {
-	return nil
-}
-
-// ClearedEdges returns all edge names that were cleared in this mutation.
-func (m *IssueAIAttemptEventMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 1)
-	if m.clearedattempt {
-		edges = append(edges, issueaiattemptevent.EdgeAttempt)
-	}
-	return edges
-}
-
-// EdgeCleared returns a boolean which indicates if the edge with the given name
-// was cleared in this mutation.
-func (m *IssueAIAttemptEventMutation) EdgeCleared(name string) bool {
-	switch name {
-	case issueaiattemptevent.EdgeAttempt:
-		return m.clearedattempt
-	}
-	return false
-}
-
-// ClearEdge clears the value of the edge with the given name. It returns an error
-// if that edge is not defined in the schema.
-func (m *IssueAIAttemptEventMutation) ClearEdge(name string) error {
-	switch name {
-	case issueaiattemptevent.EdgeAttempt:
-		m.ClearAttempt()
-		return nil
-	}
-	return fmt.Errorf("unknown IssueAIAttemptEvent unique edge %s", name)
-}
-
-// ResetEdge resets all changes to the edge with the given name in this mutation.
-// It returns an error if the edge is not defined in the schema.
-func (m *IssueAIAttemptEventMutation) ResetEdge(name string) error {
-	switch name {
-	case issueaiattemptevent.EdgeAttempt:
-		m.ResetAttempt()
-		return nil
-	}
-	return fmt.Errorf("unknown IssueAIAttemptEvent edge %s", name)
 }
 
 // IssueAIContextSnapshotMutation represents an operation that mutates the IssueAIContextSnapshot nodes in the graph.

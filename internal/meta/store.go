@@ -817,7 +817,6 @@ func (s *Store) DeleteProject(ctx context.Context, id int) error {
 		`DELETE FROM inhibition_rules WHERE project_id = ?`,
 		`DELETE FROM issue_lifecycle_events WHERE project_id = ?`,
 		`DELETE FROM telemetry_inbox WHERE project_id = ?`,
-		`DELETE FROM issue_ai_attempt_events WHERE attempt_id IN (SELECT a.id FROM issue_ai_attempts a JOIN issue_ai_jobs j ON j.id = a.job_id WHERE j.project_id = ?)`,
 		`DELETE FROM issue_ai_attempts WHERE job_id IN (SELECT id FROM issue_ai_jobs WHERE project_id = ?)`,
 		`DELETE FROM issue_ai_context_snapshots WHERE job_id IN (SELECT id FROM issue_ai_jobs WHERE project_id = ?)`,
 		`DELETE FROM issue_ai_job_requests WHERE project_id = ?`,

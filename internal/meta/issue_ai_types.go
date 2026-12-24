@@ -92,23 +92,6 @@ func AllIssueAIAttemptStatuses() []IssueAIAttemptStatus {
 	}
 }
 
-// IssueAIAttemptEventKind distinguishes reasoning vs content stream chunks.
-type IssueAIAttemptEventKind string
-
-const (
-	IssueAIAttemptEventKindReasoning IssueAIAttemptEventKind = "reasoning"
-	IssueAIAttemptEventKindContent   IssueAIAttemptEventKind = "content"
-)
-
-// AllIssueAIAttemptEventKinds returns the canonical list of valid attempt event
-// kinds.
-func AllIssueAIAttemptEventKinds() []IssueAIAttemptEventKind {
-	return []IssueAIAttemptEventKind{
-		IssueAIAttemptEventKindReasoning,
-		IssueAIAttemptEventKindContent,
-	}
-}
-
 // AIAgentMode identifies whether a registered Issue AI agent runs embedded in
 // the gateway process or as an external process.
 type AIAgentMode string
@@ -137,6 +120,10 @@ const (
 	IssueAITerminalReasonBudgetExhausted    = "budget_exhausted"
 
 	IssueAIErrorClassConfigurationChanged = "configuration_changed"
+
+	// IssueAIAutomaticSettlingDelay gives SDK batches time to export, outer
+	// root spans to finish, and indexes to flush before automatic analysis.
+	IssueAIAutomaticSettlingDelay = 10 * time.Second
 
 	// IssueAIDailyLimitWindow is the 24-hour database-clock sliding window for
 	// per-project automatic Issue AI daily limits (plan: "近 24 小时的自动任务数").
@@ -294,20 +281,9 @@ type IssueAIAttempt struct {
 	ProviderRequestID     *string
 	FinishReason          *string
 	ParseError            *string
-	EventsIncomplete      bool
 	StartedAt             time.Time
 	FinishedAt            *time.Time
 	NextRetryAt           *time.Time
-}
-
-// IssueAIAttemptEvent is one committed stream chunk of an attempt.
-type IssueAIAttemptEvent struct {
-	ID        int64
-	AttemptID int
-	Seq       int
-	Kind      IssueAIAttemptEventKind
-	Data      string
-	CreatedAt time.Time
 }
 
 // CreateIssueAIJobOutcome distinguishes job creation, coalescing, idempotent
@@ -479,35 +455,6 @@ type RecordIssueAIPrepareFailureResult struct {
 	Job     IssueAIJob
 }
 
-type IssueAIAttemptEventInput struct {
-	Seq  int
-	Kind IssueAIAttemptEventKind
-	Data string
-}
-
-type IssueAIAppendEventsOutcome string
-
-const (
-	IssueAIAppendEventsOK             IssueAIAppendEventsOutcome = "ok"
-	IssueAIAppendEventsCancelled      IssueAIAppendEventsOutcome = "cancelled"
-	IssueAIAppendEventsStaleEpoch     IssueAIAppendEventsOutcome = "stale_epoch"
-	IssueAIAppendEventsAttemptSettled IssueAIAppendEventsOutcome = "attempt_settled"
-)
-
-type AppendIssueAIAttemptEventsInput struct {
-	JobID      int
-	AttemptID  int
-	Owner      string
-	ClaimEpoch int64
-	Events     []IssueAIAttemptEventInput
-}
-
-type AppendIssueAIAttemptEventsResult struct {
-	Outcome    IssueAIAppendEventsOutcome
-	Inserted   int
-	Duplicates int
-}
-
 type IssueAIRenewOutcome string
 
 const (
@@ -568,7 +515,6 @@ type CompleteIssueAIAttemptInput struct {
 	ProviderRequestID   *string
 	FinishReason        *string
 	ParseError          *string
-	EventsIncomplete    bool
 	// Projection is the validated JSON object written to issues.ai_analysis on
 	// IssueAICompleteSuccess.
 	Projection json.RawMessage

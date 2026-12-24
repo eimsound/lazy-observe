@@ -21,7 +21,6 @@ import (
 	"entgo.io/ent/schema/field"
 	"github.com/eimsound/lazy-observe/internal/db/ent/aiagent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattempt"
-	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattemptevent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijob"
 	"github.com/eimsound/lazy-observe/internal/db/ent/profilemeta"
 	dbschema "github.com/eimsound/lazy-observe/internal/db/schema"
@@ -220,7 +219,6 @@ func TestBaselineSQLDeclarationsMatchAcrossDialects(t *testing.T) {
 		"issue_ai_job_requests",
 		"issue_ai_context_snapshots",
 		"issue_ai_attempts",
-		"issue_ai_attempt_events",
 		"ai_agent_tokens",
 		"ai_agents",
 		"auth_cache_state",
@@ -1116,7 +1114,6 @@ func allEntSchemas(t *testing.T) map[string]ent.Interface {
 		"InhibitionRule":         dbschema.InhibitionRule{},
 		"Issue":                  dbschema.Issue{},
 		"IssueAIAttempt":         dbschema.IssueAIAttempt{},
-		"IssueAIAttemptEvent":    dbschema.IssueAIAttemptEvent{},
 		"IssueAIContextSnapshot": dbschema.IssueAIContextSnapshot{},
 		"IssueAIJob":             dbschema.IssueAIJob{},
 		"IssueAIJobRequest":      dbschema.IssueAIJobRequest{},
@@ -1431,14 +1428,6 @@ func TestIssueAIEnumConstraintsMatchSourceOfTruth(t *testing.T) {
 			validate:  func(v string) error { return issueaiattempt.StatusValidator(issueaiattempt.Status(v)) },
 		},
 		{
-			name:      "issue_ai_attempt_events.kind",
-			table:     "issue_ai_attempt_events",
-			column:    "kind",
-			schema:    dbschema.IssueAIAttemptEvent{},
-			canonical: stringSlice(AllIssueAIAttemptEventKinds()),
-			validate:  func(v string) error { return issueaiattemptevent.KindValidator(issueaiattemptevent.Kind(v)) },
-		},
-		{
 			name:      "ai_agents.mode",
 			table:     "ai_agents",
 			column:    "mode",
@@ -1491,7 +1480,6 @@ func TestPostgresIssueAIColumnTypesMatchEntSchema(t *testing.T) {
 		"AISetting",
 		"Issue",
 		"IssueAIAttempt",
-		"IssueAIAttemptEvent",
 		"IssueAIContextSnapshot",
 		"IssueAIJob",
 		"IssueAIJobRequest",

@@ -774,7 +774,6 @@ CREATE TABLE issue_ai_attempts (
     provider_request_id TEXT NULL CHECK (provider_request_id IS NULL OR provider_request_id <> ''),
     finish_reason TEXT NULL CHECK (finish_reason IS NULL OR finish_reason <> ''),
     parse_error TEXT NULL CHECK (parse_error IS NULL OR parse_error <> ''),
-    events_incomplete BOOLEAN NOT NULL DEFAULT FALSE,
     started_at TIMESTAMP NOT NULL,
     finished_at TIMESTAMP NULL,
     next_retry_at TIMESTAMP NULL,
@@ -791,19 +790,6 @@ CREATE UNIQUE INDEX issue_ai_attempts_job_seq
     ON issue_ai_attempts (job_id, seq);
 CREATE UNIQUE INDEX issue_ai_attempts_job_claim_epoch
     ON issue_ai_attempts (job_id, claim_epoch);
-
-CREATE TABLE issue_ai_attempt_events (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    attempt_id INTEGER NOT NULL,
-    seq INTEGER NOT NULL CHECK (seq >= 1),
-    kind TEXT NOT NULL CHECK (kind IN ('reasoning', 'content')),
-    data TEXT NOT NULL,
-    created_at TIMESTAMP NOT NULL,
-    CONSTRAINT issue_ai_attempt_events_attempt
-        FOREIGN KEY (attempt_id) REFERENCES issue_ai_attempts (id) ON DELETE CASCADE
-);
-CREATE UNIQUE INDEX issue_ai_attempt_events_attempt_seq
-    ON issue_ai_attempt_events (attempt_id, seq);
 
 CREATE TABLE ai_agent_tokens (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

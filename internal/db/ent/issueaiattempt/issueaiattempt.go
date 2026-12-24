@@ -76,8 +76,6 @@ const (
 	FieldFinishReason = "finish_reason"
 	// FieldParseError holds the string denoting the parse_error field in the database.
 	FieldParseError = "parse_error"
-	// FieldEventsIncomplete holds the string denoting the events_incomplete field in the database.
-	FieldEventsIncomplete = "events_incomplete"
 	// FieldStartedAt holds the string denoting the started_at field in the database.
 	FieldStartedAt = "started_at"
 	// FieldFinishedAt holds the string denoting the finished_at field in the database.
@@ -86,8 +84,6 @@ const (
 	FieldNextRetryAt = "next_retry_at"
 	// EdgeJob holds the string denoting the job edge name in mutations.
 	EdgeJob = "job"
-	// EdgeEvents holds the string denoting the events edge name in mutations.
-	EdgeEvents = "events"
 	// Table holds the table name of the issueaiattempt in the database.
 	Table = "issue_ai_attempts"
 	// JobTable is the table that holds the job relation/edge.
@@ -97,13 +93,6 @@ const (
 	JobInverseTable = "issue_ai_jobs"
 	// JobColumn is the table column denoting the job relation/edge.
 	JobColumn = "job_id"
-	// EventsTable is the table that holds the events relation/edge.
-	EventsTable = "issue_ai_attempt_events"
-	// EventsInverseTable is the table name for the IssueAIAttemptEvent entity.
-	// It exists in this package in order to avoid circular dependency with the "issueaiattemptevent" package.
-	EventsInverseTable = "issue_ai_attempt_events"
-	// EventsColumn is the table column denoting the events relation/edge.
-	EventsColumn = "attempt_id"
 )
 
 // Columns holds all SQL columns for issueaiattempt fields.
@@ -140,7 +129,6 @@ var Columns = []string{
 	FieldProviderRequestID,
 	FieldFinishReason,
 	FieldParseError,
-	FieldEventsIncomplete,
 	FieldStartedAt,
 	FieldFinishedAt,
 	FieldNextRetryAt,
@@ -189,8 +177,6 @@ var (
 	CacheReadTokensValidator func(int64) error
 	// CacheCreationTokensValidator is a validator for the "cache_creation_tokens" field. It is called by the builders before save.
 	CacheCreationTokensValidator func(int64) error
-	// DefaultEventsIncomplete holds the default value on creation for the "events_incomplete" field.
-	DefaultEventsIncomplete bool
 )
 
 // Status defines the type for the "status" enum field.
@@ -365,11 +351,6 @@ func ByParseError(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldParseError, opts...).ToFunc()
 }
 
-// ByEventsIncomplete orders the results by the events_incomplete field.
-func ByEventsIncomplete(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldEventsIncomplete, opts...).ToFunc()
-}
-
 // ByStartedAt orders the results by the started_at field.
 func ByStartedAt(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldStartedAt, opts...).ToFunc()
@@ -391,31 +372,10 @@ func ByJobField(field string, opts ...sql.OrderTermOption) OrderOption {
 		sqlgraph.OrderByNeighborTerms(s, newJobStep(), sql.OrderByField(field, opts...))
 	}
 }
-
-// ByEventsCount orders the results by events count.
-func ByEventsCount(opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborsCount(s, newEventsStep(), opts...)
-	}
-}
-
-// ByEvents orders the results by events terms.
-func ByEvents(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newEventsStep(), append([]sql.OrderTerm{term}, terms...)...)
-	}
-}
 func newJobStep() *sqlgraph.Step {
 	return sqlgraph.NewStep(
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(JobInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.M2O, true, JobTable, JobColumn),
-	)
-}
-func newEventsStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(EventsInverseTable, FieldID),
-		sqlgraph.Edge(sqlgraph.O2M, false, EventsTable, EventsColumn),
 	)
 }

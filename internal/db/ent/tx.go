@@ -30,8 +30,6 @@ type Tx struct {
 	Issue *IssueClient
 	// IssueAIAttempt is the client for interacting with the IssueAIAttempt builders.
 	IssueAIAttempt *IssueAIAttemptClient
-	// IssueAIAttemptEvent is the client for interacting with the IssueAIAttemptEvent builders.
-	IssueAIAttemptEvent *IssueAIAttemptEventClient
 	// IssueAIContextSnapshot is the client for interacting with the IssueAIContextSnapshot builders.
 	IssueAIContextSnapshot *IssueAIContextSnapshotClient
 	// IssueAIJob is the client for interacting with the IssueAIJob builders.
@@ -220,7 +218,6 @@ func (tx *Tx) init() {
 	tx.InhibitionRule = NewInhibitionRuleClient(tx.config)
 	tx.Issue = NewIssueClient(tx.config)
 	tx.IssueAIAttempt = NewIssueAIAttemptClient(tx.config)
-	tx.IssueAIAttemptEvent = NewIssueAIAttemptEventClient(tx.config)
 	tx.IssueAIContextSnapshot = NewIssueAIContextSnapshotClient(tx.config)
 	tx.IssueAIJob = NewIssueAIJobClient(tx.config)
 	tx.IssueAIJobRequest = NewIssueAIJobRequestClient(tx.config)
