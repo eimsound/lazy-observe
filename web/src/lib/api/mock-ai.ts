@@ -7,6 +7,7 @@ import i18n from "@/lib/i18n";
 import { rangeById, resolveRange } from "./ranges";
 import type { TimeSeries } from "./types";
 import type {
+  AiAgent, AiAgentToken, CreatedAiAgentToken, ProjectAiConfig, ProjectAiConfigUpdate,
   AiSignal,
   AiSettings,
   AiSettingsUpdate,
@@ -44,6 +45,24 @@ const MOCK_AI_SETTINGS_KEY = "lo-mock-ai-settings";
 /** Default mock configuration: disabled (privacy posture), provider openai. */
 function defaultMockSettings(): AiSettings {
   return {
+    revision: 1,
+    issue_analysis_retry_count: 1,
+    issue_analysis_context_budget_bytes: 24576,
+    issue_analysis_history_retention_days: null,
+    issue_analysis_inherited_history_retention_seconds: 1209600,
+    issue_analysis_max_output_tokens: null,
+    issue_analysis_connect_timeout_seconds: 3,
+    issue_analysis_total_timeout_seconds: 300,
+    provider_settings: {},
+    provider_field_specs: {
+      openai: [], anthropic: [], ollama: [],
+      deepseek: [
+        { key: "thinking.type", kind: "enum", options: ["enabled", "disabled"], default: "enabled",
+          description: "Enable or disable DeepSeek thinking for Issue AI." },
+        { key: "reasoning_effort", kind: "enum", options: ["low", "high", "max"], default: "high",
+          description: "Reasoning effort is saved even when thinking is disabled." },
+      ],
+    },
     enabled: false,
     provider: "",
     base_url: "",
@@ -114,12 +133,20 @@ export async function mockAiSettingsPut(req: AiSettingsUpdate): Promise<AiSettin
     throw new ApiError("api_key and clear_api_key cannot both be set", 400);
   }
   const current = readMockSettings();
-  const next: AiSettings = { ...current };
-  if (req.enabled !== undefined) next.enabled = req.enabled;
-  if (req.provider !== undefined) next.provider = req.provider;
-  if (req.base_url !== undefined) next.base_url = req.base_url;
-  if (req.model !== undefined) next.model = req.model;
-  if (req.max_tokens !== undefined) next.max_tokens = req.max_tokens;
+  if (req.expected_revision !== undefined && req.expected_revision !== current.revision) {
+    throw new ApiError("AI settings were modified concurrently", 409);
+  }
+  const next = { ...current, revision: (current.revision ?? 0) + 1 };
+  for (const key of ["enabled", "model", "provider", "base_url", "max_tokens",
+    "issue_analysis_retry_count", "issue_analysis_context_budget_bytes", "issue_analysis_history_retention_days",
+    "issue_analysis_max_output_tokens", "issue_analysis_connect_timeout_seconds", "issue_analysis_total_timeout_seconds",
+  ] as const) {
+    if (req[key] !== undefined) Object.assign(next, { [key]: req[key] });
+  }
+  if (req.provider_settings || next.provider !== current.provider) {
+    const fields = next.provider_field_specs[next.provider] ?? [];
+    next.provider_settings = Object.fromEntries(fields.map((f) => [f.key, req.provider_settings?.[f.key] ?? f.default]));
+  }
   const newKeyProvided = req.api_key !== undefined && req.api_key.trim() !== "";
   const destinationChanged =
     next.provider !== current.provider ||
@@ -147,7 +174,60 @@ export async function mockAiSettingsPut(req: AiSettingsUpdate): Promise<AiSettin
 
 export async function mockAiTest(): Promise<AiTestResult> {
   ensureEnabled();
-  return delay({ latency_ms: 342, echo: "pong" }, 600);
+  return delay<AiTestResult>({
+    executed_from: "gateway", latency_ms: 342, model: readMockSettings().model, echo: "pong",
+    finish_reason: "stop", provider_request_id: "req-mock-001",
+  }, 600);
+}
+
+const policies = new Map<string, ProjectAiConfig>();
+const registered = "2026-12-18T08:00:00Z";
+const heartbeat = "2026-12-21T08:30:00Z";
+
+export function mockProjectAiConfig(id: string, patch?: ProjectAiConfigUpdate) {
+  const current = policies.get(id) ?? {
+    project_id: Number(id), automatic_issue_analysis_enabled: false,
+    automatic_daily_limit: 20, notify_on_automatic_analysis: false,
+  };
+  const next = patch ? { ...current, ...patch, updated_by: "admin", updated_at: heartbeat } : current;
+  policies.set(id, next);
+  return delay(next, 100);
+}
+
+const agentTokens: AiAgentToken[] = [{
+  id: 1, prefix: "loa_ad001234", name: "external-worker", created_by: "admin", created_at: registered,
+  last_used_at: heartbeat, revoked: false, revoked_at: null,
+}];
+
+export function mockAiAgentTokens() {
+  return delay(agentTokens.slice(), 100);
+}
+
+export function mockCreateAiAgentToken(name: string): Promise<CreatedAiAgentToken> {
+  const id = agentTokens.length + 1;
+  const prefix = "loa_" + id.toString(16).padStart(8, "0");
+  const token = { id, prefix, name, created_by: "admin", created_at: heartbeat,
+    last_used_at: null, revoked: false, revoked_at: null };
+  agentTokens.push(token);
+  return delay({ ...token, value: prefix + "a58e3d409c".repeat(4) }, 100);
+}
+
+export function mockRevokeAiAgentToken(id: number) {
+  const i = agentTokens.findIndex((token) => token.id === id);
+  if (i < 0) throw new ApiError("Agent token not found", 404);
+  agentTokens[i] = { ...agentTokens[i], revoked: true, revoked_at: heartbeat };
+  return delay(undefined, 100);
+}
+
+export function mockAiAgents(): Promise<AiAgent[]> {
+  return delay<AiAgent[]>([
+    { id: 1, instance_id: "gateway-01", token_id: null, name: "Local worker", mode: "embedded",
+      version: "v1.2.0", protocol_version: "1", concurrency: 2, registered_at: registered,
+      last_heartbeat_at: heartbeat, alive: true },
+    { id: 2, instance_id: "worker-eu-02", token_id: 1, name: "EU worker", mode: "external",
+      version: "v1.1.0", protocol_version: "1", concurrency: 4, registered_at: registered,
+      last_heartbeat_at: "2026-12-21T07:54:00Z", alive: false },
+  ], 100);
 }
 
 // ---- Assistant ------------------------------------------------------------

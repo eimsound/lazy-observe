@@ -217,10 +217,12 @@ type Config struct {
 	// AISettingsRefreshInterval controls HA polling of persisted AI settings;
 	// defaults to 5s when unset.
 	AISettingsRefreshInterval time.Duration
-	ProjectAIConfigs          ProjectAIConfigStore
-	IssueAIAutoJobs           IssueAIAutoJobStore
-	IssueAIJobs               IssueAIJobStore
-	IssueAIAgentPort          agentapi.Port
+	// DefaultIssueAIHistoryRetention is the inherited log retention (default 14 days).
+	DefaultIssueAIHistoryRetention time.Duration
+	ProjectAIConfigs               ProjectAIConfigStore
+	IssueAIAutoJobs                IssueAIAutoJobStore
+	IssueAIJobs                    IssueAIJobStore
+	IssueAIAgentPort               agentapi.Port
 	// OutboundPolicy restricts outbound destinations for BYO AI requests.
 	OutboundPolicy      outbound.Policy
 	LLMPricing          *llmcost.Table
@@ -643,6 +645,7 @@ func New(cfg Config) *Gateway {
 			cfg.AIBuildClient,
 			cfg.AITimeout,
 			cfg.AISettingsRefreshInterval,
+			cfg.DefaultIssueAIHistoryRetention,
 			cfg.OutboundPolicy,
 			cfg.Now,
 			cfg.Logger,
@@ -658,6 +661,7 @@ func New(cfg Config) *Gateway {
 			cfg.AIBuildClient,
 			cfg.AITimeout,
 			cfg.AISettingsRefreshInterval,
+			cfg.DefaultIssueAIHistoryRetention,
 			cfg.OutboundPolicy,
 			cfg.Now,
 			cfg.Logger,

@@ -101,6 +101,7 @@
 | `issue_analysis_retry_count` | 1 | 重试 0–5 次 |
 | `issue_analysis_context_budget_bytes` | 24576 | 4096–1048576 字节 |
 | `issue_analysis_history_retention_days` | `null` | 1–365 天，`null` 表示继承日志保留期 |
+| `issue_analysis_inherited_history_retention_seconds` | `1209600` | GET 与 PUT 响应中的只读字段，表示全局日志保留秒数 |
 | `issue_analysis_max_output_tokens` | `null` | 1024–1000000 个 token 或 `null` |
 | `issue_analysis_connect_timeout_seconds` | 3 | 1–60 秒，涵盖 DNS、TCP 与 TLS |
 | `issue_analysis_total_timeout_seconds` | 300 | 30–3600 秒，计至读完 HTTP 响应体 |

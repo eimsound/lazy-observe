@@ -4,6 +4,10 @@ import { afterEach, test, vi } from "vitest";
 import {
   buildAssistantQueryPayload,
   normalizeAiSettings,
+  normalizeProjectAiConfig,
+  normalizeAiAgents,
+  normalizeAiAgentTokens,
+  normalizeCreatedAiAgentToken,
   normalizeAiStatus,
   normalizeAiTestResult,
   normalizeAssistantAnswer,
@@ -20,8 +24,10 @@ import {
   resolveAssistantTimeRange,
   validateAiSettingsUpdate,
 } from "./ai-contract.ts";
-import { getIssueAiAnalysis, getIssueAiAttempts, getIssueAiContext, getIssueAiInvocation,
-  requestIssueAiAnalysis, shouldPollIssueAiJob, updateAiSettings } from "./ai.ts";
+import {
+  createAiAgentToken, revokeAiAgentToken, listAiAgentTokens, listAiAgents, getProjectAiConfig, updateProjectAiConfig,
+  getIssueAiAnalysis, getIssueAiAttempts, getIssueAiContext, getIssueAiInvocation,
+  requestIssueAiAnalysis, shouldPollIssueAiJob, updateAiSettings, testAi } from "./ai.ts";
 import { ApiError } from "./client.ts";
 import { mockAiSettingsPut, mockGetIssueAiJob, mockRequestIssueAnalysis } from "./mock-ai.ts";
 
@@ -182,50 +188,15 @@ test("AI status, settings, test, and explain match gateway JSON shapes strictly"
   );
   assert.throws(() => normalizeAiStatus({ enabled: "yes", provider: "openai", model: "m" }));
 
-  // Mirrors aiSettingsResponse in internal/gateway/ai_settings.go (includes revision).
-  assert.deepEqual(
-    normalizeAiSettings({
-      enabled: true,
-      provider: "openai",
-      base_url: "https://api.openai.com",
-      model: "gpt-4o-mini",
-      max_tokens: 1024,
-      has_api_key: true,
-      source: "database",
-      updated_by: "admin",
-      revision: 3,
-    }),
-    {
-      enabled: true,
-      provider: "openai",
-      base_url: "https://api.openai.com",
-      model: "gpt-4o-mini",
-      max_tokens: 1024,
-      has_api_key: true,
-      source: "database",
-      updated_by: "admin",
-      revision: 3,
-    },
-  );
-  assert.throws(() =>
-    normalizeAiSettings({
-      enabled: true,
-      provider: "openai",
-      base_url: "",
-      model: "m",
-      max_tokens: -1,
-      has_api_key: false,
-      source: "database",
-      updated_by: "admin",
-    }),
-  );
-
-  // Mirrors aiTest in internal/gateway/ai_api.go.
-  assert.deepEqual(
-    normalizeAiTestResult({ latency_ms: 142, model: "gpt-4o-mini", echo: "pong" }),
-    { latency_ms: 142, model: "gpt-4o-mini", echo: "pong" },
-  );
-  assert.throws(() => normalizeAiTestResult({ latency_ms: "142", echo: "pong" }));
+  assert.deepEqual(normalizeAiSettings({ ...settings, api_key: "hidden" }), settings);
+  assert.throws(() => normalizeAiSettings({ ...settings, max_tokens: -1 }));
+  const response = { executed_from: "gateway", latency_ms: 142, model: "gpt-4o-mini", echo: "pong",
+    finish_reason: "stop", provider_request_id: "req-1" };
+  assert.deepEqual(normalizeAiTestResult(response), response);
+  for (const patch of [{ latency_ms: "142" }, { executed_from: "external" }, { model: undefined },
+    { finish_reason: 1 }, { provider_request_id: false }]) {
+    assert.throws(() => normalizeAiTestResult({ ...response, ...patch }));
+  }
 
   // Mirrors aiAssistantExplain in internal/gateway/ai_assistant.go.
   assert.deepEqual(normalizeAssistantExplain({ explanation: "Counts 5xx per minute." }), {
@@ -562,4 +533,121 @@ test("diagnostics read the scoped job endpoints with cancellation and preserve c
   assert.deepEqual(await getIssueAiInvocation(9, 1, signal, "demo"), invocation);
   assert.deepEqual(await getIssueAiContext(9, signal, "demo"), snapshot);
   await assert.rejects(getIssueAiContext(8, signal, "demo"), { status: 404 });
+});
+
+const settings = {
+  enabled: true, provider: "deepseek", base_url: "", model: "deepseek-chat", max_tokens: 1024,
+  has_api_key: true, source: "database", updated_by: "admin", revision: 3,
+  issue_analysis_retry_count: 1, issue_analysis_context_budget_bytes: 24576,
+  issue_analysis_history_retention_days: null, issue_analysis_max_output_tokens: null,
+  issue_analysis_connect_timeout_seconds: 3, issue_analysis_total_timeout_seconds: 300,
+  issue_analysis_inherited_history_retention_seconds: 1209600,
+  provider_settings: { "thinking.type": "disabled", reasoning_effort: "max" },
+  provider_field_specs: { openai: [], deepseek: [
+    { key: "thinking.type", kind: "enum", options: ["enabled", "disabled"], default: "enabled", description: "Thinking" },
+    { key: "reasoning_effort", kind: "enum", options: ["low", "high", "max"], default: "high", description: "Effort" },
+  ] },
+};
+
+test("Issue AI settings enforce inclusive gateway ranges on reads and partial writes", () => {
+  for (const [field, min, max, nullable] of [
+    ["issue_analysis_retry_count", 0, 5, false],
+    ["issue_analysis_context_budget_bytes", 4096, 1048576, false],
+    ["issue_analysis_history_retention_days", 1, 365, true],
+    ["issue_analysis_max_output_tokens", 1024, 1000000, true],
+    ["issue_analysis_connect_timeout_seconds", 1, 60, false],
+    ["issue_analysis_total_timeout_seconds", 30, 3600, false],
+  ] as const) {
+    for (const bad of [min - 1, max + 1, min + 0.5, "1", ...(nullable ? [] : [null])]) {
+      assert.throws(() => normalizeAiSettings({ ...settings, [field]: bad }));
+      assert.throws(() => validateAiSettingsUpdate({ [field]: bad }));
+    }
+    for (const good of [min, max, ...(nullable ? [null] : [])]) {
+      assert.equal(normalizeAiSettings({ ...settings, [field]: good })[field], good);
+      validateAiSettingsUpdate({ [field]: good });
+    }
+  }
+  assert.throws(() => normalizeAiSettings({ ...settings, issue_analysis_inherited_history_retention_seconds: 0 }));
+  for (const patch of [{ kind: "json" }, { default: "unknown" }, { options: [] }, { description: 1 }]) {
+    assert.throws(() => normalizeAiSettings({ ...settings, provider_field_specs: {
+      deepseek: [{ ...settings.provider_field_specs.deepseek[0], ...patch }],
+    } }));
+  }
+  const invalid: Record<string, string>[] = [{ reasoning_effort: "medium" }, { unexpected: "high" }];
+  for (const provider_settings of invalid) {
+    assert.throws(() => normalizeAiSettings({ ...settings, provider_settings }));
+    assert.throws(() => validateAiSettingsUpdate({ provider: "deepseek", provider_settings }));
+  }
+});
+
+test("project policy and agent responses preserve types and exclude token secrets from lists", () => {
+  const policy = { project_id: 2, automatic_issue_analysis_enabled: true, automatic_daily_limit: 10000,
+    notify_on_automatic_analysis: false };
+  assert.deepEqual(normalizeProjectAiConfig(policy), policy);
+  for (const automatic_daily_limit of [0, 10001, 1.5]) {
+    assert.throws(() => normalizeProjectAiConfig({ ...policy, automatic_daily_limit }));
+  }
+  const time = "2026-12-20T12:00:00Z";
+  const token = { id: 1, name: "worker", prefix: "loa_12345678", created_by: "admin",
+    created_at: time, last_used_at: null, revoked: false, revoked_at: null };
+  const created = { ...token, value: token.prefix + "a".repeat(40) };
+  assert.deepEqual(normalizeCreatedAiAgentToken(created), created);
+  assert.deepEqual(normalizeAiAgentTokens([created]), [token]);
+  assert.throws(() => normalizeAiAgentTokens([{ ...created, prefix: created.value }]));
+  assert.throws(() => normalizeCreatedAiAgentToken({ ...created, value: "wrong" }));
+  const agent = { id: 1, instance_id: "main", name: "worker", mode: "embedded", token_id: null,
+    version: "v1", protocol_version: "1", concurrency: 2, registered_at: time, last_heartbeat_at: time, alive: true };
+  assert.deepEqual(normalizeAiAgents([agent]), [agent]);
+  for (const patch of [{ mode: "auto" }, { alive: 1 }, { concurrency: 0 }, { last_heartbeat_at: null }]) {
+    assert.throws(() => normalizeAiAgents([{ ...agent, ...patch }]));
+  }
+});
+
+test("gateway connectivity failures expose only stable diagnostics", async () => {
+  vi.stubGlobal("window", { location: { origin: "http://localhost" } });
+  vi.stubGlobal("fetch", async () => Response.json({
+    error: "sensitive", kind: "connect_timeout", executed_from: "gateway",
+  }, { status: 502 }));
+  await assert.rejects(testAi(), (e: unknown) => e instanceof ApiError && e.status === 502 &&
+    e.executed_from === "gateway" && e.kind === "connect_timeout" && !e.message.includes("sensitive"));
+});
+
+test("admin clients use platform paths, partial policy writes, and token IDs for revocation", async () => {
+  vi.stubGlobal("window", { location: { origin: "http://localhost" } });
+  vi.stubGlobal("document", { cookie: "lo_csrf=csrf" });
+  const policy = {
+    project_id: 7, automatic_issue_analysis_enabled: true, automatic_daily_limit: 1,
+    notify_on_automatic_analysis: true, updated_by: "admin", updated_at: "2026-12-24T12:00:00Z",
+  };
+  const token = {
+    id: 5, name: "west", prefix: "loa_01234567", created_by: "admin", created_at: policy.updated_at,
+    last_used_at: null, revoked: false, revoked_at: null,
+  };
+  const signal = new AbortController().signal;
+  const requests: [string, string, unknown][] = [];
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+    const method = init.method ?? "";
+    requests.push([method, url, init.body ? JSON.parse(String(init.body)) : null]);
+    if (method === "GET") assert.equal(init.signal, signal);
+    else assert.equal(new Headers(init.headers).get("X-CSRF-Token"), "csrf");
+    if (url.endsWith("/ai-config")) return Response.json(policy);
+    if (method === "POST") return Response.json({ ...token, value: token.prefix + "0".repeat(40) }, { status: 201 });
+    if (method === "DELETE") return new Response(null, { status: 204 });
+    return Response.json(url.endsWith("/agents") ? [] : [token]);
+  });
+  assert.deepEqual(await getProjectAiConfig("7", signal), policy);
+  await assert.rejects(updateProjectAiConfig("7", { automatic_daily_limit: 0 }));
+  assert.deepEqual(await updateProjectAiConfig("7", { automatic_daily_limit: 1 }), policy);
+  assert.deepEqual(await listAiAgentTokens(signal), [token]);
+  assert.equal((await createAiAgentToken("west")).id, 5);
+  await revokeAiAgentToken(5);
+  assert.deepEqual(await listAiAgents(signal), []);
+  assert.deepEqual(requests, [
+    ["GET", "/api/projects/7/ai-config", null],
+    ["PUT", "/api/projects/7/ai-config", { automatic_daily_limit: 1 }],
+    ["GET", "/api/ai/agent-tokens", null],
+    ["POST", "/api/ai/agent-tokens", { name: "west" }],
+    ["DELETE", "/api/ai/agent-tokens/5", null],
+    ["GET", "/api/ai/agents", null],
+  ]);
 });

@@ -1143,3 +1143,34 @@ func TestIssueAIRuntimeDrain(t *testing.T) {
 		t.Fatalf("runtime closes = %d, want 1", got)
 	}
 }
+
+func TestAISettingsInheritedHistoryRetention(t *testing.T) {
+	for _, tc := range []struct {
+		retention time.Duration
+		seconds   int64
+	}{{0, 1209600}, {-time.Hour, 1209600}, {36*time.Hour + time.Second, 129601}} {
+		t.Run(tc.retention.String(), func(t *testing.T) {
+			store := testStore(t)
+			admin := sessionCookie(t, store, "ai-admin", "password", meta.RoleAdmin)
+			gw := newMetadataTestGateway(store, Config{
+				Tokens: store, Store: store, AISettingsStore: store,
+				DefaultIssueAIHistoryRetention: tc.retention,
+			})
+			t.Cleanup(func() { _ = gw.Shutdown() })
+			for _, method := range []string{http.MethodGet, http.MethodPut} {
+				var payload any
+				if method == http.MethodPut {
+					payload = map[string]any{"issue_analysis_history_retention_days": 30}
+				}
+				resp, body := requestJSON(t, gw, method, "/api/ai/settings", admin, payload)
+				var result struct {
+					Seconds int64 `json:"issue_analysis_inherited_history_retention_seconds"`
+				}
+				if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &result) != nil ||
+					result.Seconds != tc.seconds {
+					t.Fatalf("%s expected %d seconds, got %d %s", method, tc.seconds, resp.StatusCode, body)
+				}
+			}
+		})
+	}
+}
