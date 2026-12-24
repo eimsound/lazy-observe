@@ -3977,3 +3977,23 @@ func isForeignKeyViolation(err error) bool {
 	}
 	return err != nil && strings.Contains(err.Error(), "FOREIGN KEY constraint failed")
 }
+
+// IsIssueAIJobWaitingForAgent checks eligibility and agent liveness together
+// using the same database clock, without claiming or changing the job.
+func (s *Store) IsIssueAIJobWaitingForAgent(ctx context.Context, jobID int) (bool, error) {
+	if jobID <= 0 {
+		return false, fmt.Errorf("%w: job_id must be positive", ErrIssueAIInvalidInput)
+	}
+	if jobID > math.MaxInt32 {
+		return false, nil
+	}
+	cutoffExpr, cutoffArg := s.alertLeaseExpiry(-AIAgentLivenessWindow)
+	var waiting bool
+	err := s.db.QueryRowContext(ctx, s.alertClockSQL(`
+		SELECT EXISTS (
+			SELECT 1 FROM issue_ai_jobs
+			WHERE id = ? AND status = 'pending' AND eligible_at <= CURRENT_TIMESTAMP
+			  AND NOT EXISTS (SELECT 1 FROM ai_agents WHERE last_heartbeat_at >= `+cutoffExpr+`)
+		)`), jobID, cutoffArg).Scan(&waiting)
+	return waiting, err
+}

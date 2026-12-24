@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/eimsound/lazy-observe/internal/meta"
@@ -304,4 +305,36 @@ func ParseContextOmissionManifest(raw json.RawMessage) (ContextOmissionManifest,
 		return ContextOmissionManifest{}, fmt.Errorf("parse omission manifest: %w", err)
 	}
 	return manifest, nil
+}
+
+// ValidateContextOmissionManifest checks the version, public vocabulary and
+// evidence accounting before a stored manifest is exposed to readers.
+func ValidateContextOmissionManifest(m ContextOmissionManifest) error {
+	if m.Version != ContextOmissionManifestVersion || m.DigestAlgorithm != ContextSnapshotDigestAlgorithm {
+		return fmt.Errorf("%w: unsupported omission manifest version or digest", meta.ErrIssueAIInvalidInput)
+	}
+	clean := m.Cleaning
+	if min(m.BudgetBytes, m.TotalBytes, m.IncludedBytes, m.OverheadBytes,
+		clean.NULBytesRemoved, clean.InvalidUTF8BytesReplaced, clean.ControlCharsRemoved,
+		clean.DelimitersEscaped, clean.SectionHeadersEscaped, clean.LongFieldsClipped) < 0 {
+		return fmt.Errorf("%w: negative omission manifest count", meta.ErrIssueAIInvalidInput)
+	}
+	for i, c := range m.Categories {
+		if !slices.Contains(AllContextCategories(), c.Category) ||
+			!slices.Contains(AllContextOmissionReasons(), c.Reason) {
+			return fmt.Errorf("%w: unknown category or reason at index %d", meta.ErrIssueAIInvalidInput, i)
+		}
+		for _, source := range c.UnavailableSources {
+			if !slices.Contains(AllContextSourceNames(), source) {
+				return fmt.Errorf("%w: unknown source at category index %d", meta.ErrIssueAIInvalidInput, i)
+			}
+		}
+		if min(c.CandidateLimit, c.CandidateItems, c.IncludedItems, c.OmittedItems, c.TruncatedItems,
+			c.CandidateBytes, c.IncludedBytes, c.OmittedBytes) < 0 ||
+			c.CandidateItems-c.IncludedItems != c.OmittedItems ||
+			c.CandidateBytes-c.IncludedBytes != c.OmittedBytes || c.TruncatedItems > c.IncludedItems {
+			return fmt.Errorf("%w: inconsistent counts at category index %d", meta.ErrIssueAIInvalidInput, i)
+		}
+	}
+	return nil
 }

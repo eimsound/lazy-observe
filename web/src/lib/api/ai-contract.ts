@@ -255,6 +255,7 @@ export interface IssueAiJob {
   trigger: IssueAiJobTrigger;
   requested_by?: string;
   status: IssueAiJobStatus;
+  waiting_for_agent?: boolean;
   terminal_reason?: string;
   context_cutoff_at: string;
   max_attempts: number;
@@ -332,6 +333,10 @@ export function normalizeIssueAiJob(value: unknown): IssueAiJob {
     created_at: jobTime(raw.created_at),
     updated_at: jobTime(raw.updated_at),
   };
+  if (raw.waiting_for_agent !== undefined) {
+    if (typeof raw.waiting_for_agent !== "boolean") throw new TypeError("Invalid Issue AI waiting_for_agent");
+    job.waiting_for_agent = raw.waiting_for_agent;
+  }
   for (const key of ["requested_by", "terminal_reason"] as const) {
     if (raw[key] === undefined) continue;
     if (typeof raw[key] !== "string") throw new TypeError("Invalid Issue AI " + key);

@@ -122,8 +122,15 @@
 - `GET /api/issues/:id/ai-analysis` 返回 `200 OK` 和 `{analysis, active_job}`，两项都可为 `null`。最近成功的分析含 `summary`、`probable_causes`、`suggested_actions`、`ai_analysis_at`、可选的 `job_id` 和 `stale`（分析后是否有新事件）。刷新期间、失败或取消后仍可读取上次成功结果。
 - `GET /api/issue-ai/jobs/:job_id` 在任务不存在或属于其他项目时返回 `404`。`status` 为 `pending` 或 `running` 时可轮询，进入 `succeeded`、`failed` 或 `cancelled` 后停止。可读字段包括任务、项目与 Issue ID、触发方式、请求者、状态、终止原因、时间戳、尝试次数与上限、准备失败次数和上下文预算。不返回所有者、纪元、租约或凭据。
 - `GET /api/issues/:id` 和 `GET /api/v1/issues/:id` 在任务活动期间可通过可选字段 `active_ai_job` 返回相同的任务对象。
+- `GET /api/issue-ai/jobs/:job_id/attempts` 返回 `{job_id, attempts}`，按尝试序号排列，首次尝试前返回空数组。每条记录包含模型配置、响应正文、供应商提供的非流式思考内容 `response_reasoning`、时间和诊断信息。`raw_usage` 以字符串保留供应商的原始 JSON，未知的 token 计数为 `null`。
+- `GET /api/issue-ai/jobs/:job_id/attempts/:seq/invocation` 返回指定尝试的系统提示词、消息、公开模型参数、端点和请求限制。序号不存在时返回 `404`。
+- `GET /api/issue-ai/jobs/:job_id/context` 返回不可变快照的 `context_text`、`context_bytes`、SHA-256 摘要 `digest`、创建时间和带版本号的省略清单 `omission_manifest`。清单按证据类别列出条目数、字节数和省略原因。快照尚未保存时返回 `404`。
 
-网关无法创建任务、读取分析结果或查询任务状态时，相应接口返回 `503 service_unavailable`。活动任务查询失败时，Issue 详情仍可读取，响应中省略 `active_ai_job`。
+上述读取均使用非流式 REST 响应，不消耗 AI 容量。Issue AI 不提供 SSE 端点。任务不存在或属于其他项目时，所有子资源均返回 `404`。
+
+只有任务处于 `pending`、已到 `eligible_at` 且按数据库时钟计算最近 90 秒内没有任何 Agent 心跳时，任务字段 `waiting_for_agent` 才为真。恰好 90 秒前的心跳仍算存活。
+
+网关无法创建任务、读取任务数据或校验已保存的省略清单时，相应接口返回 `503 service_unavailable`。活动任务查询失败时，Issue 详情仍可读取，响应中省略 `active_ai_job`。仅 Agent 存活检查失败时，详情保留活动任务并返回 `waiting_for_agent: false`。
 
 #### 项目自动 Issue AI 分析
 
