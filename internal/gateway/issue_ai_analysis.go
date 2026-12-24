@@ -1,10 +1,13 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
+	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/eimsound/lazy-observe/internal/ai"
@@ -15,11 +18,8 @@ import (
 )
 
 const (
-	issueAIContextBudget      = issueai.ContextBudget
-	issueAIRateLimit          = issueai.ManualRateLimit
-	issueAIAutoRateLimit      = issueai.AutoRateLimit
-	issueAIAutoDailyBudgetMax = issueai.MaxAutoDailyBudget
-	issueAIProjectQueueCap    = issueai.ProjectQueueCap
+	issueAIContextBudget = issueai.ContextBudget
+	issueAIRateLimit     = issueai.ManualRateLimit
 )
 
 type (
@@ -28,68 +28,14 @@ type (
 	contextSection  = ai.UntrustedSection
 )
 
-type issueAIService struct {
-	svc *issueai.Service
-}
-
-func newIssueAIService(g *Gateway, defaultDailyBudget int) *issueAIService {
-	dynamicAI := g.ai != nil && g.ai.store != nil
-	return &issueAIService{
-		svc: issueai.New(issueai.Config{
-			Projects: g.store,
-			Issues:   g.issues,
-			Querier:  g.querier,
-			Limits:   g.limits,
-			ClientProvider: func() issueai.ClientSnapshot {
-				state := g.aiState()
-				return issueai.ClientSnapshot{Enabled: state.enabled, Client: state.client}
-			},
-			DynamicAI:          dynamicAI,
-			DefaultDailyBudget: defaultDailyBudget,
-			MaxErrorLineBytes:  maxVLogsErrorLineBytes,
-			Now:                g.now,
-			Logger:             g.logger,
-			MeterProvider:      g.meterProvider,
-		}),
-	}
-}
-
-func (s *issueAIService) HandleIssueChange(ctx context.Context, change errortrack.IssueChange) error {
-	if s == nil {
-		return nil
-	}
-	return s.svc.HandleIssueChange(ctx, change)
-}
-
-func (s *issueAIService) Close(ctx context.Context) error {
-	if s == nil {
-		return nil
-	}
-	return s.svc.Close(ctx)
-}
-
-func (s *issueAIService) allow(ctx context.Context, projectID int) bool {
-	return s.svc.AllowManual(ctx, projectID)
-}
-
-func (s *issueAIService) allowManual(ctx context.Context, projectID int) bool {
-	return s.svc.AllowManual(ctx, projectID)
-}
-
-func (s *issueAIService) allowAuto(ctx context.Context, projectID int) bool {
-	return s.svc.AllowAuto(ctx, projectID)
-}
-
-func (s *issueAIService) allowAutoDaily(ctx context.Context, projectID, budget int) bool {
-	return s.svc.AllowAutoDaily(ctx, projectID, budget)
-}
-
 func (g *Gateway) HandleIssueChange(ctx context.Context, change errortrack.IssueChange) error {
-	if g.issueAI != nil {
-		_ = g.issueAI.HandleIssueChange(ctx, change)
-	}
 	if g.alerts != nil {
-		return g.alerts.HandleIssueChange(ctx, change)
+		if err := g.alerts.HandleIssueChange(ctx, change); err != nil {
+			return err
+		}
+	}
+	if g.issueAIIntake != nil {
+		return g.issueAIIntake.HandleIssueChange(ctx, change)
 	}
 	return nil
 }
@@ -104,47 +50,102 @@ func (g *Gateway) HandleErrorEvents(ctx context.Context, occurrences []errortrac
 }
 
 type projectAIConfigWire struct {
-	AutoAnalysisEnabled *bool `json:"auto_analysis_enabled"`
-	DailyBudget         *int  `json:"daily_budget"`
+	AutomaticIssueAnalysisEnabled optionalValue[bool]  `json:"automatic_issue_analysis_enabled"`
+	AutomaticDailyLimit           optionalValue[int64] `json:"automatic_daily_limit"`
+}
+
+type projectAIConfigResponse struct {
+	ProjectID                     int       `json:"project_id"`
+	AutomaticIssueAnalysisEnabled bool      `json:"automatic_issue_analysis_enabled"`
+	AutomaticDailyLimit           int64     `json:"automatic_daily_limit"`
+	UpdatedAt                     time.Time `json:"updated_at,omitzero"`
+	UpdatedBy                     string    `json:"updated_by,omitempty"`
+}
+
+func sendProjectAIConfig(c fiber.Ctx, cfg meta.ProjectAIConfig) error {
+	return c.JSON(projectAIConfigResponse{
+		ProjectID:                     cfg.ProjectID,
+		AutomaticIssueAnalysisEnabled: cfg.AutomaticIssueAnalysisEnabled,
+		AutomaticDailyLimit:           cfg.AutomaticDailyLimit,
+		UpdatedAt:                     cfg.UpdatedAt,
+		UpdatedBy:                     cfg.UpdatedBy,
+	})
+}
+
+func projectAIConfigError(c fiber.Ctx, err error) error {
+	if meta.IsNotFound(err) {
+		return apiError(c, err)
+	}
+	return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "project AI configuration unavailable"})
 }
 
 func (g *Gateway) getProjectAIConfig(c fiber.Ctx) error {
-	if g.issueAI == nil {
-		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "issue AI service unavailable"})
+	if g.projectAIConfigs == nil {
+		return projectAIConfigError(c, nil)
 	}
-	id := currentProject(c).ID
-	if id <= 0 {
-		return badRequest(c)
+	cfg, err := g.projectAIConfigs.GetProjectAIConfig(c.Context(), currentProject(c).ID)
+	if err != nil {
+		return projectAIConfigError(c, err)
 	}
-	return c.JSON(g.issueAI.svc.ProjectPolicy(id))
+	return sendProjectAIConfig(c, cfg)
 }
 
 func (g *Gateway) putProjectAIConfig(c fiber.Ctx) error {
-	if g.issueAI == nil {
-		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "issue AI service unavailable"})
+	project := currentProject(c)
+	audit := auditEvent{
+		Action:      "project_ai_config.update",
+		TargetType:  "project_ai_config",
+		TargetID:    project.ID,
+		ProjectID:   project.ID,
+		ProjectSlug: project.Slug,
 	}
-	id := currentProject(c).ID
-	if id <= 0 {
-		return badRequest(c)
-	}
-	var body projectAIConfigWire
-	if c.Bind().Body(&body) != nil {
-		return badRequest(c)
-	}
-	policy := g.issueAI.svc.ProjectPolicy(id)
-	if body.AutoAnalysisEnabled != nil {
-		policy.AutoAnalysisEnabled = *body.AutoAnalysisEnabled
-	}
-	if body.DailyBudget != nil {
-		if *body.DailyBudget < 0 || *body.DailyBudget > issueAIAutoDailyBudgetMax {
-			return c.Status(http.StatusBadRequest).JSON(fiber.Map{
-				"error": fmt.Sprintf("daily_budget must be between 0 and %d", issueAIAutoDailyBudgetMax),
-			})
+	defer func() { g.auditManagement(c, audit) }()
+	storeError := func(err error) error {
+		audit.FailureReason = "unavailable"
+		if meta.IsNotFound(err) {
+			audit.FailureReason = "not_found"
 		}
-		policy.DailyBudget = *body.DailyBudget
+		return projectAIConfigError(c, err)
 	}
-	g.issueAI.svc.SetProjectPolicy(id, policy)
-	return c.JSON(policy)
+	if g.projectAIConfigs == nil {
+		return storeError(nil)
+	}
+	var body *projectAIConfigWire
+	dec := json.NewDecoder(bytes.NewReader(requestBody(c)))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&body) != nil || body == nil || dec.Decode(new(json.RawMessage)) != io.EOF {
+		audit.FailureReason = "invalid_input"
+		return badRequest(c)
+	}
+	if limit := body.AutomaticDailyLimit; limit.Set &&
+		(limit.Value < meta.MinProjectAIAutomaticDailyLimit || limit.Value > meta.MaxProjectAIAutomaticDailyLimit) {
+		audit.FailureReason = "invalid_input"
+		return badRequestMessage(c, "automatic_daily_limit must be between 1 and 10000")
+	}
+	cfg, err := g.projectAIConfigs.GetProjectAIConfig(c.Context(), project.ID)
+	if err != nil {
+		return storeError(err)
+	}
+	if body.AutomaticIssueAnalysisEnabled.Set {
+		cfg.AutomaticIssueAnalysisEnabled = body.AutomaticIssueAnalysisEnabled.Value
+		audit.ChangedFields = append(audit.ChangedFields, "automatic_issue_analysis_enabled")
+	}
+	if body.AutomaticDailyLimit.Set {
+		cfg.AutomaticDailyLimit = body.AutomaticDailyLimit.Value
+		audit.ChangedFields = append(audit.ChangedFields, "automatic_daily_limit")
+	}
+	user, _ := c.Locals(userLocal).(meta.UserInfo)
+	cfg.UpdatedBy = user.Username
+	if cfg.UpdatedBy == "" {
+		cfg.UpdatedBy = strconv.Itoa(user.ID)
+	}
+	cfg.UpdatedAt = g.now().UTC()
+	saved, err := g.projectAIConfigs.UpsertProjectAIConfig(c.Context(), cfg)
+	if err != nil {
+		return storeError(err)
+	}
+	audit.Success = true
+	return sendProjectAIConfig(c, saved)
 }
 
 func (g *Gateway) getIssueAIAnalysis(c fiber.Ctx) error {
@@ -177,7 +178,7 @@ func (g *Gateway) postIssueAIAnalysis(c fiber.Ctx) error {
 	}
 	project := currentProject(c)
 	refresh := c.Query("refresh") == "1"
-	res, err := g.issueAI.svc.AnalyzeManual(
+	res, err := g.issueAI.AnalyzeManual(
 		c.Context(),
 		issueai.ClientSnapshot{Enabled: state.enabled, Client: state.client},
 		project,
@@ -252,9 +253,9 @@ func compactMetricResponse(body []byte, maxPoints int) any {
 }
 
 func (g *Gateway) issueAILogs(ctx context.Context, project meta.ProjectInfo, traceID string, at time.Time) string {
-	return g.issueAI.svc.TraceLogs(ctx, project, traceID, at)
+	return g.issueAI.TraceLogs(ctx, project, traceID, at)
 }
 
 func (g *Gateway) issueAITrace(ctx context.Context, project meta.ProjectInfo, traceID string) string {
-	return g.issueAI.svc.TraceSummary(ctx, project, traceID)
+	return g.issueAI.TraceSummary(ctx, project, traceID)
 }

@@ -46,14 +46,6 @@ func (stubIssueQuerier) MetricsStringList(context.Context, meta.ProjectInfo, str
 	return nil, nil
 }
 
-type stubProjectLookup struct {
-	project meta.ProjectInfo
-}
-
-func (s stubProjectLookup) GetProject(context.Context, int) (*meta.Project, error) {
-	return &meta.Project{ID: s.project.ID, Slug: s.project.Slug, Name: s.project.Slug}, nil
-}
-
 type stubIssueStore struct {
 	mu    sync.Mutex
 	issue meta.IssueView
@@ -178,44 +170,8 @@ func TestClaimEpochFencingRejectsStaleEpochAndLogsWarning(t *testing.T) {
 	}
 }
 
-func TestWorkerRecoversFromProcessPanicAndBoundsIdleEpochs(t *testing.T) {
-	store := &stubIssueStore{
-		issue: meta.IssueView{ID: 1, ProjectID: 7, Fingerprint: "fp-1", Title: "boom"},
-	}
-	var calls int
-	svc := New(Config{
-		Projects:     stubProjectLookup{project: meta.ProjectInfo{ID: 7, Slug: "alpha"}},
-		Issues:       store,
-		Querier:      stubIssueQuerier{},
-		DynamicAI:    true,
-		EvidenceWait: time.Millisecond,
-		Logger:       slog.New(slog.NewTextHandler(bytes.NewBuffer(nil), nil)),
-		ClientProvider: func() ClientSnapshot {
-			calls++
-			if calls == 2 { // 1st call is inside New(), 2nd call is inside worker process()
-				panic("simulated client provider panic")
-			}
-			return ClientSnapshot{
-				Enabled: true,
-				Client: &stubAIClient{
-					responses: []ai.ChatResponse{
-						{
-							Content: `{"summary":"recovered","probable_causes":[{"cause":"c","confidence":"high","evidence":"e"}],"suggested_actions":["a"]}`,
-						},
-					},
-				},
-			}
-		},
-	})
-	t.Cleanup(func() { _ = svc.Close(context.Background()) })
-
-	// First job panics inside process(); worker goroutine must recover and stay alive for the next job.
-	svc.process(context.Background(), job{projectID: 7, issueID: 1})
-	svc.process(context.Background(), job{projectID: 7, issueID: 1})
-	if store.saves != 1 {
-		t.Fatalf("expected worker to survive panic and save second analysis, saves=%d", store.saves)
-	}
-
+func TestManualIssueLocksBoundIdleEpochs(t *testing.T) {
+	svc := New(Config{})
 	// Idle epochs map must stay bounded rather than growing without limit.
 	for i := 1; i <= maxTrackedIssueEpochs+500; i++ {
 		_, rel, err := svc.acquireIssueLock(context.Background(), issueKey{projectID: 7, issueID: i})

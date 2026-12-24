@@ -109,6 +109,12 @@
 
 `POST /api/ai/test` 由网关使用已保存并启用的 Issue AI 思考、输出上限和超时设置，同步发起一次非流式请求。输出上限为空时，Anthropic 使用 `max_tokens: 16384`，OpenAI、DeepSeek 和 Ollama 省略输出上限。成功响应含 `executed_from: "gateway"`、`latency_ms`、`model`、`echo` 和 `finish_reason`，有请求 ID 时还会返回 `provider_request_id`。AI 关闭时返回 HTTP 409。供应商调用失败时返回 HTTP 502、诊断类别 `kind` 和 `executed_from`，不回显供应商错误原文或凭据，不回滚设置或禁用 AI。
 
+#### 项目自动 Issue AI 分析
+
+有项目访问权限的查看者、成员和管理员可通过 `GET /api/projects/:id/ai-config` 读取配置。响应包含 `project_id`、`automatic_issue_analysis_enabled`（默认 `false`）、`automatic_daily_limit`（整数 1–10000，默认 `20`），有更新记录时还会返回 `updated_at` 和 `updated_by`。
+
+仅管理员可通过 `PUT /api/projects/:id/ai-config` 更新开关或上限，也可以同时更新两者。请求使用 JSON 对象，省略的字段保留原值。未知字段、空值或超出范围的上限返回 HTTP 400。响应返回保存后的配置。元数据数据库持久保存配置，重启后仍生效，并按最近 24 小时统计自动任务数。仅当全局 AI 和项目开关均开启时，新 Issue 才会触发自动分析。
+
 #### Issue AI Agent 凭据与注册表
 
 以下端点仅限实例管理员。启用 CSRF 防护时，使用会话创建或吊销令牌还需通过 CSRF 校验。

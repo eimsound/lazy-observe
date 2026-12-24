@@ -906,6 +906,29 @@ func TestStorageGatewayE2E(t *testing.T) {
 		t.Fatalf("dynamic AI settings: %#v", aiSettings)
 	}
 
+	aiConfigURL := fmt.Sprintf("%s/api/projects/%d/ai-config", base, p1.ID)
+	var aiConfig map[string]any
+	jsonAPI(t, client, http.MethodGet, aiConfigURL, adminCookie, nil, &aiConfig, http.StatusOK)
+	if _, present := aiConfig["notify_on_automatic_analysis"]; present ||
+		aiConfig["automatic_issue_analysis_enabled"] != false || aiConfig["automatic_daily_limit"] != float64(20) {
+		t.Fatalf("default project AI config: %#v", aiConfig)
+	}
+	aiConfig = nil
+	jsonAPI(
+		t,
+		client,
+		http.MethodPut,
+		aiConfigURL,
+		adminCookie,
+		map[string]any{"automatic_issue_analysis_enabled": true},
+		&aiConfig,
+		http.StatusOK,
+	)
+	if _, present := aiConfig["notify_on_automatic_analysis"]; present ||
+		aiConfig["automatic_issue_analysis_enabled"] != true {
+		t.Fatalf("project AI opt-in: %#v", aiConfig)
+	}
+
 	traceLogMarker := "issue-ai-database-warning-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	postProto(t, client, base+"/v1/logs", token1, traceLogsPayload(defaultTraceID, traceLogMarker))
 	traceLogQuery := base + "/api/v1/logs/query?" + url.Values{
@@ -990,7 +1013,8 @@ func TestStorageGatewayE2E(t *testing.T) {
 	})
 	aiEndpoint := fmt.Sprintf("%s/api/issues/%d/ai-analysis", base, aiIssues.Issues[0].ID)
 	var analysis map[string]any
-	waitFor(t, 30*time.Second, func() bool {
+	// Allow for the 10s settling window, up to 30s for the embedded Agent poll and 5s for visibility.
+	waitFor(t, 60*time.Second, func() bool {
 		req, _ := http.NewRequest(http.MethodGet, aiEndpoint, nil)
 		addSessionCookies(req, adminCookie)
 		req.Header.Set("X-LO-Project", "default")

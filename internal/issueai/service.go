@@ -1,17 +1,4 @@
-// Package issueai implements the domain orchestration for automatic and manual
-// Issue AI root-cause analysis: per-project budgets, fair scheduling queues,
-// split rate limits, monotonic claim_epoch fencing, untrusted context assembly,
-// and strict JSON analysis generation.
-//
-// Persistence boundary note (ADR 0008):
-// The full durable job/attempt table and async HTTP workflow described in
-// .agents/docs/plans/issue-ai-analysis.md will replace only the store/lease
-// seam inside this package without changing internal/gateway handlers. Until
-// that migration lands, this service reuses issues.ai_analysis /
-// issues.ai_analysis_at (guarded by SaveIssueAnalysis's stale-timestamp check)
-// combined with in-process monotonic claim_epoch fencing per (project, issue)
-// so HTTP contracts stay 100% backward compatible and no baseline SQL schema
-// churn is introduced alongside parallel branches.
+// Package issueai implements Issue AI analysis and durable task execution.
 package issueai
 
 import (
@@ -19,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,28 +13,17 @@ import (
 	"unicode/utf8"
 
 	"github.com/eimsound/lazy-observe/internal/ai"
-	"github.com/eimsound/lazy-observe/internal/errortrack"
 	"github.com/eimsound/lazy-observe/internal/meta"
 	"github.com/eimsound/lazy-observe/internal/query"
 	"github.com/eimsound/lazy-observe/internal/state"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/metric"
-	"go.opentelemetry.io/otel/metric/noop"
 )
 
 const (
-	ContextBudget          = 24 << 10
-	ManualRateLimit        = 6
-	AutoRateLimit          = 2
-	DefaultAutoDailyBudget = 20
-	MaxAutoDailyBudget     = 1000
-	QueueSize              = 128
-	ProjectQueueCap        = 16
-	DefaultAutoTimeout     = 30 * time.Second
-	DefaultManualTimeout   = 60 * time.Second
-	DefaultEvidenceWait    = 5 * time.Second
-	DefaultMaxErrorLine    = 4 << 20
-	maxTrackedIssueEpochs  = 8192
+	ContextBudget         = 24 << 10
+	ManualRateLimit       = 6
+	DefaultManualTimeout  = 60 * time.Second
+	DefaultMaxErrorLine   = 4 << 20
+	maxTrackedIssueEpochs = 8192
 )
 
 var (
@@ -58,12 +33,6 @@ var (
 	// monotonic fencing epoch before publishing its result.
 	ErrStaleClaimEpoch = errors.New("stale issue AI claim epoch")
 )
-
-// ProjectPolicy governs automatic Issue AI execution for one project.
-type ProjectPolicy struct {
-	AutoAnalysisEnabled bool `json:"auto_analysis_enabled"`
-	DailyBudget         int  `json:"daily_budget"`
-}
 
 // Cause is one structured root-cause hypothesis returned by the LLM.
 type Cause struct {
@@ -100,11 +69,6 @@ type ClientSnapshot struct {
 	Client  ai.Client
 }
 
-// ProjectStore resolves project metadata for background jobs.
-type ProjectStore interface {
-	GetProject(context.Context, int) (*meta.Project, error)
-}
-
 // IssueStore reads issues and persists analysis results.
 type IssueStore interface {
 	GetIssue(context.Context, int, int) (meta.IssueView, error)
@@ -113,21 +77,13 @@ type IssueStore interface {
 
 // Config configures the Issue AI domain service.
 type Config struct {
-	Projects           ProjectStore
-	Issues             IssueStore
-	Querier            query.ProjectQuerier
-	Limits             state.Limiter
-	ClientProvider     func() ClientSnapshot
-	DynamicAI          bool
-	DefaultDailyBudget int
-	AutoTimeout        time.Duration
-	ManualTimeout      time.Duration
-	EvidenceWait       time.Duration
-	ProjectQueueCap    int
-	MaxErrorLineBytes  int
-	Now                func() time.Time
-	Logger             *slog.Logger
-	MeterProvider      metric.MeterProvider
+	Issues            IssueStore
+	Querier           query.ProjectQuerier
+	Limits            state.Limiter
+	ManualTimeout     time.Duration
+	MaxErrorLineBytes int
+	Now               func() time.Time
+	Logger            *slog.Logger
 }
 
 type issueKey struct {
@@ -136,67 +92,27 @@ type issueKey struct {
 }
 
 type issueSlot struct {
-	sem   chan struct{}
-	refs  int
-	epoch uint64
+	sem  chan struct{}
+	refs int
 }
 
-type job struct {
-	projectID int
-	issueID   int
-}
-
-// Service coordinates automatic background and manual on-demand Issue AI
-// analysis with per-project budgets, fair queues, split rate limit buckets,
-// and monotonic claim_epoch fencing.
+// Service handles synchronous manual Issue AI requests.
 type Service struct {
-	projects          ProjectStore
 	issues            IssueStore
 	querier           query.ProjectQuerier
 	limits            state.Limiter
-	clientProvider    func() ClientSnapshot
 	now               func() time.Time
 	logger            *slog.Logger
-	outcomes          metric.Int64Counter
 	maxErrorLineBytes int
 
-	cancel  context.CancelFunc
-	done    chan struct{}
-	enabled bool
-	close   sync.Once
-
-	autoTimeout     time.Duration
-	manualTimeout   time.Duration
-	evidenceWait    time.Duration
-	projectQueueCap int
-
-	policyMu           sync.RWMutex
-	defaultAutoEnabled bool
-	defaultDailyBudget int
-	policies           map[int]ProjectPolicy
-
-	queueMu       sync.Mutex
-	projectQueues map[int][]job
-	projectOrder  []int
-	queuedTotal   int
-	pending       map[issueKey]struct{}
-	closing       bool
-	notify        chan struct{}
+	manualTimeout time.Duration
 
 	flightMu sync.Mutex
 	flights  map[issueKey]*issueSlot
 	epochs   map[issueKey]uint64
 }
 
-// New constructs and starts (when configured) the Issue AI domain service.
 func New(cfg Config) *Service {
-	defaultDailyBudget := cfg.DefaultDailyBudget
-	if defaultDailyBudget <= 0 {
-		defaultDailyBudget = DefaultAutoDailyBudget
-	}
-	if defaultDailyBudget > MaxAutoDailyBudget {
-		defaultDailyBudget = MaxAutoDailyBudget
-	}
 	now := cfg.Now
 	if now == nil {
 		now = time.Now
@@ -209,69 +125,27 @@ func New(cfg Config) *Service {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	autoTimeout := cfg.AutoTimeout
-	if autoTimeout <= 0 {
-		autoTimeout = DefaultAutoTimeout
-	}
 	manualTimeout := cfg.ManualTimeout
 	if manualTimeout <= 0 {
 		manualTimeout = DefaultManualTimeout
-	}
-	evidenceWait := cfg.EvidenceWait
-	if evidenceWait <= 0 {
-		evidenceWait = DefaultEvidenceWait
-	}
-	projectQueueCap := cfg.ProjectQueueCap
-	if projectQueueCap <= 0 {
-		projectQueueCap = ProjectQueueCap
 	}
 	maxErrorLineBytes := cfg.MaxErrorLineBytes
 	if maxErrorLineBytes <= 0 {
 		maxErrorLineBytes = DefaultMaxErrorLine
 	}
 
-	s := &Service{
-		projects:           cfg.Projects,
-		issues:             cfg.Issues,
-		querier:            cfg.Querier,
-		limits:             limits,
-		clientProvider:     cfg.ClientProvider,
-		now:                now,
-		logger:             logger,
-		outcomes:           newOutcomeCounter(cfg.MeterProvider),
-		maxErrorLineBytes:  maxErrorLineBytes,
-		done:               make(chan struct{}),
-		autoTimeout:        autoTimeout,
-		manualTimeout:      manualTimeout,
-		evidenceWait:       evidenceWait,
-		projectQueueCap:    projectQueueCap,
-		defaultAutoEnabled: true,
-		defaultDailyBudget: defaultDailyBudget,
-		policies:           make(map[int]ProjectPolicy),
-		projectQueues:      make(map[int][]job),
-		pending:            make(map[issueKey]struct{}),
-		notify:             make(chan struct{}, 1),
-		flights:            make(map[issueKey]*issueSlot),
-		epochs:             make(map[issueKey]uint64),
+	return &Service{
+		issues:            cfg.Issues,
+		querier:           cfg.Querier,
+		limits:            limits,
+		now:               now,
+		logger:            logger,
+		maxErrorLineBytes: maxErrorLineBytes,
+		manualTimeout:     manualTimeout,
+		flights:           make(map[issueKey]*issueSlot),
+		epochs:            make(map[issueKey]uint64),
 	}
 
-	snap := s.clientSnapshot()
-	if s.issues == nil || s.projects == nil || (!cfg.DynamicAI && (!snap.Enabled || snap.Client == nil)) {
-		close(s.done)
-		return s
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s.cancel = cancel
-	s.enabled = true
-	go s.run(ctx)
-	return s
-}
-
-func (s *Service) clientSnapshot() ClientSnapshot {
-	if s == nil || s.clientProvider == nil {
-		return ClientSnapshot{}
-	}
-	return s.clientProvider()
 }
 
 // ManualTimeout returns the configured deadline for manual analysis calls.
@@ -287,56 +161,6 @@ func (s *Service) SetManualTimeout(d time.Duration) {
 	if s != nil {
 		s.manualTimeout = d
 	}
-}
-
-// SetEvidenceWait overrides the evidence wait window for automatic analysis (used by tests).
-func (s *Service) SetEvidenceWait(d time.Duration) {
-	if s != nil {
-		s.evidenceWait = d
-	}
-}
-
-// SetAutomationEnabled toggles automatic background intake (used by tests).
-func (s *Service) SetAutomationEnabled(enabled bool) {
-	if s == nil {
-		return
-	}
-	s.queueMu.Lock()
-	s.enabled = enabled
-	s.queueMu.Unlock()
-}
-
-// ProjectPolicy returns the effective automatic analysis policy for projectID.
-func (s *Service) ProjectPolicy(projectID int) ProjectPolicy {
-	if s == nil {
-		return ProjectPolicy{AutoAnalysisEnabled: false, DailyBudget: 0}
-	}
-	s.policyMu.RLock()
-	defer s.policyMu.RUnlock()
-	if policy, ok := s.policies[projectID]; ok {
-		return policy
-	}
-	return ProjectPolicy{
-		AutoAnalysisEnabled: s.defaultAutoEnabled,
-		DailyBudget:         s.defaultDailyBudget,
-	}
-}
-
-// SetProjectPolicy updates the automatic analysis policy for projectID.
-func (s *Service) SetProjectPolicy(projectID int, policy ProjectPolicy) {
-	if s == nil {
-		return
-	}
-	s.policyMu.Lock()
-	s.policies[projectID] = policy
-	s.policyMu.Unlock()
-}
-
-func (s *Service) isInFlight(key issueKey) bool {
-	s.flightMu.Lock()
-	defer s.flightMu.Unlock()
-	_, ok := s.flights[key]
-	return ok
 }
 
 func (s *Service) pruneIdleEpochsLocked() {
@@ -381,7 +205,6 @@ func (s *Service) acquireIssueLock(ctx context.Context, key issueKey) (uint64, f
 		s.flightMu.Lock()
 		epoch := s.epochs[key] + 1
 		s.epochs[key] = epoch
-		slot.epoch = epoch
 		s.flightMu.Unlock()
 
 		var once sync.Once
@@ -397,49 +220,6 @@ func (s *Service) acquireIssueLock(ctx context.Context, key issueKey) (uint64, f
 	}
 }
 
-func (s *Service) tryAcquireIssueLock(key issueKey) (uint64, func(), bool) {
-	s.flightMu.Lock()
-	slot, ok := s.flights[key]
-	if !ok {
-		slot = &issueSlot{sem: make(chan struct{}, 1)}
-		s.flights[key] = slot
-	}
-	slot.refs++
-	s.flightMu.Unlock()
-
-	releaseRef := func() {
-		s.flightMu.Lock()
-		slot.refs--
-		if slot.refs == 0 && s.flights[key] == slot {
-			delete(s.flights, key)
-			s.pruneIdleEpochsLocked()
-		}
-		s.flightMu.Unlock()
-	}
-
-	select {
-	case slot.sem <- struct{}{}:
-		s.flightMu.Lock()
-		epoch := s.epochs[key] + 1
-		s.epochs[key] = epoch
-		slot.epoch = epoch
-		s.flightMu.Unlock()
-
-		var once sync.Once
-		return epoch, func() {
-			once.Do(func() {
-				<-slot.sem
-				releaseRef()
-			})
-		}, true
-	default:
-		releaseRef()
-		return 0, nil, false
-	}
-}
-
-// checkClaimEpoch enforces monotonic fencing before persisting an analysis
-// result and logs a warning whenever a stale epoch is rejected.
 func (s *Service) checkClaimEpoch(key issueKey, claimEpoch uint64) error {
 	if s == nil || claimEpoch == 0 {
 		return nil
@@ -470,303 +250,7 @@ func (s *Service) CurrentEpoch(projectID, issueID int) uint64 {
 	return s.epochs[issueKey{projectID: projectID, issueID: issueID}]
 }
 
-func (s *Service) signalWorker() {
-	select {
-	case s.notify <- struct{}{}:
-	default:
-	}
-}
-
-// HandleIssueChange queues committed new_issue events onto the fair per-project
-// queue without blocking error ingestion.
-func (s *Service) HandleIssueChange(_ context.Context, change errortrack.IssueChange) error {
-	if s == nil || change.Kind != "new_issue" {
-		return nil
-	}
-	snap := s.clientSnapshot()
-	if !snap.Enabled || snap.Client == nil {
-		return nil
-	}
-	policy := s.ProjectPolicy(change.ProjectID)
-	if !policy.AutoAnalysisEnabled || policy.DailyBudget <= 0 {
-		s.record("disabled")
-		return nil
-	}
-	key := issueKey{projectID: change.ProjectID, issueID: change.IssueID}
-	if s.isInFlight(key) {
-		s.record("deduped")
-		return nil
-	}
-	s.queueMu.Lock()
-	if !s.enabled || s.closing {
-		s.queueMu.Unlock()
-		return nil
-	}
-	if _, exists := s.pending[key]; exists {
-		s.queueMu.Unlock()
-		s.record("deduped")
-		return nil
-	}
-	projectQueue := s.projectQueues[change.ProjectID]
-	if s.queuedTotal >= QueueSize || len(projectQueue) >= s.projectQueueCap {
-		s.queueMu.Unlock()
-		s.record("queue_full")
-		s.logger.Warn(
-			"automatic issue AI analysis queue full",
-			"project_id", change.ProjectID,
-			"issue_id", change.IssueID,
-		)
-		return nil
-	}
-	if len(projectQueue) == 0 {
-		s.projectOrder = append(s.projectOrder, change.ProjectID)
-	}
-	s.projectQueues[change.ProjectID] = append(projectQueue, job{
-		projectID: change.ProjectID,
-		issueID:   change.IssueID,
-	})
-	s.queuedTotal++
-	s.pending[key] = struct{}{}
-	s.queueMu.Unlock()
-	s.signalWorker()
-	return nil
-}
-
-func (s *Service) dequeue() (job, bool, bool) {
-	s.queueMu.Lock()
-	defer s.queueMu.Unlock()
-	if len(s.projectOrder) == 0 {
-		return job{}, false, s.closing
-	}
-	projectID := s.projectOrder[0]
-	s.projectOrder = s.projectOrder[1:]
-	queue := s.projectQueues[projectID]
-	next := queue[0]
-	queue = queue[1:]
-	if len(queue) == 0 {
-		delete(s.projectQueues, projectID)
-	} else {
-		s.projectQueues[projectID] = queue
-		s.projectOrder = append(s.projectOrder, projectID)
-	}
-	s.queuedTotal--
-	delete(s.pending, issueKey(next))
-	return next, true, s.closing
-}
-
-func (s *Service) run(ctx context.Context) {
-	defer close(s.done)
-	for {
-		next, ok, closing := s.dequeue()
-		if ok {
-			if ctx.Err() != nil {
-				return
-			}
-			jobCtx, cancel := context.WithTimeout(ctx, s.autoTimeout)
-			s.process(jobCtx, next)
-			cancel()
-			continue
-		}
-		if closing {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-s.notify:
-		}
-	}
-}
-
-func (s *Service) process(ctx context.Context, next job) {
-	defer func() {
-		if r := recover(); r != nil {
-			s.logger.Error(
-				"issue AI worker recovered from panic",
-				"project_id", next.projectID,
-				"issue_id", next.issueID,
-				"panic", r,
-				"stack", string(debug.Stack()),
-			)
-		}
-	}()
-	snap := s.clientSnapshot()
-	if !snap.Enabled || snap.Client == nil {
-		return
-	}
-	policy := s.ProjectPolicy(next.projectID)
-	if !policy.AutoAnalysisEnabled || policy.DailyBudget <= 0 {
-		s.record("disabled")
-		return
-	}
-	key := issueKey(next)
-	claimEpoch, release, acquired := s.tryAcquireIssueLock(key)
-	if !acquired {
-		s.record("deduped")
-		return
-	}
-	defer release()
-
-	if !s.AllowAuto(ctx, next.projectID) {
-		s.record("rate_limited")
-		s.logger.Warn(
-			"automatic issue AI analysis skipped",
-			"project_id", next.projectID,
-			"issue_id", next.issueID,
-			"stage", "rate_limit",
-		)
-		return
-	}
-	if !s.AllowAutoDaily(ctx, next.projectID, policy.DailyBudget) {
-		s.record("budget_exceeded")
-		s.logger.Warn(
-			"automatic issue AI analysis skipped",
-			"project_id", next.projectID,
-			"issue_id", next.issueID,
-			"stage", "daily_budget",
-		)
-		return
-	}
-	projectRow, err := s.projects.GetProject(ctx, next.projectID)
-	if err != nil {
-		s.logger.Warn(
-			"automatic issue AI analysis failed",
-			"project_id", next.projectID,
-			"issue_id", next.issueID,
-			"stage", "project",
-			"error", err,
-		)
-		s.record("failed")
-		return
-	}
-	project := meta.ProjectInfo{ID: projectRow.ID, Name: projectRow.Name, Slug: projectRow.Slug}
-	row, err := s.issues.GetIssue(ctx, project.ID, next.issueID)
-	if err != nil {
-		s.logger.Warn(
-			"automatic issue AI analysis failed",
-			"project_id", project.ID,
-			"issue_id", next.issueID,
-			"stage", "issue",
-			"error", err,
-		)
-		s.record("failed")
-		return
-	}
-	if row.AIAnalysisAt != nil && row.AIAnalysis != nil {
-		return
-	}
-	s.waitForEvidence(ctx, project, row.Fingerprint)
-	_, _, usage, err := s.GenerateAndStore(ctx, snap, project, row, claimEpoch)
-	if err != nil {
-		s.logger.Warn(
-			"automatic issue AI analysis failed",
-			"project_id", project.ID,
-			"issue_id", row.ID,
-			"claim_epoch", claimEpoch,
-			"stage", "analysis",
-			"error", err,
-		)
-		s.record("failed")
-		return
-	}
-	s.record("completed")
-	s.logger.Info(
-		"automatic issue AI analysis completed",
-		"project_id", project.ID,
-		"issue_id", row.ID,
-		"claim_epoch", claimEpoch,
-		"input_tokens", usage.InputTokens,
-		"output_tokens", usage.OutputTokens,
-		"total_tokens", usage.TotalTokens(),
-	)
-}
-
-func (s *Service) waitForEvidence(ctx context.Context, project meta.ProjectInfo, fingerprint string) {
-	wait := s.evidenceWait
-	if wait <= 0 {
-		wait = DefaultEvidenceWait
-	}
-	s.queueMu.Lock()
-	closing := s.closing
-	s.queueMu.Unlock()
-	if closing {
-		return
-	}
-	deadline := time.NewTimer(wait)
-	defer deadline.Stop()
-	ticker := time.NewTicker(200 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		if events, err := s.Events(ctx, project, fingerprint, 1); err == nil && len(events) > 0 {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-deadline.C:
-			return
-		case <-ticker.C:
-		}
-	}
-}
-
-// Close stops accepting new automatic jobs and drains already-queued work
-// before cancelling in-flight provider calls when the shutdown budget nears
-// exhaustion.
-func (s *Service) Close(ctx context.Context) error {
-	if s == nil {
-		return nil
-	}
-	s.queueMu.Lock()
-	s.closing = true
-	s.queueMu.Unlock()
-	s.signalWorker()
-
-	select {
-	case <-s.done:
-		s.cancelWorker()
-		return nil
-	default:
-	}
-
-	if deadline, hasDeadline := ctx.Deadline(); hasDeadline {
-		remaining := time.Until(deadline)
-		grace := remaining * 3 / 4
-		if grace > 0 {
-			timer := time.NewTimer(grace)
-			defer timer.Stop()
-			select {
-			case <-s.done:
-				s.cancelWorker()
-				return nil
-			case <-ctx.Done():
-				s.cancelWorker()
-				return ctx.Err()
-			case <-timer.C:
-				s.cancelWorker()
-			}
-		} else {
-			s.cancelWorker()
-		}
-	}
-
-	select {
-	case <-s.done:
-		s.cancelWorker()
-		return nil
-	case <-ctx.Done():
-		s.cancelWorker()
-		return ctx.Err()
-	}
-}
-
-func (s *Service) cancelWorker() {
-	s.close.Do(func() {
-		if s.cancel != nil {
-			s.cancel()
-		}
-	})
-}
+func (*Service) Close(context.Context) error { return nil }
 
 // AllowManual checks the manual Issue AI rate limit bucket for one project.
 func (s *Service) AllowManual(ctx context.Context, projectID int) bool {
@@ -778,35 +262,6 @@ func (s *Service) AllowManual(ctx context.Context, projectID int) bool {
 		"issue-ai:manual:project:"+strconv.Itoa(projectID),
 		ManualRateLimit,
 		time.Minute,
-	)
-	return err == nil && allowed
-}
-
-// AllowAuto checks the automatic per-minute Issue AI rate limit bucket.
-func (s *Service) AllowAuto(ctx context.Context, projectID int) bool {
-	if s == nil || s.limits == nil {
-		return true
-	}
-	allowed, err := s.limits.Allow(
-		ctx,
-		"issue-ai:auto:project:"+strconv.Itoa(projectID),
-		AutoRateLimit,
-		time.Minute,
-	)
-	return err == nil && allowed
-}
-
-// AllowAutoDaily checks the automatic UTC daily budget bucket for one project.
-func (s *Service) AllowAutoDaily(ctx context.Context, projectID, budget int) bool {
-	if s == nil || s.limits == nil || budget <= 0 {
-		return false
-	}
-	day := s.now().UTC().Format("2006-01-02")
-	allowed, err := s.limits.Allow(
-		ctx,
-		"issue-ai:auto-daily:project:"+strconv.Itoa(projectID)+":"+day,
-		budget,
-		24*time.Hour,
 	)
 	return err == nil && allowed
 }
@@ -966,22 +421,4 @@ func ValidateAnalysis(result Analysis) (Analysis, error) {
 		}
 	}
 	return result, nil
-}
-
-func newOutcomeCounter(provider metric.MeterProvider) metric.Int64Counter {
-	if provider == nil {
-		provider = noop.NewMeterProvider()
-	}
-	counter, err := provider.Meter("github.com/eimsound/lazy-observe/internal/issueai").Int64Counter(
-		"lazy_observe.issue_ai.automatic_outcomes",
-		metric.WithDescription("Automatic Issue AI analyses by outcome."),
-	)
-	if err != nil {
-		counter, _ = noop.NewMeterProvider().Meter("").Int64Counter("lazy_observe.issue_ai.automatic_outcomes")
-	}
-	return counter
-}
-
-func (s *Service) record(outcome string) {
-	s.outcomes.Add(context.Background(), 1, metric.WithAttributes(attribute.String("outcome", outcome)))
 }

@@ -109,6 +109,12 @@ Administrators use `GET /api/ai/settings` and `PUT /api/ai/settings`. PUT preser
 
 `POST /api/ai/test` makes one synchronous, non-streaming request from the gateway using the saved, enabled Issue AI thinking, output and timeout settings. With a null output limit, Anthropic receives `max_tokens: 16384`. OpenAI, DeepSeek and Ollama omit the output limit. A successful response includes `executed_from: "gateway"`, `latency_ms`, `model`, `echo`, `finish_reason` and, when available, `provider_request_id`. Disabled AI returns HTTP 409. A failed provider call returns HTTP 502 with a diagnostic `kind` and `executed_from`. It leaves settings and the enabled state unchanged and omits provider error text and credentials.
 
+#### Automatic Issue AI analysis by project
+
+Viewers, members and administrators with project access can read `GET /api/projects/:id/ai-config`. It returns `project_id`, `automatic_issue_analysis_enabled` (default `false`), `automatic_daily_limit` (integer 1–10000, default `20`) and, when available, `updated_at` and `updated_by`.
+
+Only administrators can use `PUT /api/projects/:id/ai-config`. Send a JSON object with the switch, the limit or both. Omitted fields keep their values. Unknown fields, nulls and out-of-range limits return HTTP 400. The response shows the saved configuration. The metadata database stores the settings across restarts and enforces the limit over a rolling 24 hours. New issues trigger automatic analysis only when both global AI and the project switch are enabled.
+
 #### Issue AI agent credentials and registry
 
 These endpoints require an instance administrator. Session requests that create or revoke tokens also require CSRF protection when enabled.
