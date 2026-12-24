@@ -13,11 +13,15 @@ import {
   normalizeIssueAiAnalysisAccepted,
   normalizeIssueAiAnalysisStatus,
   normalizeIssueAiJob,
+  normalizeIssueAiAttempts,
+  normalizeIssueAiInvocation,
+  normalizeIssueAiContext,
   isIssueAiJobActive,
   resolveAssistantTimeRange,
   validateAiSettingsUpdate,
 } from "./ai-contract.ts";
-import { getIssueAiAnalysis, requestIssueAiAnalysis, shouldPollIssueAiJob, updateAiSettings } from "./ai.ts";
+import { getIssueAiAnalysis, getIssueAiAttempts, getIssueAiContext, getIssueAiInvocation,
+  requestIssueAiAnalysis, shouldPollIssueAiJob, updateAiSettings } from "./ai.ts";
 import { ApiError } from "./client.ts";
 import { mockAiSettingsPut, mockGetIssueAiJob, mockRequestIssueAnalysis } from "./mock-ai.ts";
 
@@ -409,6 +413,10 @@ test("manual analysis sends a UUID v4 on HTTP without crypto.randomUUID", async 
   });
   assert.equal((await requestIssueAiAnalysis("42", { project: "demo" })).job_id, 8);
   assert.equal(getRandomValues.mock.calls.length, 1);
+  const first = key;
+  vi.stubGlobal("crypto", {});
+  await requestIssueAiAnalysis("42", { project: "demo" });
+  assert.notEqual(key, first);
   assert.match(key, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
 });
 
@@ -444,4 +452,114 @@ test("mock jobs replay and coalesce within a project, then allow a fresh run", a
   } finally {
     vi.useRealTimers();
   }
+});
+
+const started = "2026-12-21T01:02:03.456789Z";
+const config = {
+  job_id: 9, seq: 1, started_at: started, provider: "deepseek", model: "demo",
+  protocol: "openai_compatible", base_url: "https://api.deepseek.com",
+  thinking_config: { thinking: { type: "enabled" }, reasoning_effort: "high" },
+  model_params: { temperature: 0, max_output_tokens: 4096 },
+  connect_timeout_seconds: 10, total_timeout_seconds: 120, max_response_bytes: 8388608,
+};
+const attempt = {
+  ...config, id: 11, status: "succeeded", error_class: null, error_message: null, http_status: 200,
+  response_content: "{}", response_reasoning: "evidence", tool_calls: null,
+  raw_usage: ' { "count": 42, "count": 43 }\n', input_tokens: null, output_tokens: null, total_tokens: null,
+  reasoning_tokens: null, cache_read_tokens: null, cache_creation_tokens: null,
+  provider_request_id: "request", finish_reason: "stop", parse_error: null, finished_at: started, next_retry_at: null,
+};
+const invocation = {
+  ...config, attempt_id: 11, system_prompt: "Analyze errors", messages: [{ role: "user", content: "stack" }],
+};
+const privateFields = { claim_owner: "private", claim_epoch: 1, api_key: "secret" };
+
+test("attempts preserve verbatim usage, unknown versus zero tokens, and only public fields", () => {
+  const parse = (fields: object) => normalizeIssueAiAttempts({ job_id: 9, attempts: [{ ...attempt, ...fields }] });
+  assert.deepEqual(parse({ ...privateFields, system_prompt: "hidden" }), { job_id: 9, attempts: [attempt] });
+  assert.equal(parse({ input_tokens: 0, raw_usage: null }).attempts[0].input_tokens, 0);
+  assert.equal(parse({ thinking_config: null }).attempts[0].thinking_config, null);
+  for (const bad of [
+    { job_id: 8 }, { seq: 0 }, { status: "pending" }, { input_tokens: -1 }, { total_tokens: "0" },
+    { output_tokens: undefined }, { raw_usage: {} }, { next_retry_at: "later" }, { finished_at: 1 },
+    { http_status: 99 }, { http_status: 1000 }, { base_url: 1 }, { tool_calls: {} },
+    { thinking_config: [] }, { model_params: null }, { http_status: "200" },
+  ]) assert.throws(() => parse(bad), TypeError);
+  assert.throws(() => normalizeIssueAiAttempts({ job_id: 9, attempts: null }));
+  const retry = { ...attempt, id: 12, seq: 2 };
+  const lost = { ...attempt, status: "lease_lost", next_retry_at: started };
+  assert.deepEqual(normalizeIssueAiAttempts({ job_id: 9, attempts: [retry, lost] }).attempts, [lost, retry]);
+  assert.throws(() => normalizeIssueAiAttempts({ job_id: 9, attempts: [attempt, attempt] }));
+});
+
+test.each([
+  ["https://gateway.example.com/v1?api-version=2024-06-01", "https://gateway.example.com/v1"],
+  ["https://user:pass@gateway.example.com/v1", "https://gateway.example.com/v1"],
+  ["http://gateway.example.com/v1#frag", "http://gateway.example.com/v1"],
+  ["ftp://user:pass@gateway.example.com/v1?token=secret#frag", "ftp://gateway.example.com/v1"],
+  ["invalid", "invalid"],
+  ["http://user:pass@bad host/v1?token=secret#frag", "http://bad host/v1"],
+])("configuration errors retain a redacted base URL in attempts and invocations (%#)", (base_url, expected) => {
+  const failed = { ...attempt, status: "failed", error_class: "configuration_error", base_url };
+  const result = normalizeIssueAiAttempts({ job_id: 9, attempts: [failed] });
+  assert.deepEqual(result.attempts[0], { ...failed, base_url: expected });
+  assert.equal(normalizeIssueAiInvocation({ ...invocation, base_url }).base_url, expected);
+});
+
+test("invocation projects only the public request and validates messages and timeouts", () => {
+  assert.deepEqual(normalizeIssueAiInvocation({
+    ...invocation, ...privateFields, response_content: "hidden", model_params: { ...config.model_params, ...privateFields },
+    thinking_config: { ...config.thinking_config, ...privateFields },
+  }), invocation);
+  for (const bad of [
+    { attempt_id: -1 }, { base_url: null }, { messages: {} }, { messages: [{ role: "user", content: 2 }] },
+    { total_timeout_seconds: "2" }, { started_at: null }, { system_prompt: [] }, { model_params: { temperature: "0" } },
+  ]) assert.throws(() => normalizeIssueAiInvocation({ ...invocation, ...bad }), TypeError);
+});
+
+const category = {
+  category: "trace_and_logs", candidate_limit: 64, candidate_items: 2, included_items: 1,
+  omitted_items: 1, truncated_items: 1, candidate_bytes: 6, included_bytes: 3, omitted_bytes: 3,
+  reason: "source_unavailable", unavailable_sources: ["trace_logs"],
+};
+const manifest = {
+  version: 1, digest_algorithm: "sha256", cutoff_at: started, budget_bytes: 1024, total_bytes: 5,
+  included_bytes: 3, overhead_bytes: 2, categories: [category],
+  cleaning: { nul_bytes_removed: 1, invalid_utf8_bytes_replaced: 0, control_chars_removed: 0,
+    delimiters_escaped: 0, section_headers_escaped: 0, long_fields_clipped: 0 },
+};
+const snapshot = {
+  job_id: 9, digest: "a".repeat(64), context_bytes: 5, context_text: "<栈>", created_at: started,
+  omission_manifest: manifest,
+};
+
+test("snapshot validates the version, vocabulary, and byte and item counts", () => {
+  assert.deepEqual(normalizeIssueAiContext({ ...snapshot, ...privateFields }), snapshot);
+  for (const bad of [
+    { version: 2 }, { digest_algorithm: "other" }, { cleaning: {} }, { cutoff_at: "bad" }, { total_bytes: 6 },
+    ...[{ category: "other" }, { reason: "unknown" }, { unavailable_sources: ["unknown"] },
+      { candidate_limit: -1 }, { truncated_items: 2 }, { omitted_bytes: 0 }, { included_items: 0 },
+    ].map((patch) => ({ categories: [{ ...category, ...patch }] })),
+  ]) assert.throws(() => normalizeIssueAiContext({ ...snapshot, omission_manifest: { ...manifest, ...bad } }), TypeError);
+});
+
+test("diagnostics read the scoped job endpoints with cancellation and preserve context 404", async () => {
+  vi.stubGlobal("window", { location: { origin: "http://localhost:5173" } });
+  const { signal } = new AbortController();
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    assert.equal(init.method, "GET");
+    assert.equal(init.signal, signal);
+    assert.equal(new Headers(init.headers).get("X-LO-Project"), "demo");
+    switch (url) {
+      case "/api/issue-ai/jobs/9/attempts": return Response.json({ job_id: 9, attempts: [attempt] });
+      case "/api/issue-ai/jobs/9/attempts/1/invocation": return Response.json(invocation);
+      case "/api/issue-ai/jobs/9/context": return Response.json(snapshot);
+      case "/api/issue-ai/jobs/8/context": return Response.json({ error: "expired" }, { status: 404 });
+      default: assert.fail(url);
+    }
+  });
+  assert.deepEqual((await getIssueAiAttempts(9, signal, "demo")).attempts, [attempt]);
+  assert.deepEqual(await getIssueAiInvocation(9, 1, signal, "demo"), invocation);
+  assert.deepEqual(await getIssueAiContext(9, signal, "demo"), snapshot);
+  await assert.rejects(getIssueAiContext(8, signal, "demo"), { status: 404 });
 });

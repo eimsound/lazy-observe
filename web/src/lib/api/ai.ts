@@ -10,6 +10,9 @@ import {
   normalizeIssueAiAnalysisStatus,
   normalizeIssueAiAnalysisAccepted,
   normalizeIssueAiJob,
+  normalizeIssueAiAttempts,
+  normalizeIssueAiInvocation,
+  normalizeIssueAiContext,
   isIssueAiJobActive,
   validateAiSettingsUpdate,
   type AiConfidence,
@@ -32,6 +35,10 @@ import {
 // Mock data is only for VITE_MOCK builds; load it lazily so it never ships with real chunks.
 const loadMockAi = () => import("./mock-ai");
 
+export type {
+  IssueAiAttempt, IssueAiAttemptsResponse, IssueAiAttemptInvocation, IssueAiContextSnapshot,
+  IssueAiContextOmissionManifest, IssueAiContextCategoryManifest, IssueAiContextCleaningSummary,
+} from "./ai-contract";
 export { AI_CONFIDENCES, isIssueAiJobActive };
 export type {
   AiConfidence,
@@ -146,7 +153,7 @@ function issueAiIdempotencyKey(): string {
   // Plain HTTP origins still expose getRandomValues. The legacy fallback is
   // only for deduplicating actions in runtimes without Web Crypto.
   const bytes = new Uint8Array(16);
-  if (crypto) {
+  if (typeof crypto?.getRandomValues === "function") {
     crypto.getRandomValues(bytes);
   } else {
     for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
@@ -188,4 +195,27 @@ export async function getIssueAiJob(
     base: API_ROOT, signal, project,
   });
   return normalizeIssueAiJob(raw);
+}
+
+export async function getIssueAiAttempts(jobId: number | string, signal?: AbortSignal, project?: string) {
+  const raw = IS_MOCK
+    ? await (await loadMockAi()).mockGetIssueAiAttempts(jobId, project)
+    : await apiGet<unknown>(`/issue-ai/jobs/${encodeURIComponent(jobId)}/attempts`, { base: API_ROOT, signal, project });
+  return normalizeIssueAiAttempts(raw);
+}
+
+export async function getIssueAiInvocation(jobId: number | string, seq: number, signal?: AbortSignal, project?: string) {
+  const raw = IS_MOCK
+    ? await (await loadMockAi()).mockGetIssueAiInvocation(jobId, seq, project)
+    : await apiGet<unknown>(`/issue-ai/jobs/${encodeURIComponent(jobId)}/attempts/${seq}/invocation`, {
+      base: API_ROOT, signal, project,
+    });
+  return normalizeIssueAiInvocation(raw);
+}
+
+export async function getIssueAiContext(jobId: number | string, signal?: AbortSignal, project?: string) {
+  const raw = IS_MOCK
+    ? await (await loadMockAi()).mockGetIssueAiContext(jobId, project)
+    : await apiGet<unknown>(`/issue-ai/jobs/${encodeURIComponent(jobId)}/context`, { base: API_ROOT, signal, project });
+  return normalizeIssueAiContext(raw);
 }

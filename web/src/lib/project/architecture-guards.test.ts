@@ -112,6 +112,7 @@ test("every data-rendering route page uses queryViewState so errors never fall t
 
 test("sensitive and entity-edit dialogs are always conditionally mounted (never permanently mounted)", () => {
   const guardedDialogs: Array<{ file: string; component: string; requireKey: boolean }> = [
+    { file: "components/ai/issue-ai-diagnostics.tsx", component: "IssueAiInvocationSheet", requireKey: true },
     { file: "routes/users-page.tsx", component: "CreateUserDialog", requireKey: false },
     { file: "routes/users-page.tsx", component: "ResetPasswordDialog", requireKey: true },
     { file: "routes/projects-page.tsx", component: "CreateProjectDialog", requireKey: false },
