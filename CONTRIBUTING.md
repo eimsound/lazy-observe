@@ -4,7 +4,7 @@ Thanks for helping. The project is a public preview (`v0.x`), and changes should
 
 ## Before you start
 
-Read [AGENTS.md](AGENTS.md), [requirements](.agents/docs/requirements.md), the [architecture decision records](.agents/docs/adr/), and the [glossary](.agents/docs/GLOSSARY.md).
+Read [AGENTS.md](AGENTS.md) and the project documentation under [docs/](docs/index.md) before making changes.
 
 Hard constraints:
 
@@ -12,7 +12,7 @@ Hard constraints:
 - `CGO_ENABLED=0` for Linux on `amd64` and `arm64`.
 - Node.js 26 (LTS, pinned in `mise.toml`) and pnpm (pinned in `mise.toml`) for CI-equivalent web and SDK work.
 - No AGPL or GPL dependencies. Production Go dependencies must use Apache-2.0, MIT, or BSD-2/3-Clause licenses (`scripts/check-go-licenses.sh`). Production JavaScript dependencies may also use ISC, 0BSD, or Unlicense (`scripts/check-js-licenses.sh`).
-- PoCs are local-only scratch code under `poc/<topic>/` (git-ignored, never committed). Findings worth keeping go into `.agents/docs/research/<topic>.md`. Production code belongs under `cmd/` and `internal/`; client SDKs belong under `sdk/{go,node,browser,python}`.
+- PoCs are local-only scratch code under `poc/<topic>/` (git-ignored, never committed); record durable design findings in the relevant issue or PR. Production code belongs under `cmd/` and `internal/`; client SDKs belong under `sdk/{go,node,browser,python}`.
 
 ## Development setup
 
@@ -134,7 +134,7 @@ CI runs on GitHub-hosted runners. A `changes` job classifies the diff, each busi
 
 | Changed paths | Jobs that run |
 | --- | --- |
-| `*.md` (except `docs/**`, `DESIGN.md`, and `web/THIRD_PARTY_LICENSES.md`), `LICENSE`, `NOTICE`, `.agents/**`, `.claude/**`, `.mcp.json`, `.impeccable/**`, `skills-lock.json`, `.air.toml`, `.github/ISSUE_TEMPLATE/**` | None (`ci-ok` passes directly) |
+| `*.md` (except `docs/**`, `DESIGN.md`, and `web/THIRD_PARTY_LICENSES.md`), `LICENSE`, `NOTICE`, `.air.toml`, `.github/ISSUE_TEMPLATE/**`, and local agent/tooling metadata (see `scripts/ci-changes.sh`) | None (`ci-ok` passes directly) |
 | `docs/**` | `docs` (Zensical bilingual docs build; `docs/pyproject.toml` also triggers `go` via `*pyproject.toml`) |
 | `DESIGN.md` | `design` (`mise run design-lint`) |
 | `web/THIRD_PARTY_LICENSES.md` | `web` |
@@ -163,14 +163,14 @@ CI runs on GitHub-hosted runners. A `changes` job classifies the diff, each busi
 | --- | --- | --- |
 | Pull request, push to `main` or `integration/**` | `ci.yml` | Change-scoped jobs above, aggregated by `ci-ok` |
 | Push to `main` touching `docs/**` or `.github/workflows/docs.yml`, or manual dispatch | `docs.yml` | Builds and deploys the bilingual Zensical documentation site to GitHub Pages |
-| `v*` tag or manual release dispatch | `release.yml` | Runs `amd64`/`arm64` container smoke, a Trivy image scan, a Trivy scan of the embedded Victoria binaries (`mise run storage-bin-vulns`), and the performance gates before building archives. Fixable `CRITICAL` or `HIGH` findings fail the image scan. Findings in the embedded upstream binaries only warn (ADR 0014: upstream binaries are embedded as released and never rebuilt), and that scan fails only on scanner or integrity errors (Trivy error, not analyzing exactly four Go binaries, or report and exit-code mismatch) |
+| `v*` tag or manual release dispatch | `release.yml` | Runs `amd64`/`arm64` container smoke, a Trivy image scan, a Trivy scan of the embedded Victoria binaries (`mise run storage-bin-vulns`), and the performance gates before building archives. Fixable `CRITICAL` or `HIGH` findings fail the image scan. Findings in the embedded upstream binaries only warn (upstream binaries are embedded as released and never rebuilt), and that scan fails only on scanner or integrity errors (Trivy error, not analyzing exactly four Go binaries, or report and exit-code mismatch) |
 | `sdk/go/v*`, `sdk-node-v*`, `sdk-browser-v*`, or `sdk-python-v*` tag, or manual dry-run dispatch | `sdk-release.yml` | Verifies and publishes the matching SDK (Go module proxy warm-up, npm, or PyPI trusted publishing). Manual dispatch runs a dry run without publishing |
 | Manual dispatch, weekly schedule on `main` | `bench.yml` | Runs ingest, release, query, and HA performance gates on demand and weekly |
 | Manual dispatch, daily schedule on `main` | `web-e2e-real.yml` | Runs `mise run web-e2e-real` against a real temporary server with embedded web assets, uploading Playwright report, traces, and redacted server log on failure |
 
 Performance gates are noisy on shared runners, so they run only on manual dispatch, on the weekly `bench.yml` schedule, and before a release. The PR job runs only the functional HA assertions of `e2e-ha`, never `perf-ha`. Run performance gates locally when your change is performance-sensitive.
 
-The embedded-binary scan never blocks a release because of an upstream CVE. Findings appear as `::warning::` annotations and in the job step summary, and upstream releases determine when they clear. The scan does not check whether pins are outdated. Dependency upgrades, including hand-pinned components (Victoria, Trivy, the mise bootstrap, and E2E images), come from Renovate (`.github/renovate.json`, ADR 0014). Renovate waits 7 days after publication (`scripts/release-age.env`), except for registries without timestamps (ADR 0014). Before tagging a release, check the Mend Web Portal (`https://developer.mend.io/github/eimsound/lazy-observe`) to confirm that no hand-pinned upgrade is waiting to merge. When bumping a pin manually, update the version and every sha256 line together, including the trailing `# <tag>` marker Renovate uses to sync digests. Trivy has no marker: Renovate bumps only `trivy_version`, and maintainers fill in the two sha256 values from the release's `*_checksums.txt` (`.agents/docs/plans/renovate.md`). Renovate does not run `gh release verify`, so review the diff of the first pin PR and the first Actions PR manually (`.agents/docs/plans/renovate.md`).
+The embedded-binary scan never blocks a release because of an upstream CVE. Findings appear as `::warning::` annotations and in the job step summary, and upstream releases determine when they clear. The scan does not check whether pins are outdated. Dependency upgrades, including hand-pinned components (Victoria, Trivy, the mise bootstrap, and E2E images), come from Renovate (`.github/renovate.json`). Renovate waits 7 days after publication (`scripts/release-age.env`), except for registries without timestamps. Before tagging a release, check the Mend Web Portal (`https://developer.mend.io/github/eimsound/lazy-observe`) to confirm that no hand-pinned upgrade is waiting to merge. When bumping a pin manually, update the version and every sha256 line together, including the trailing `# <tag>` marker Renovate uses to sync digests. Trivy has no marker: Renovate bumps only `trivy_version`, and maintainers fill in the two sha256 values from the release's `*_checksums.txt`. Renovate does not run `gh release verify`, so review the diff of the first pin PR and the first Actions PR manually.
 
 ### PostgreSQL dialect tests
 
