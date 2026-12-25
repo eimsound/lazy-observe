@@ -125,8 +125,8 @@ type IssueStore interface {
 	CountIssues(context.Context, int, meta.IssueListOptions) (int, error)
 	GetIssue(context.Context, int, int) (meta.IssueView, error)
 	IssueIDForErrorEvent(context.Context, int, string) (int, bool, error)
-	SetIssueStatus(context.Context, int, int, string, time.Time) (meta.IssueView, error)
-	SetIssuesStatus(context.Context, int, []int, string, time.Time) (int, error)
+	SetIssueStatus(context.Context, int, int, string) (meta.IssueView, error)
+	SetIssuesStatus(context.Context, int, []int, string) (int, error)
 }
 
 // IssueAIJobStore owns manual admission and reader-visible job state.

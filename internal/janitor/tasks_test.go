@@ -190,7 +190,7 @@ func TestSourceMapsDeleteOnlyExpiredWholeReleases(t *testing.T) {
 	payload := []byte(`{"event_id":"pending-1"}`)
 	if err := store.AcceptErrorEvents(ctx, []errortrack.InboxEntry{{
 		ProjectID: project.ID, EventID: "pending-1", Release: "pinned", CanonicalDigest: "pending-1",
-		Payload: payload, PayloadBytes: int64(len(payload)), OccurredAt: now, AcceptedAt: now,
+		Payload: payload, PayloadBytes: int64(len(payload)), OccurredAt: now,
 	}}, errortrack.InboxCapacity{MaxItems: 10, MaxBytes: 1 << 20}); err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +387,7 @@ func TestClosedIssuesDeleteOnlyExpiredResolvedOrIgnored(t *testing.T) {
 		changes, err := store.ApplyIssueDeltas(ctx, []errortrack.IssueDelta{{
 			ProjectID: project.ID, Fingerprint: item.fingerprint, Title: item.fingerprint, Level: "error",
 			Count: 7, SessionBits: 42, FirstSeen: item.seen, LastSeen: item.seen, LastEventID: "event",
-			AcceptedAt: item.seen, AppliedAt: item.seen,
+			AcceptedAt: item.seen,
 		}})
 		if err != nil {
 			t.Fatal(err)
@@ -395,7 +395,7 @@ func TestClosedIssuesDeleteOnlyExpiredResolvedOrIgnored(t *testing.T) {
 		if len(changes) != 1 {
 			t.Fatalf("issue changes=%+v", changes)
 		}
-		if _, err := store.SetIssueStatus(ctx, project.ID, changes[0].IssueID, item.status, now); err != nil {
+		if _, err := store.SetIssueStatus(ctx, project.ID, changes[0].IssueID, item.status); err != nil {
 			t.Fatal(err)
 		}
 		retained[item.fingerprint] = changes[0].IssueID

@@ -960,7 +960,6 @@ func testAISettingsDisableCAS(t *testing.T, dbURL string) {
 				LastSeen:    at,
 				LastEventID: "e1",
 				AcceptedAt:  at,
-				AppliedAt:   at,
 			},
 		},
 	)

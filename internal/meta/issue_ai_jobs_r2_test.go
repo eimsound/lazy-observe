@@ -175,12 +175,12 @@ func TestPostgresIssueAIHistoryDeletionNeverWaitsAndNoDeadlock(t *testing.T) {
 				{
 					ProjectID: proj.ID, Fingerprint: "fp-a", Title: "Err A", Level: "error",
 					LastEventID: "ev-a-2", Count: 1, FirstSeen: clock.Now(), LastSeen: clock.Now(),
-					AcceptedAt: clock.Now(), AppliedAt: clock.Now(),
+					AcceptedAt: clock.Now(),
 				},
 				{
 					ProjectID: proj.ID, Fingerprint: "fp-b", Title: "Err B", Level: "error",
 					LastEventID: "ev-b-2", Count: 1, FirstSeen: clock.Now(), LastSeen: clock.Now(),
-					AcceptedAt: clock.Now(), AppliedAt: clock.Now(),
+					AcceptedAt: clock.Now(),
 				},
 			})
 			ingestErrCh <- callErr
@@ -523,7 +523,7 @@ func TestPostgresIssueAIHistoryDeletionNeverWaitsAndNoDeadlock(t *testing.T) {
 					ProjectID: projID, Fingerprint: fp, Title: "Err", Level: "error",
 					LastEventID: fmt.Sprintf("ev-%d-%d", r, i), Count: 1,
 					FirstSeen: clock.Now(), LastSeen: clock.Now(),
-					AcceptedAt: clock.Now(), AppliedAt: clock.Now(),
+					AcceptedAt: clock.Now(),
 				}
 			}
 			var wg sync.WaitGroup

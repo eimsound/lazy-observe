@@ -107,13 +107,12 @@ func (s *Store) applyIssueDeltasWithIDsTx(
 	changes := make([]errortrack.IssueChange, 0)
 	issueIDs := make(map[issueKey]int, len(ordered))
 	for _, delta := range ordered {
-		if delta.AcceptedAt.IsZero() || delta.AppliedAt.IsZero() {
-			return nil, nil, errors.New("issue delta acceptance and application times are required")
+		if delta.AcceptedAt.IsZero() {
+			return nil, nil, errors.New("issue delta acceptance time is required")
 		}
-		insert := bind(
-			s.dialect,
+		insert := s.alertClockSQL(
 			`INSERT INTO issues(fingerprint, title, level, status, count, user_count, user_bitmap, first_seen, last_seen, status_changed_at, last_event_id, project_id)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(project_id, fingerprint) DO NOTHING RETURNING id`,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP(3), ?, ?) ON CONFLICT(project_id, fingerprint) DO NOTHING RETURNING id`,
 		)
 		var id int
 		insertErr := tx.QueryRowContext(
@@ -128,7 +127,6 @@ func (s *Store) applyIssueDeltasWithIDsTx(
 			int64(delta.SessionBits),
 			delta.FirstSeen,
 			delta.LastSeen,
-			delta.AppliedAt,
 			delta.LastEventID,
 			delta.ProjectID,
 		).Scan(&id)
@@ -180,11 +178,12 @@ func (s *Store) applyIssueDeltasWithIDsTx(
 		if regression {
 			regressedAt = delta.LastSeen
 			nextStatus = string(issue.StatusOpen)
-			statusChangedAt = delta.AppliedAt
 		}
-		update := bind(
-			s.dialect,
-			`UPDATE issues SET count = count + ?, user_bitmap = ?, user_count = ?, first_seen = ?, last_seen = ?, last_event_id = ?, title = ?, level = ?, status = ?, status_changed_at = ?, regressed_at = COALESCE(?, regressed_at) WHERE id = ?`,
+		update := s.alertClockSQL(
+			`UPDATE issues SET count = count + ?, user_bitmap = ?, user_count = ?, first_seen = ?, last_seen = ?,
+				last_event_id = ?, title = ?, level = ?, status = ?,
+				status_changed_at = CASE WHEN ? THEN CURRENT_TIMESTAMP(3) ELSE status_changed_at END,
+				regressed_at = COALESCE(?, regressed_at) WHERE id = ?`,
 		)
 		if _, execErr := tx.ExecContext(
 			ctx,
@@ -198,7 +197,7 @@ func (s *Store) applyIssueDeltasWithIDsTx(
 			title,
 			level,
 			nextStatus,
-			statusChangedAt,
+			regression,
 			regressedAt,
 			id,
 		); execErr != nil {
@@ -280,20 +279,17 @@ func (s *Store) SetIssueStatus(
 	ctx context.Context,
 	projectID, id int,
 	status string,
-	changedAt time.Time,
 ) (IssueView, error) {
-	if changedAt.IsZero() {
-		return IssueView{}, errors.New("issue status change time is required")
-	}
 	if s.dialect != dialect.Postgres {
 		s.issueMu.Lock()
 		defer s.issueMu.Unlock()
 	}
 	result, err := s.db.ExecContext(
 		ctx,
-		bind(s.dialect, `UPDATE issues SET status = ?, status_changed_at = ? WHERE project_id = ? AND id = ?`),
+		s.alertClockSQL(
+			`UPDATE issues SET status = ?, status_changed_at = CURRENT_TIMESTAMP(3) WHERE project_id = ? AND id = ?`,
+		),
 		status,
-		changedAt.UTC(),
 		projectID,
 		id,
 	)
@@ -321,32 +317,34 @@ func (s *Store) SetIssuesStatus(
 	projectID int,
 	ids []int,
 	status string,
-	changedAt time.Time,
 ) (int, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	validIDs := make([]int, 0, len(ids))
+	args := []any{status, projectID}
 	for _, id := range ids {
 		if id > 0 {
-			validIDs = append(validIDs, id)
+			args = append(args, id)
 		}
 	}
-	if len(validIDs) == 0 {
+	if len(args) == 2 {
 		return 0, nil
 	}
-	if changedAt.IsZero() {
-		return 0, errors.New("issue status change time is required")
+	if err := issue.StatusValidator(issue.Status(status)); err != nil {
+		return 0, err
 	}
 	if s.dialect != dialect.Postgres {
 		s.issueMu.Lock()
 		defer s.issueMu.Unlock()
 	}
-	return s.client.Issue.Update().
-		Where(issue.ProjectIDEQ(projectID), issue.IDIn(validIDs...)).
-		SetStatus(issue.Status(status)).
-		SetStatusChangedAt(changedAt.UTC()).
-		Save(ctx)
+	result, err := s.db.ExecContext(ctx, s.alertClockSQL(
+		`UPDATE issues SET status = ?, status_changed_at = CURRENT_TIMESTAMP(3)
+		WHERE project_id = ? AND id IN (`+inPlaceholders(len(args)-2)+`)`), args...)
+	if err != nil {
+		return 0, err
+	}
+	updated, err := result.RowsAffected()
+	return int(updated), err
 }
 
 func (s *Store) SaveIssueAnalysis(
@@ -396,7 +394,7 @@ func issueView(row *dbent.Issue) IssueView {
 		UserCount:       row.UserCount,
 		FirstSeen:       row.FirstSeen,
 		LastSeen:        row.LastSeen,
-		StatusChangedAt: row.StatusChangedAt,
+		StatusChangedAt: row.StatusChangedAt.UTC(),
 		RegressedAt:     row.RegressedAt,
 		LastEventID:     row.LastEventID,
 		AIAnalysis:      row.AiAnalysis,

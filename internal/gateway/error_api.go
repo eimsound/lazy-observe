@@ -757,7 +757,7 @@ func (g *Gateway) patchIssue(c fiber.Ctx) error {
 		(body.Status != "open" && body.Status != "resolved" && body.Status != "ignored") {
 		return badRequest(c)
 	}
-	row, err := g.issues.SetIssueStatus(c.Context(), currentProject(c).ID, id, body.Status, g.now().UTC())
+	row, err := g.issues.SetIssueStatus(c.Context(), currentProject(c).ID, id, body.Status)
 	if err != nil {
 		return apiError(c, err)
 	}
@@ -786,7 +786,6 @@ func (g *Gateway) batchUpdateIssues(c fiber.Ctx) error {
 		currentProject(c).ID,
 		body.IDs,
 		body.Status,
-		g.now().UTC(),
 	)
 	if err != nil {
 		return apiError(c, err)

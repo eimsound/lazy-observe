@@ -584,6 +584,15 @@ func (s *Store) alertLeaseExpiry(ttl time.Duration) (string, any) {
 // Rows written at whole-second precision still compare correctly: "hh:mm:24" sorts before
 // "hh:mm:24.000", so they read as expired no later than they did before.
 func (s *Store) alertClockSQL(query string) string {
+	// Issue regression compares two persisted instants at millisecond precision.
+	// Truncate explicitly since PostgreSQL rounds CURRENT_TIMESTAMP(3).
+	if strings.Contains(query, "CURRENT_TIMESTAMP(3)") {
+		millis := "CURRENT_TIMESTAMP"
+		if s.dialect == dialect.Postgres {
+			millis = "date_trunc('milliseconds', CURRENT_TIMESTAMP)"
+		}
+		query = strings.ReplaceAll(query, "CURRENT_TIMESTAMP(3)", millis)
+	}
 	if clockPtr := s.dbClock.Load(); clockPtr != nil && *clockPtr != nil {
 		now := (*clockPtr)().UTC().Truncate(time.Millisecond)
 		if s.dialect == dialect.Postgres {

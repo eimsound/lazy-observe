@@ -19,7 +19,7 @@ func mustCreateIssue(t *testing.T, store *meta.Store, projectID int, fingerprint
 	changes, err := store.ApplyIssueDeltas(context.Background(), []errortrack.IssueDelta{{
 		ProjectID: projectID, Fingerprint: fingerprint, Title: title, Level: "error", Count: 1,
 		FirstSeen: now, LastSeen: now, LastEventID: "evt-" + fingerprint,
-		AcceptedAt: now, AppliedAt: now,
+		AcceptedAt: now,
 	}})
 	if err != nil {
 		t.Fatal(err)

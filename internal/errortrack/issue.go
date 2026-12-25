@@ -16,8 +16,7 @@ type IssueDelta struct {
 	FirstSeen   time.Time
 	LastSeen    time.Time
 	LastEventID string
-	AcceptedAt  time.Time
-	AppliedAt   time.Time
+	AcceptedAt  time.Time // Database acceptance time from the durable Inbox receipt.
 }
 
 type IssueChange struct {

@@ -117,6 +117,88 @@ func TestCheckFile(t *testing.T) {
 			want: []string{"second-precision datetime('now', ...)"},
 		},
 		{
+			name: "receipt insert binds acceptance",
+			body: "db.Exec(s.alertClockSQL(`INSERT INTO telemetry_inbox(event_id, accepted_at) VALUES (?, ?)`))",
+			want: []string{"INSERT binds caller timestamp to accepted_at"},
+		},
+		{
+			name: "receipt update binds acceptance",
+			body: "db.Exec(s.alertClockSQL(`UPDATE telemetry_inbox SET accepted_at = $1 WHERE id = $2`))",
+			want: []string{"binds caller timestamp"},
+		},
+		{
+			name: "receipt filter binds acceptance in reverse",
+			body: "db.Query(s.alertClockSQL(`SELECT id FROM telemetry_inbox WHERE $1 < accepted_at`))",
+			want: []string{"binds caller timestamp"},
+		},
+		{
+			name: "issue filter binds status time",
+			body: "db.Query(s.alertClockSQL(`SELECT id FROM issues WHERE status_changed_at > ?`))",
+			want: []string{"binds caller timestamp"},
+		},
+		{
+			name: "issue insert binds status time",
+			body: "db.Exec(s.alertClockSQL(`INSERT INTO issues(status_changed_at, title) SELECT $1, $2`))",
+			want: []string{"INSERT binds caller timestamp to status_changed_at"},
+		},
+		{
+			name: "issue update binds status time",
+			body: "db.Exec(s.alertClockSQL(`UPDATE issues SET status_changed_at = ? WHERE id = ?`))",
+			want: []string{"binds caller timestamp"},
+		},
+		{
+			name: "issue regression binds status time",
+			body: "db.Exec(s.alertClockSQL(`UPDATE issues SET status_changed_at = CASE WHEN ? THEN ? ELSE status_changed_at END`))",
+			want: []string{"binds caller timestamp"},
+		},
+		{
+			name: "issue regression binds coalesced status time in then",
+			body: "db.Exec(s.alertClockSQL(`UPDATE issues SET status_changed_at = CASE WHEN ? THEN COALESCE(?, CURRENT_TIMESTAMP(3)) ELSE status_changed_at END`))",
+			want: []string{"binds caller timestamp"},
+		},
+		{
+			name: "issue regression binds cast status time in else",
+			body: "db.Exec(s.alertClockSQL(`UPDATE issues SET status_changed_at = CASE WHEN ? THEN status_changed_at ELSE CAST($1 AS timestamp) END`))",
+			want: []string{"binds caller timestamp"},
+		},
+		{
+			name: "unixepoch defaults to whole seconds",
+			body: "db.Exec(s.alertClockSQL(`UPDATE issues SET status_changed_at = unixepoch('now')`))",
+			want: []string{"second-precision"},
+		},
+		{
+			name: "unixepoch with offset still uses whole seconds",
+			body: "db.Exec(s.alertClockSQL(`UPDATE issues SET status_changed_at = unixepoch('now', '+1 second')`))",
+			want: []string{"second-precision"},
+		},
+		{
+			name: "unixepoch with subsec preserves milliseconds",
+			body: "db.Exec(s.alertClockSQL(`UPDATE issues SET status_changed_at = unixepoch('now', 'subsec')`))",
+		},
+		{
+			name: "unixepoch subsec applies only to its own call",
+			body: "db.Query(s.alertClockSQL(`SELECT unixepoch('now', 'subsec'), unixepoch('now', 'utc') FROM issues`))",
+			want: []string{"second-precision"},
+		},
+		{
+			name: "issue status uses whole seconds",
+			body: "db.Exec(s.alertClockSQL(`UPDATE issues SET status_changed_at = datetime('now')`))",
+			want: []string{"second-precision"},
+		},
+		{
+			name: "receipt uses whole seconds",
+			body: "db.Exec(s.alertClockSQL(`UPDATE telemetry_inbox SET accepted_at = strftime('%Y-%m-%d %H:%M:%S', 'now')`))",
+			want: []string{"second-precision"},
+		},
+		{
+			name: "issue regression preserves unchanged cutoff",
+			body: "db.Exec(s.alertClockSQL(`UPDATE issues SET status_changed_at = CASE WHEN ? THEN CURRENT_TIMESTAMP(3) ELSE status_changed_at END WHERE id = ?`))",
+		},
+		{
+			name: "receipt insert uses millisecond clock",
+			body: "db.Exec(s.alertClockSQL(`INSERT INTO telemetry_inbox(occurred_at, accepted_at) VALUES (?, CURRENT_TIMESTAMP(3))`))",
+		},
+		{
 			name: "telemetry_inbox wrapped by clock helper",
 			body: "db.Exec(s.alertClockSQL(`SELECT id FROM telemetry_inbox WHERE (status = 'pending' AND available_at <= CURRENT_TIMESTAMP) OR (status = 'processing' AND claim_until <= CURRENT_TIMESTAMP)`))",
 		},

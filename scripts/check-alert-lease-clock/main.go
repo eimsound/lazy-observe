@@ -1,5 +1,5 @@
 // Command check-alert-lease-clock fails when a query on the guarded lease,
-// membership, or durable queue tables reads or writes the clock without going
+// membership, Issue, or durable queue tables reads or writes the clock without going
 // through the shared millisecond clock helpers, or when non-test code
 // references SetDatabaseClockForTest.
 //
@@ -27,6 +27,8 @@ const (
 	expiryHelper  = "alertLeaseExpiry"
 	testClockHook = "SetDatabaseClockForTest"
 	hint          = "wrap the query in s.alertClockSQL(...) and build expiries with s.alertLeaseExpiry(ttl)"
+	scalarClock   = `(?:coalesce|ifnull|nullif|greatest|least|datetime|strftime|julianday|to_timestamp|timestamp|cast)`
+	boundClock    = `(?:` + scalarClock + `\s*\([^)]*)?(?:\?|\$[0-9]+)`
 )
 
 var (
@@ -37,12 +39,15 @@ var (
 		"source_map_sweep_claims",
 		"platform_alert_transitions",
 		"telemetry_inbox",
+		"issues",
 		"issue_lifecycle_events",
 		"issue_ai_jobs",
 		"ai_agents",
 	}
 	guardedClockColumnNames = []string{
 		"available_at",
+		"accepted_at",
+		"status_changed_at",
 		"claim_until",
 		"expires_at",
 		"eligible_at",
@@ -54,25 +59,27 @@ var (
 	}
 	guardedTableAlternation = buildGuardedTableAlternation(guardedLeaseTables)
 	guardedColAlternation   = buildGuardedTableAlternation(guardedClockColumnNames)
-	leaseTable              = regexp.MustCompile(`\b(` + guardedTableAlternation + `)\b`)
+	leaseTable              = regexp.MustCompile(`(?i)\b(` + guardedTableAlternation + `)\b`)
 	insertGuardedTable      = regexp.MustCompile(
 		`(?i)\bINSERT\s+INTO\s+(?:[a-z_][a-z0-9_]*\.)?(` + guardedTableAlternation + `)\b`,
 	)
-	secondOnlyTime     = regexp.MustCompile(`(?i)\bdatetime\(\s*'now'`)
-	secondOnlyTimeCall = regexp.MustCompile(`(?i)\bdatetime\(\s*'now'(?:\s*,\s*[^)]*)?\)`)
+	secondOnlyTime     = regexp.MustCompile(`(?i)\bdatetime\s*\(\s*'now'`)
+	secondOnlyStrftime = regexp.MustCompile(`(?i)\bstrftime\s*\(\s*'[^']*%(?:S|T|s)[^']*'\s*,\s*'now'`)
+	unixepochNow       = regexp.MustCompile(`(?i)\bunixepoch\s*\(\s*'now'\s*((?:,[^)]*)?)\)`)
+	subsecModifier     = regexp.MustCompile(`(?i),\s*'subsec'\s*(?:,|$)`)
+	secondOnlyTimeCall = regexp.MustCompile(`(?i)\bdatetime\s*\(\s*'now'(?:\s*,\s*[^)]*)?\)`)
 	// Matches bound placeholders (? or $n) assigned to or compared against
 	// guarded clock columns in forward, reversed, scalar-function
 	// (such as COALESCE(?, ...), CAST(? AS ...)), or BETWEEN forms.
 	boundLeaseClockPatterns = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)\b(` + guardedColAlternation + `)\s*(?:=|<=|>=|<|>|<>|!=)\s*(?:\?|\$[0-9]+)`),
-		regexp.MustCompile(
-			`(?i)\b(` + guardedColAlternation + `)\s*(?:=|<=|>=|<|>|<>|!=)\s*(?:coalesce|ifnull|nullif|greatest|least|datetime|strftime|julianday|to_timestamp|timestamp|cast)\s*\([^)]*(?:\?|\$[0-9]+)`,
-		),
+		// A bound CASE condition is fine, but the timestamp branches must use the database clock.
+		regexp.MustCompile(`(?i)\b(` + guardedColAlternation + `)\s*=\s*case\b[^;]*?\b(?:then|else)\s*` + boundClock),
+		regexp.MustCompile(`(?i)\b(` + guardedColAlternation + `)\s*(?:=|<=|>=|<|>|<>|!=)\s*` + boundClock),
 		regexp.MustCompile(
 			`(?i)(?:\?|\$[0-9]+)\s*(?:=|<=|>=|<|>|<>|!=)\s*(?:[a-z_][a-z0-9_]*\.)?(` + guardedColAlternation + `)\b`,
 		),
 		regexp.MustCompile(
-			`(?i)\b(?:coalesce|ifnull|nullif|greatest|least|datetime|strftime|julianday|to_timestamp|timestamp|cast)\s*\([^)]*(?:\?|\$[0-9]+)[^)]*\)\s*(?:=|<=|>=|<|>|<>|!=)\s*(?:[a-z_][a-z0-9_]*\.)?(` + guardedColAlternation + `)\b`,
+			`(?i)\b` + scalarClock + `\s*\([^)]*(?:\?|\$[0-9]+)[^)]*\)\s*(?:=|<=|>=|<|>|<>|!=)\s*(?:[a-z_][a-z0-9_]*\.)?(` + guardedColAlternation + `)\b`,
 		),
 		regexp.MustCompile(
 			`(?i)\b(?:coalesce|ifnull|nullif|greatest|least)\s*\([^)]*(?:\?|\$[0-9]+)[^)]*\b(` + guardedColAlternation + `)\b`,
@@ -279,6 +286,9 @@ func checkScope(scope ast.Node, report func(token.Pos, string, ...any)) {
 			if secondOnlyTime.MatchString(text) {
 				report(expr.Pos(), "lease/membership query uses second-precision datetime('now', ...)")
 			}
+			if secondOnlyStrftime.MatchString(text) || usesSecondOnlyUnixepoch(text) {
+				report(expr.Pos(), "query uses a second-precision SQLite clock")
+			}
 			if matchesBoundLeaseClock(text) {
 				report(
 					expr.Pos(),
@@ -431,6 +441,15 @@ func collectExpiryVars(scope ast.Node) map[string]bool {
 		}
 	})
 	return vars
+}
+
+func usesSecondOnlyUnixepoch(text string) bool {
+	for _, call := range unixepochNow.FindAllStringSubmatch(text, -1) {
+		if !subsecModifier.MatchString(call[1]) {
+			return true
+		}
+	}
+	return false
 }
 
 func matchesBoundLeaseClock(text string) bool {

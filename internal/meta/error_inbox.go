@@ -141,7 +141,7 @@ func (s *Store) AcceptErrorEvents(
 	unique := make([]errortrack.InboxEntry, 0, len(entries))
 	for _, entry := range entries {
 		if entry.ProjectID <= 0 || entry.EventID == "" || entry.CanonicalDigest == "" || len(entry.Payload) == 0 ||
-			entry.PayloadBytes != int64(len(entry.Payload)) || entry.OccurredAt.IsZero() || entry.AcceptedAt.IsZero() {
+			entry.PayloadBytes != int64(len(entry.Payload)) || entry.OccurredAt.IsZero() {
 			return fmt.Errorf("%w: incomplete error Inbox entry", errortrack.ErrInvalid)
 		}
 		key := inboxEventKey{projectID: entry.ProjectID, eventID: entry.EventID}
@@ -192,8 +192,8 @@ func (s *Store) AcceptErrorEvents(
 			return tx.Commit()
 		}
 		if exceedsInboxCapacity(state, newEntries, capacity) {
-			if _, err := tx.ExecContext(ctx, bind(s.dialect, `UPDATE telemetry_inbox_state SET
-				rejections_total = rejections_total + 1, updated_at = ? WHERE id = 1`), unique[0].AcceptedAt.UTC()); err != nil {
+			if _, err := tx.ExecContext(ctx, s.alertClockSQL(`UPDATE telemetry_inbox_state SET
+				rejections_total = rejections_total + 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1`)); err != nil {
 				return fmt.Errorf("record error Inbox capacity rejection: %w", err)
 			}
 			if err := tx.Commit(); err != nil {
@@ -208,9 +208,9 @@ func (s *Store) AcceptErrorEvents(
 	insertQuery := s.alertClockSQL(`INSERT INTO telemetry_inbox(
 		event_id, canonical_digest, payload, payload_bytes, occurred_at, accepted_at, source_map_snapshot,
 		status, available_at, claim_owner, claim_epoch, attempts, last_error, outcome, created_at, updated_at, project_id
-	) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', CURRENT_TIMESTAMP, '', 0, 0, '', '', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?)
+	) VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP(3), ?, 'pending', CURRENT_TIMESTAMP, '', 0, 0, '', '', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?)
 	ON CONFLICT(project_id, event_id) DO NOTHING
-	RETURNING id`)
+	RETURNING id, accepted_at`)
 	digestQuery := bind(
 		s.dialect,
 		`SELECT canonical_digest FROM telemetry_inbox WHERE project_id = ? AND event_id = ?`,
@@ -227,6 +227,7 @@ func (s *Store) AcceptErrorEvents(
 			snapshots[snapshotKey] = snapshot
 		}
 		var insertedID int64
+		var acceptedAt time.Time
 		err := tx.QueryRowContext(
 			ctx,
 			insertQuery,
@@ -235,10 +236,9 @@ func (s *Store) AcceptErrorEvents(
 			entry.Payload,
 			entry.PayloadBytes,
 			entry.OccurredAt.UTC(),
-			entry.AcceptedAt.UTC(),
 			snapshot,
 			entry.ProjectID,
-		).Scan(&insertedID)
+		).Scan(&insertedID, &acceptedAt)
 		if errors.Is(err, sql.ErrNoRows) {
 			var digest string
 			if scanErr := tx.QueryRowContext(ctx, digestQuery, entry.ProjectID, entry.EventID).
@@ -253,13 +253,21 @@ func (s *Store) AcceptErrorEvents(
 		if err != nil {
 			return fmt.Errorf("accept error event %q: %w", entry.EventID, err)
 		}
+		// Clamp against the exact receipt time without an extra clock query on
+		// the normal path. Outliers are corrected before the transaction commits.
+		if occurred := errortrack.ClampOccurredAt(entry.OccurredAt, acceptedAt); !occurred.Equal(entry.OccurredAt) {
+			if _, err := tx.ExecContext(ctx, bind(s.dialect,
+				`UPDATE telemetry_inbox SET occurred_at = accepted_at WHERE id = ?`), insertedID); err != nil {
+				return fmt.Errorf("clamp error event %q: %w", entry.EventID, err)
+			}
+		}
 		insertedCount++
 		insertedBytes += entry.PayloadBytes
 	}
 	if insertedCount > 0 {
-		if _, err := tx.ExecContext(ctx, bind(s.dialect, `UPDATE telemetry_inbox_state SET
-			active_items = active_items + ?, active_bytes = active_bytes + ?, updated_at = ? WHERE id = 1`),
-			insertedCount, insertedBytes, unique[0].AcceptedAt.UTC()); err != nil {
+		if _, err := tx.ExecContext(ctx, s.alertClockSQL(`UPDATE telemetry_inbox_state SET
+			active_items = active_items + ?, active_bytes = active_bytes + ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1`),
+			insertedCount, insertedBytes); err != nil {
 			return fmt.Errorf("reserve error Inbox capacity: %w", err)
 		}
 	}
@@ -425,6 +433,8 @@ func (s *Store) claimSQLiteErrorEvents(
 			}
 			return nil, fmt.Errorf("claim SQLite error Inbox item %d: %w", id, err)
 		}
+		item.AcceptedAt = item.AcceptedAt.UTC()
+		item.OccurredAt = item.OccurredAt.UTC()
 		item.SourceMapSnapshot = json.RawMessage(snapshot)
 		slug, cached := slugs[item.ProjectID]
 		if !cached {
@@ -559,7 +569,6 @@ func (s *Store) completeErrorEvents(
 		CompletedIDs: make([]int64, 0, len(ordered)),
 	}
 	var totalPayloadBytes int64
-	var batchUpdatedAt time.Time
 
 	// Canonical lock order step 2: lock/verify claimed telemetry_inbox rows in
 	// deterministic ascending ID order.
@@ -596,12 +605,8 @@ func (s *Store) completeErrorEvents(
 			)
 		}
 		comp.Delta.AcceptedAt = acceptedAt.UTC()
-		comp.Delta.AppliedAt = comp.ProcessedAt
 		valid = append(valid, verifiedCompletion{comp: comp, payloadBytes: payloadBytes})
 		totalPayloadBytes += payloadBytes
-		if batchUpdatedAt.IsZero() || comp.ProcessedAt.After(batchUpdatedAt) {
-			batchUpdatedAt = comp.ProcessedAt
-		}
 	}
 	if len(valid) == 0 {
 		return result, nil
@@ -639,9 +644,6 @@ func (s *Store) completeErrorEvents(
 		if d.AcceptedAt.After(cur.delta.AcceptedAt) {
 			cur.delta.AcceptedAt = d.AcceptedAt
 			cur.repItemID = v.comp.ID
-		}
-		if d.AppliedAt.Before(cur.delta.AppliedAt) {
-			cur.delta.AppliedAt = d.AppliedAt
 		}
 	}
 	mergedDeltas := make([]errortrack.IssueDelta, 0, len(mergedKeys))
@@ -747,9 +749,9 @@ func (s *Store) completeErrorEvents(
 		result.CompletedIDs = append(result.CompletedIDs, v.comp.ID)
 	}
 
-	if _, err := tx.ExecContext(ctx, bind(s.dialect, `UPDATE telemetry_inbox_state SET
-		active_items = active_items - ?, active_bytes = active_bytes - ?, updated_at = ? WHERE id = 1`),
-		len(valid), totalPayloadBytes, batchUpdatedAt); err != nil {
+	if _, err := tx.ExecContext(ctx, s.alertClockSQL(`UPDATE telemetry_inbox_state SET
+		active_items = active_items - ?, active_bytes = active_bytes - ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1`),
+		len(valid), totalPayloadBytes); err != nil {
 		return errortrack.BatchCompletionResult{}, fmt.Errorf("release completed error Inbox capacity: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -836,7 +838,7 @@ func (s *Store) RetryErrorEvent(
 	if updated != 1 {
 		return errortrack.ErrClaimLost
 	}
-	if _, err := tx.ExecContext(ctx, bind(s.dialect, `UPDATE telemetry_inbox_state SET
+	if _, err := tx.ExecContext(ctx, s.alertClockSQL(`UPDATE telemetry_inbox_state SET
 		retries_total = retries_total + 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1`)); err != nil {
 		return fmt.Errorf("record error Inbox retry %d: %w", id, err)
 	}
@@ -930,10 +932,10 @@ func (s *Store) TerminalErrorEvent(
 	if updated != 1 {
 		return errortrack.ErrClaimLost
 	}
-	if _, err := tx.ExecContext(ctx, bind(s.dialect, `UPDATE telemetry_inbox_state SET
+	if _, err := tx.ExecContext(ctx, s.alertClockSQL(`UPDATE telemetry_inbox_state SET
 		active_items = active_items - 1, active_bytes = active_bytes - ?,
-		terminal_failures_total = terminal_failures_total + 1, drops_total = drops_total + 1, updated_at = ?
-		WHERE id = 1`), payloadBytes, completedAt); err != nil {
+		terminal_failures_total = terminal_failures_total + 1, drops_total = drops_total + 1, updated_at = CURRENT_TIMESTAMP
+		WHERE id = 1`), payloadBytes); err != nil {
 		return fmt.Errorf("record terminal error Inbox item %d: %w", id, err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -964,23 +966,43 @@ func (s *Store) ErrorInboxSummary(ctx context.Context) (errortrack.InboxSummary,
 // (pending or processing) Inbox entries using the (status, accepted_at, id)
 // index for each active status.
 func (s *Store) OldestActiveErrorAcceptedAt(ctx context.Context) (*time.Time, error) {
+	oldest, _, err := s.oldestActiveError(ctx)
+	return oldest, err
+}
+
+// OldestActiveErrorAge measures backlog on the same clock that stamped the receipt.
+func (s *Store) OldestActiveErrorAge(ctx context.Context) (time.Duration, error) {
+	oldest, now, err := s.oldestActiveError(ctx)
+	if err != nil || oldest == nil {
+		return 0, err
+	}
+	return max(0, now.Sub(*oldest)), nil
+}
+
+func (s *Store) oldestActiveError(ctx context.Context) (*time.Time, time.Time, error) {
 	var oldest *time.Time
+	var dbNow time.Time
 	for _, status := range []string{"pending", "processing"} {
 		var candidate time.Time
-		err := s.db.QueryRowContext(ctx, bind(s.dialect, `SELECT accepted_at FROM telemetry_inbox
-			WHERE status = ? ORDER BY accepted_at, id LIMIT 1`), status).Scan(&candidate)
+		var rawNow any
+		err := s.db.QueryRowContext(ctx, s.alertClockSQL(`SELECT accepted_at, CURRENT_TIMESTAMP(3) FROM telemetry_inbox
+			WHERE status = ? ORDER BY accepted_at, id LIMIT 1`), status).Scan(&candidate, &rawNow)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("read oldest %s error Inbox item: %w", status, err)
+			return nil, time.Time{}, fmt.Errorf("read oldest %s error Inbox item: %w", status, err)
 		}
 		if oldest == nil || candidate.Before(*oldest) {
+			dbNow, err = parseAggregateTime(rawNow)
+			if err != nil {
+				return nil, time.Time{}, fmt.Errorf("read Inbox database clock: %w", err)
+			}
 			t := candidate.UTC()
 			oldest = &t
 		}
 	}
-	return oldest, nil
+	return oldest, dbNow, nil
 }
 
 func (s *Store) ErrorInboxDiagnostics(ctx context.Context, recentLimit int) (errortrack.InboxDiagnostics, error) {
@@ -1338,6 +1360,8 @@ func scanErrorInboxRows(rows *sql.Rows) ([]errortrack.InboxItem, error) {
 		); err != nil {
 			return nil, fmt.Errorf("scan error Inbox item: %w", err)
 		}
+		item.AcceptedAt = item.AcceptedAt.UTC()
+		item.OccurredAt = item.OccurredAt.UTC()
 		item.SourceMapSnapshot = json.RawMessage(snapshot)
 		items = append(items, item)
 	}

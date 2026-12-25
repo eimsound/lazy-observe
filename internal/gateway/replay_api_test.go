@@ -66,7 +66,7 @@ func TestReplayEndToEnd(t *testing.T) {
 	if err := store.AcceptErrorEvents(ctx, []errortrack.InboxEntry{{
 		ProjectID: defaultProject.ID, EventID: "event-1", CanonicalDigest: "replay-event-1",
 		Payload: receiptPayload, PayloadBytes: int64(len(receiptPayload)),
-		OccurredAt: recordingStart.Add(2 * time.Second), AcceptedAt: acceptedAt,
+		OccurredAt: recordingStart.Add(2 * time.Second),
 	}}, errortrack.InboxCapacity{MaxItems: 10, MaxBytes: 1 << 20}); err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestReplayEndToEnd(t *testing.T) {
 		errortrack.IssueDelta{
 			ProjectID: defaultProject.ID, Fingerprint: "replay-error", Title: "checkout failed", Level: "warning",
 			Count: 1, FirstSeen: recordingStart.Add(2 * time.Second), LastSeen: recordingStart.Add(2 * time.Second),
-			LastEventID: "event-1", AcceptedAt: acceptedAt, AppliedAt: acceptedAt.Add(2 * time.Second),
+			LastEventID: "event-1", AcceptedAt: acceptedAt,
 		},
 		acceptedAt.Add(2*time.Second),
 	)
@@ -691,7 +691,7 @@ func TestReplayDetailResolvesMultipleErrorMarkersInSingleBatch(t *testing.T) {
 		if err := store.AcceptErrorEvents(ctx, []errortrack.InboxEntry{{
 			ProjectID: project.ID, EventID: evID, CanonicalDigest: evID,
 			Payload: payload, PayloadBytes: int64(len(payload)),
-			OccurredAt: fixedNow.Add(-time.Minute), AcceptedAt: fixedNow.Add(-time.Minute),
+			OccurredAt: fixedNow.Add(-time.Minute),
 		}}, errortrack.InboxCapacity{MaxItems: 10, MaxBytes: 1 << 20}); err != nil {
 			t.Fatal(err)
 		}
@@ -704,7 +704,7 @@ func TestReplayDetailResolvesMultipleErrorMarkersInSingleBatch(t *testing.T) {
 			errortrack.IssueDelta{
 				ProjectID: project.ID, Fingerprint: "fp-" + evID, Title: "err " + evID, Level: "error",
 				Count: 1, FirstSeen: fixedNow.Add(-time.Minute), LastSeen: fixedNow.Add(-time.Minute),
-				LastEventID: evID, AcceptedAt: fixedNow.Add(-time.Minute), AppliedAt: fixedNow,
+				LastEventID: evID, AcceptedAt: fixedNow.Add(-time.Minute),
 			}, fixedNow,
 		); err != nil {
 			t.Fatal(err)

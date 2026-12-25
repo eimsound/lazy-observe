@@ -2,7 +2,6 @@ package errortrack
 
 import (
 	"context"
-	"time"
 
 	"go.opentelemetry.io/otel/metric"
 )
@@ -16,7 +15,6 @@ type inboxMetrics struct {
 func newInboxMetrics(
 	provider metric.MeterProvider,
 	store InboxStore,
-	now func() time.Time,
 ) (*inboxMetrics, error) {
 	if provider == nil {
 		return nil, nil
@@ -69,16 +67,11 @@ func newInboxMetrics(
 			}
 			var age int64
 			if summary.ActiveItems > 0 {
-				oldestAcceptedAt, oldestErr := store.OldestActiveErrorAcceptedAt(ctx)
+				backlogAge, oldestErr := store.OldestActiveErrorAge(ctx)
 				if oldestErr != nil {
 					return oldestErr
 				}
-				if oldestAcceptedAt != nil {
-					age = int64(now().UTC().Sub(oldestAcceptedAt.UTC()).Seconds())
-					if age < 0 {
-						age = 0
-					}
-				}
+				age = int64(backlogAge.Seconds())
 			}
 			observer.ObserveInt64(activeItems, summary.ActiveItems)
 			observer.ObserveInt64(activeBytes, summary.ActiveBytes)

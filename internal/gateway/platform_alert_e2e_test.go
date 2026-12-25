@@ -156,9 +156,12 @@ func TestPlatformAlertPipelineRealStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.SetIssueStatus(ctx, project.ID, issueID, "resolved", time.Now().UTC()); err != nil {
+	resolvedAt := time.Now().UTC().Add(-time.Second)
+	store.SetDatabaseClockForTest(func() time.Time { return resolvedAt })
+	if _, err := store.SetIssueStatus(ctx, project.ID, issueID, "resolved"); err != nil {
 		t.Fatal(err)
 	}
+	store.SetDatabaseClockForTest(nil)
 	postEvent("regression-1", "CheckoutError", "declined again")
 	waitKind("regression")
 

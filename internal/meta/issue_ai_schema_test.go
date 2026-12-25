@@ -270,7 +270,6 @@ func TestIssueAISchemaEntCRUDUniquenessAndConstraints(t *testing.T) {
 			FirstSeen:   now,
 			LastSeen:    now,
 			AcceptedAt:  now,
-			AppliedAt:   now,
 			LastEventID: "evt-delta",
 		}})
 		if err != nil || len(changes) != 1 {

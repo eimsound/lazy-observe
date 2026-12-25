@@ -623,7 +623,10 @@ func TestErrorTrackingLifecycleRawEventsIsolationAndVitals(t *testing.T) {
 	}
 	resp.Body.Close()
 
+	resolvedAt := time.Now().UTC().Add(-time.Second)
+	store.SetDatabaseClockForTest(func() time.Time { return resolvedAt })
 	patchIssueTest(t, app, cookie, "default", id, "resolved")
+	store.SetDatabaseClockForTest(nil)
 	postErrorsTest(t, app, token1, []any{baseEvent("e4", "panic", "dynamic 4", 99)}, http.StatusOK)
 	group = waitForIssueCountTest(t, app, cookie, "default", 4)
 	if group == nil || group["status"] != "open" || group["regressed_at"] == nil {
@@ -2365,7 +2368,6 @@ func TestListIssuesDegradesGracefullyWhenVLogsTrendsTimeoutOrFail(t *testing.T) 
 				LastSeen:    now,
 				LastEventID: "ev-degrade",
 				AcceptedAt:  now,
-				AppliedAt:   now,
 			}}); err != nil {
 				t.Fatal(err)
 			}

@@ -39,7 +39,7 @@ func TestReferencedSourceMapDigestsIncludesArtifactsAndPendingSnapshots(t *testi
 		payload := []byte(`{"event_id":"pinned"}`)
 		if err := store.AcceptErrorEvents(ctx, []errortrack.InboxEntry{{
 			ProjectID: project.ID, EventID: "pinned", Release: "pinned", CanonicalDigest: "pinned",
-			Payload: payload, PayloadBytes: int64(len(payload)), OccurredAt: now, AcceptedAt: now,
+			Payload: payload, PayloadBytes: int64(len(payload)), OccurredAt: now,
 		}}, errortrack.InboxCapacity{MaxItems: 10, MaxBytes: 1 << 20}); err != nil {
 			t.Fatal(err)
 		}
@@ -606,7 +606,7 @@ func TestCandidateScopedReferenceLookupsChunkingAndIndexes(t *testing.T) {
 		payload := []byte(`{"event_id":"snap-evt"}`)
 		if err := store.AcceptErrorEvents(ctx, []errortrack.InboxEntry{{
 			ProjectID: project.ID, EventID: "snap-evt", Release: "r-snap", CanonicalDigest: "snap-evt",
-			Payload: payload, PayloadBytes: int64(len(payload)), OccurredAt: now, AcceptedAt: now,
+			Payload: payload, PayloadBytes: int64(len(payload)), OccurredAt: now,
 		}}, errortrack.InboxCapacity{MaxItems: 100, MaxBytes: 1 << 20}); err != nil {
 			t.Fatal(err)
 		}
@@ -1160,7 +1160,6 @@ func TestClaimSourceMapOrphansRespectsAllInboxStates(t *testing.T) {
 				Payload:         payload,
 				PayloadBytes:    int64(len(payload)),
 				OccurredAt:      now,
-				AcceptedAt:      now,
 			}}, capacity); err != nil {
 				t.Fatalf("AcceptErrorEvents %s: %v", eventID, err)
 			}
@@ -1187,7 +1186,6 @@ func TestClaimSourceMapOrphansRespectsAllInboxStates(t *testing.T) {
 				LastSeen:    now,
 				LastEventID: "evt-completed",
 				AcceptedAt:  now,
-				AppliedAt:   now,
 			},
 			now,
 		); err != nil {

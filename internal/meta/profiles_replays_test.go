@@ -187,7 +187,7 @@ func TestIssueIDsForErrorEventsBulkAcrossDialects(t *testing.T) {
 			if err := store.AcceptErrorEvents(ctx, []errortrack.InboxEntry{{
 				ProjectID: tc.projectID, EventID: tc.eventID, CanonicalDigest: tc.eventID,
 				Payload: payload, PayloadBytes: int64(len(payload)),
-				OccurredAt: now, AcceptedAt: now,
+				OccurredAt: now,
 			}}, errortrack.InboxCapacity{MaxItems: 20, MaxBytes: 1 << 20}); err != nil {
 				t.Fatal(err)
 			}
@@ -203,7 +203,7 @@ func TestIssueIDsForErrorEventsBulkAcrossDialects(t *testing.T) {
 				errortrack.IssueDelta{
 					ProjectID: tc.projectID, Fingerprint: tc.fp, Title: tc.fp, Level: "error",
 					Count: 1, FirstSeen: now, LastSeen: now, LastEventID: tc.eventID,
-					AcceptedAt: now, AppliedAt: now.Add(2 * time.Second),
+					AcceptedAt: now,
 				},
 				now.Add(2*time.Second),
 			); err != nil {

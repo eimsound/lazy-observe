@@ -311,6 +311,9 @@ func TestStorageGatewayE2E(t *testing.T) {
 		&grouped,
 		http.StatusOK,
 	)
+	// ADR 0010 uses database milliseconds. Wait past the resolve tick because
+	// only accepted_at > status_changed_at reopens the issue.
+	time.Sleep(5 * time.Millisecond)
 	postJSONTokenE2E(
 		t,
 		client,

@@ -783,9 +783,9 @@ func (s *Store) DeleteProject(ctx context.Context, id int) error {
 		return errors.New("error Inbox capacity counters are inconsistent")
 	}
 	if activeItems > 0 {
-		if _, err := tx.ExecContext(ctx, bind(s.dialect, `UPDATE telemetry_inbox_state SET
-			active_items = active_items - ?, active_bytes = active_bytes - ?, updated_at = ? WHERE id = 1`),
-			activeItems, activeBytes, time.Now().UTC()); err != nil {
+		if _, err := tx.ExecContext(ctx, s.alertClockSQL(`UPDATE telemetry_inbox_state SET
+			active_items = active_items - ?, active_bytes = active_bytes - ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1`),
+			activeItems, activeBytes); err != nil {
 			return err
 		}
 	}
