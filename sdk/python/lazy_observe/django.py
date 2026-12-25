@@ -318,10 +318,10 @@ def _setup_request_instrumentation(
     instrumentation: _Instrumentation,
     client: Any,
     request: Any,
-) -> Optional[Tuple[Any, Any, str, str, float]]:
+) -> Optional[Tuple[Any, Any, dict[str, str], str, float]]:
     """Start SERVER span, attach OTel context, increment active_requests.
 
-    Returns ``(token, span, method, span_method, start)`` on success, or
+    Returns ``(token, span, active_attrs, span_method, start)`` on success, or
     ``None`` if setup failed (after cleaning up partial state so the caller can
     pass through).
     """
@@ -329,16 +329,15 @@ def _setup_request_instrumentation(
     span = None
     active_added = False
     start = _time.monotonic()
-    method = "_OTHER"
     try:
         method, span_method, method_original = _normalize_http_method(getattr(request, "method", ""))
         path = getattr(request, "path", "") or ""
         initial_route = _route_for(request)
         propagator = client.propagator
 
+        active_attrs = {"http.request.method": method, "url.scheme": _request_scheme(request)}
         span_attrs = {
-            "http.request.method": method,
-            "url.scheme": _request_scheme(request),
+            **active_attrs,
             "url.path": path,
             "server.address": _safe_host(request),
         }
@@ -354,14 +353,14 @@ def _setup_request_instrumentation(
         token = _otel_context.attach(request_context)
         setattr(request, _SPAN_ATTR, span)
         setattr(request, _START_ATTR, start)
-        instrumentation.active.add(1, {"http.request.method": method})
+        instrumentation.active.add(1, active_attrs)
         active_added = True
-        return token, span, method, span_method, start
+        return token, span, active_attrs, span_method, start
     except Exception as exc:  # noqa: BLE001 - SDK setup failure must never break the request
         logger.warning("lazy_observe Django middleware request setup failed: %s", exc)
         if active_added:
             try:
-                instrumentation.active.add(-1, {"http.request.method": method})
+                instrumentation.active.add(-1, active_attrs)
             except Exception:  # noqa: BLE001
                 pass
         if span is not None:
@@ -381,7 +380,7 @@ def _make_finalizer(
     instrumentation: _Instrumentation,
     request: Any,
     span: Any,
-    method: str,
+    active_attrs: dict[str, str],
     span_method: str,
     start: float,
     status_holder: list[int],
@@ -410,9 +409,13 @@ def _make_finalizer(
             elif status >= 500:
                 span.set_status(_otel_trace.Status(_otel_trace.StatusCode.ERROR))
             duration_attrs: dict[str, Any] = {
-                "http.request.method": method,
+                **active_attrs,
                 "http.response.status_code": status,
             }
+            if isinstance(status, int) and 500 <= status < 600:
+                error_type = str(int(status))
+                span.set_attribute("error.type", error_type)
+                duration_attrs["error.type"] = error_type
             if route is not None:
                 duration_attrs["http.route"] = route
             instrumentation.duration.record(
@@ -422,7 +425,7 @@ def _make_finalizer(
         except Exception:  # noqa: BLE001
             pass
         try:
-            instrumentation.active.add(-1, {"http.request.method": method})
+            instrumentation.active.add(-1, active_attrs)
         except Exception:  # noqa: BLE001
             pass
         try:
@@ -493,10 +496,10 @@ def _instrument_request(instance: _BaseMiddleware, client: Any, request: Any) ->
     setup = _setup_request_instrumentation(instrumentation, client, request)
     if setup is None:
         return instance.get_response(request)
-    token, span, method, span_method, start = setup
+    token, span, active_attrs, span_method, start = setup
 
     status_holder = [500]
-    finalize = _make_finalizer(instrumentation, request, span, method, span_method, start, status_holder)
+    finalize = _make_finalizer(instrumentation, request, span, active_attrs, span_method, start, status_holder)
     stream_owned = False
     try:
         response = instance.get_response(request)
@@ -526,10 +529,10 @@ async def _instrument_request_async(instance: _BaseMiddleware, client: Any, requ
     setup = _setup_request_instrumentation(instrumentation, client, request)
     if setup is None:
         return await instance.get_response(request)
-    token, span, method, span_method, start = setup
+    token, span, active_attrs, span_method, start = setup
 
     status_holder = [500]
-    finalize = _make_finalizer(instrumentation, request, span, method, span_method, start, status_holder)
+    finalize = _make_finalizer(instrumentation, request, span, active_attrs, span_method, start, status_holder)
     stream_owned = False
     try:
         response = await instance.get_response(request)

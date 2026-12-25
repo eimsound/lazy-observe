@@ -61,12 +61,24 @@ interface RouteContract {
     http_method: string;
     http_method_original: string;
     http_status_code: string;
+    url_scheme: string;
+    error_type: string;
   };
   metrics: {
     duration: string;
     active_requests: string;
     allowed: string[];
   };
+  metric_cases: Array<{
+    name: string;
+    trust_proxy: boolean;
+    forwarded_proto: string;
+    path: string;
+    raise?: boolean;
+    status: number;
+    url_scheme: string;
+    error_type: string | null;
+  }>;
   cases: RouteContractCase[];
 }
 
@@ -120,6 +132,12 @@ function createHarness() {
     meterProvider,
     contextManager,
     middleware,
+    async collectMetrics() {
+      await meterProvider.forceFlush();
+      return metricExporter.getMetrics()
+        .flatMap((resource) => resource.scopeMetrics)
+        .flatMap((scope) => scope.metrics);
+    },
     async dispose() {
       contextManager.disable();
       await meterProvider.shutdown();
@@ -145,6 +163,86 @@ describe("Express shared HTTP route contract", () => {
         spanMethod: "HTTP",
         original: unknown,
       });
+    }
+  });
+
+  it.each(CONTRACT.metric_cases)("HTTP metrics for $name", async (tc) => {
+    expect(CONTRACT.version).toBe(3);
+    const harness = createHarness();
+    const app = express();
+    app.set("env", "test");
+    app.set("trust proxy", tc.trust_proxy ? "loopback" : false);
+    app.use(harness.middleware);
+    app.get("/", (_req, res) => {
+      if (tc.raise) throw new Error("dynamic failure /orders/42");
+      res.sendStatus(tc.status);
+    });
+    const server = await new Promise<Server>((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    try {
+      const { port } = server.address() as AddressInfo;
+      const response = await fetch(`http://127.0.0.1:${port}${tc.path}`, {
+        headers: { "X-Forwarded-Proto": tc.forwarded_proto },
+        redirect: "manual",
+      });
+      expect(response.status).toBe(tc.status);
+      await response.arrayBuffer();
+      const metrics = await harness.collectMetrics();
+      const keys = CONTRACT.attributes;
+      const active = { [keys.http_method]: "GET", [keys.url_scheme]: tc.url_scheme };
+      const duration = {
+        ...active,
+        [keys.http_status_code]: tc.status,
+        ...(tc.path === "/" ? { [keys.http_route]: "/" } : {}),
+        ...(tc.error_type !== null ? { [keys.error_type]: tc.error_type } : {}),
+      };
+      const points = (name: string) => metrics.find((m) => m.descriptor.name === name)?.dataPoints;
+      const counter = points(CONTRACT.metrics.active_requests);
+      const histogram = points(CONTRACT.metrics.duration);
+      expect(counter).toHaveLength(1);
+      expect(counter?.[0]?.attributes).toEqual(active);
+      expect(counter?.[0]?.value).toBe(0);
+      expect(histogram).toHaveLength(1);
+      expect(histogram?.[0]?.attributes).toEqual(duration);
+      expect(histogram?.[0]?.value).toMatchObject({ count: 1 });
+      const [span] = harness.spanExporter.getFinishedSpans();
+      expect(span?.attributes[keys.url_scheme]).toBe(tc.url_scheme);
+      expect(span?.attributes[keys.error_type]).toBe(tc.error_type ?? undefined);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await harness.dispose();
+    }
+  });
+
+  it("HTTP metrics omit unsent status when the connection closes before headers", async () => {
+    const harness = createHarness();
+    const app = express();
+    app.use(harness.middleware);
+    const closed = new Promise<void>((resolve) => {
+      app.get("/", (_req, res) => {
+        res.once("close", resolve);
+        res.destroy();
+      });
+    });
+    const server = await new Promise<Server>((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    try {
+      const { port } = server.address() as AddressInfo;
+      expect(await sendRawHttpRequest(port, "GET", "/")).toBe(0);
+      await closed;
+      const metrics = await harness.collectMetrics();
+      const duration = metrics.find((m) => m.descriptor.name === CONTRACT.metrics.duration);
+      const active = metrics.find((m) => m.descriptor.name === CONTRACT.metrics.active_requests);
+      expect(active?.dataPoints[0]?.value).toBe(0);
+      for (const attrs of [duration?.dataPoints[0]?.attributes, harness.spanExporter.getFinishedSpans()[0]?.attributes]) {
+        expect(attrs?.["error.type"]).toBe("connection_closed");
+        expect(attrs).not.toHaveProperty(["http.response.status_code"]);
+      }
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await harness.dispose();
     }
   });
 

@@ -584,14 +584,19 @@ export function createExpressMiddleware(deps: ExpressMiddlewareDeps): RequestHan
     const method = normalizedMethod.method;
     const spanMethod = normalizedMethod.spanMethod;
     const path = req.path || req.url.split("?")[0] || "/";
+    // Express applies trust proxy before reading X-Forwarded-Proto. Bound the
+    // resulting label even when a trusted proxy passes through arbitrary text.
+    const activeAttrs = {
+      "http.request.method": method,
+      "url.scheme": req.protocol === "https" ? "https" : "http",
+    };
     const span = deps.tracer.startSpan(spanMethod, {
       kind: SpanKind.SERVER,
       attributes: {
-        "http.request.method": method,
+        ...activeAttrs,
         ...(normalizedMethod.original !== undefined
           ? { "http.request.method_original": normalizedMethod.original }
           : {}),
-        "url.scheme": req.protocol,
         "url.path": path,
         "server.address": req.hostname,
         "network.protocol.version": req.httpVersion,
@@ -599,24 +604,29 @@ export function createExpressMiddleware(deps: ExpressMiddlewareDeps): RequestHan
     }, parent);
     const ctx = trace.setSpan(parent, span);
     deps.requestStates?.set(res, { span, context: ctx, start, method, path });
-    activeRequests?.add(1, { "http.request.method": method });
+    activeRequests?.add(1, activeAttrs);
     let ended = false;
     const finish = () => {
       if (ended) return;
       ended = true;
       const route = resolveExpressRoute(req);
-      const status = res.statusCode;
+      const status = res.headersSent ? res.statusCode : undefined;
       const attrs: Attributes = {
-        "http.request.method": method,
-        "http.response.status_code": status,
+        ...activeAttrs,
+        ...(status !== undefined ? { "http.response.status_code": status } : {}),
         ...(route !== undefined ? { "http.route": route } : {}),
       };
+      if (status === undefined) {
+        attrs["error.type"] = "connection_closed";
+      } else if (Number.isInteger(status) && status >= 500 && status < 600) {
+        attrs["error.type"] = String(status);
+      }
       span.updateName(route !== undefined ? `${spanMethod} ${route}` : spanMethod);
       span.setAttributes(attrs);
-      if (status >= 500) span.setStatus({ code: SpanStatusCode.ERROR });
+      if (status === undefined || status >= 500) span.setStatus({ code: SpanStatusCode.ERROR });
       const duration = Number(process.hrtime.bigint() - start) / 1e9;
       requestDuration?.record(duration, attrs);
-      activeRequests?.add(-1, { "http.request.method": method });
+      activeRequests?.add(-1, activeAttrs);
       span.end();
     };
     res.once("finish", finish);

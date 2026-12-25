@@ -31,12 +31,24 @@ type httpRouteContractFixture struct {
 		HTTPMethod         string `json:"http_method"`
 		HTTPMethodOriginal string `json:"http_method_original"`
 		HTTPStatusCode     string `json:"http_status_code"`
+		URLScheme          string `json:"url_scheme"`
+		ErrorType          string `json:"error_type"`
 	} `json:"attributes"`
 	Metrics struct {
 		Duration       string   `json:"duration"`
 		ActiveRequests string   `json:"active_requests"`
 		Allowed        []string `json:"allowed"`
 	} `json:"metrics"`
+	MetricCases []struct {
+		Name           string  `json:"name"`
+		TrustProxy     bool    `json:"trust_proxy"`
+		ForwardedProto string  `json:"forwarded_proto"`
+		Path           string  `json:"path"`
+		Raise          bool    `json:"raise"`
+		Status         int     `json:"status"`
+		URLScheme      string  `json:"url_scheme"`
+		ErrorType      *string `json:"error_type"`
+	} `json:"metric_cases"`
 	Cases []httpRouteContractCase `json:"cases"`
 }
 
@@ -96,10 +108,8 @@ func spanHasAttr(attrs []attribute.KeyValue, key string) (attribute.Value, bool)
 	return attribute.Value{}, false
 }
 
-func TestFiberSharedHTTPRouteContract(t *testing.T) {
-	t.Parallel()
-	contract := loadHTTPRouteContract(t)
-
+func newFiberContractClient(t *testing.T) (*Client, *tracetest.InMemoryExporter, *sdkmetric.ManualReader) {
+	t.Helper()
 	exporter := tracetest.NewInMemoryExporter()
 	traceProvider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
 	t.Cleanup(func() { _ = traceProvider.Shutdown(context.Background()) })
@@ -114,6 +124,103 @@ func TestFiberSharedHTTPRouteContract(t *testing.T) {
 		logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 		propagator: propagation.TraceContext{},
 	}
+	return client, exporter, reader
+}
+
+func TestFiberSharedHTTPMetrics(t *testing.T) {
+	t.Parallel()
+	contract := loadHTTPRouteContract(t)
+	if contract.Version != 3 || len(contract.MetricCases) == 0 {
+		t.Fatal("expected HTTP metrics contract v3")
+	}
+	keys := contract.Attributes
+	for _, tc := range contract.MetricCases {
+		t.Run(tc.Name, func(t *testing.T) {
+			client, exporter, reader := newFiberContractClient(t)
+			app := fiber.New(fiber.Config{
+				TrustProxy:       tc.TrustProxy,
+				TrustProxyConfig: fiber.TrustProxyConfig{Proxies: []string{"0.0.0.0/0"}},
+			})
+			app.Use(client.Fiber())
+			app.Get("/", func(c fiber.Ctx) error {
+				if tc.Raise {
+					panic("dynamic failure /orders/42")
+				}
+				return c.SendStatus(tc.Status)
+			})
+			req := httptest.NewRequest(http.MethodGet, tc.Path, nil)
+			req.Header.Set(fiber.HeaderXForwardedProto, tc.ForwardedProto)
+			resp, err := app.Test(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != tc.Status {
+				t.Fatalf("status=%d want %d", resp.StatusCode, tc.Status)
+			}
+
+			base := []attribute.KeyValue{
+				attribute.String(keys.HTTPMethod, "GET"),
+				attribute.String(keys.URLScheme, tc.URLScheme),
+			}
+			active := attribute.NewSet(base...)
+			attrs := append(base, attribute.Int(keys.HTTPStatusCode, tc.Status))
+			if tc.Path == "/" {
+				attrs = append(attrs, attribute.String(keys.HTTPRoute, "/"))
+			}
+			if tc.ErrorType != nil {
+				attrs = append(attrs, attribute.String(keys.ErrorType, *tc.ErrorType))
+			}
+			duration := attribute.NewSet(attrs...)
+			var data metricdata.ResourceMetrics
+			if err := reader.Collect(t.Context(), &data); err != nil {
+				t.Fatal(err)
+			}
+			var activePoints, durationPoints int
+			for _, scope := range data.ScopeMetrics {
+				for _, m := range scope.Metrics {
+					switch m.Name {
+					case contract.Metrics.ActiveRequests:
+						for _, pt := range m.Data.(metricdata.Sum[int64]).DataPoints {
+							activePoints++
+							if !pt.Attributes.Equals(&active) || pt.Value != 0 {
+								t.Errorf("active=%d %v want zero with %v", pt.Value, pt.Attributes, active)
+							}
+						}
+					case contract.Metrics.Duration:
+						for _, pt := range m.Data.(metricdata.Histogram[float64]).DataPoints {
+							durationPoints++
+							if !pt.Attributes.Equals(&duration) || pt.Count != 1 {
+								t.Errorf("duration=%v want one with %v", pt.Attributes, duration)
+							}
+						}
+					}
+				}
+			}
+			if activePoints != 1 || durationPoints != 1 {
+				t.Errorf("active=%d duration=%d want one each", activePoints, durationPoints)
+			}
+			spans := exporter.GetSpans()
+			if len(spans) != 1 {
+				t.Fatalf("spans=%d want one", len(spans))
+			}
+			span := spans[0]
+			for _, key := range []string{keys.URLScheme, keys.ErrorType} {
+				got, ok := spanHasAttr(span.Attributes, key)
+				want, present := duration.Value(attribute.Key(key))
+				if ok != present || got != want {
+					t.Errorf("span %s=%v want %v", key, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestFiberSharedHTTPRouteContract(t *testing.T) {
+	t.Parallel()
+	contract := loadHTTPRouteContract(t)
+
+	client, exporter, reader := newFiberContractClient(t)
 	app := fiber.New()
 	app.Use(client.Fiber())
 
