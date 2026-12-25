@@ -7,7 +7,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 // Private S3 endpoints are commonly trusted through AWS_CA_BUNDLE; the SDK only
@@ -41,5 +47,69 @@ func TestNewS3HonorsCustomCABundle(t *testing.T) {
 	}
 	if len(objects) != 1 || objects[0].Key != "replay/1.json.gz" {
 		t.Fatalf("unexpected objects: %+v", objects)
+	}
+}
+
+type tokenClient struct {
+	S3Client
+	t          *testing.T
+	cycle      bool
+	calls      int
+	startAfter string
+}
+
+func (c *tokenClient) ListObjectsV2(
+	_ context.Context,
+	in *s3.ListObjectsV2Input,
+	_ ...func(*s3.Options),
+) (*s3.ListObjectsV2Output, error) {
+	if c.calls >= 3 {
+		c.t.Fatal("listed past the third response")
+	}
+	if c.calls == 0 {
+		if aws.ToString(in.StartAfter) != c.startAfter {
+			c.t.Fatalf("missing StartAfter %q", c.startAfter)
+		}
+	} else if in.StartAfter != nil {
+		c.t.Fatal("sent StartAfter with continuation token")
+	}
+	if aws.ToString(in.ContinuationToken) != []string{"", "A", "B"}[c.calls] {
+		c.t.Fatal("unexpected token")
+	}
+	key := []string{"a/1", "a/2", "a/3"}[c.calls]
+	c.calls++
+	out := &s3.ListObjectsV2Output{Contents: []types.Object{{Key: aws.String(key)}}}
+	if c.calls < 3 || c.cycle {
+		out.IsTruncated = aws.Bool(true)
+		out.NextContinuationToken = aws.String([]string{"A", "B", "A"}[c.calls-1])
+	}
+	return out, nil
+}
+
+func TestS3TokenTraversal(t *testing.T) {
+	for _, cycle := range []bool{true, false} {
+		for _, after := range []string{"", "a/0"} {
+			client := &tokenClient{t: t, cycle: cycle, startAfter: after}
+			store := NewS3WithClient(client, "bucket")
+			var keys []string
+			fn := func(page []Object) (bool, error) {
+				keys = append(keys, page[0].Key)
+				return true, nil
+			}
+			var err error
+			if after == "" {
+				err = store.ListPages(t.Context(), "a/", 1, fn)
+			} else {
+				err = store.ListPagesFrom(t.Context(), "a/", after, 1, fn)
+			}
+			if cycle {
+				if err == nil || !strings.Contains(err.Error(), "continuation token cycle") ||
+					!slices.Equal(keys, []string{"a/1", "a/2"}) {
+					t.Fatalf("cycle: keys=%v err=%v", keys, err)
+				}
+			} else if err != nil || !slices.Equal(keys, []string{"a/1", "a/2", "a/3"}) {
+				t.Fatalf("traversal: keys=%v err=%v", keys, err)
+			}
+		}
 	}
 }

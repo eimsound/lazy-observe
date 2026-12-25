@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -76,6 +77,25 @@ func (s *Local) ListPages(
 	pageSize int,
 	fn func([]Object) (bool, error),
 ) error {
+	return s.listPages(ctx, prefix, nil, pageSize, fn)
+}
+
+func (s *Local) ListPagesFrom(
+	ctx context.Context,
+	prefix, startAfter string,
+	pageSize int,
+	fn func([]Object) (bool, error),
+) error {
+	return s.listPages(ctx, prefix, &startAfter, pageSize, fn)
+}
+
+func (s *Local) listPages(
+	ctx context.Context,
+	prefix string,
+	startAfter *string,
+	pageSize int,
+	fn func([]Object) (bool, error),
+) error {
 	normalized, err := normalizePrefix(prefix)
 	if err != nil {
 		return err
@@ -101,7 +121,7 @@ func (s *Local) ListPages(
 		pageSize = DefaultListPageSize
 	}
 	page := make([]Object, 0, pageSize)
-	cont, err := s.walkDirPaged(ctx, base, pageSize, &page, fn)
+	cont, err := s.walkDirPaged(ctx, base, normalized, startAfter, pageSize, &page, fn)
 	if err != nil {
 		return err
 	}
@@ -118,7 +138,8 @@ func (s *Local) ListPages(
 
 func (s *Local) walkDirPaged(
 	ctx context.Context,
-	dir string,
+	dir, prefix string,
+	startAfter *string,
 	pageSize int,
 	page *[]Object,
 	fn func([]Object) (bool, error),
@@ -139,21 +160,24 @@ func (s *Local) walkDirPaged(
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		entries, readErr := f.ReadDir(pageSize)
+		entries, readErr := readDirectory(ctx, f, pageSize, startAfter != nil)
 		for _, entry := range entries {
 			if err := ctx.Err(); err != nil {
 				return false, err
 			}
 			name := entry.Name()
-			fullPath := filepath.Join(dir, name)
+			key := prefix + name
 			if entry.IsDir() {
-				cont, err := s.walkDirPaged(ctx, fullPath, pageSize, page, fn)
+				if startAfter != nil && key+"/" <= *startAfter && !strings.HasPrefix(*startAfter, key+"/") {
+					continue
+				}
+				cont, err := s.walkDirPaged(ctx, filepath.Join(dir, name), key+"/", startAfter, pageSize, page, fn)
 				if err != nil || !cont {
 					return cont, err
 				}
 				continue
 			}
-			if strings.HasPrefix(name, ".blob-") {
+			if strings.HasPrefix(name, ".blob-") || (startAfter != nil && key <= *startAfter) {
 				continue
 			}
 			info, infoErr := entry.Info()
@@ -163,12 +187,8 @@ func (s *Local) walkDirPaged(
 				}
 				return false, fmt.Errorf("list blobs: %w", infoErr)
 			}
-			rel, relErr := filepath.Rel(s.root, fullPath)
-			if relErr != nil {
-				return false, fmt.Errorf("list blobs: %w", relErr)
-			}
 			*page = append(*page, Object{
-				Key:     filepath.ToSlash(rel),
+				Key:     key,
 				Size:    info.Size(),
 				ModTime: info.ModTime().UTC(),
 			})
@@ -191,6 +211,36 @@ func (s *Local) walkDirPaged(
 			return false, fmt.Errorf("list blobs: %w", readErr)
 		}
 	}
+}
+
+// Only resumable sweeps need ordering. Sort siblings (including the slash
+// for directories) before descending, never the entire recursive prefix.
+func readDirectory(ctx context.Context, f *os.File, pageSize int, ordered bool) ([]os.DirEntry, error) {
+	if !ordered {
+		return f.ReadDir(pageSize)
+	}
+	var entries []os.DirEntry
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		batch, err := f.ReadDir(pageSize)
+		entries = append(entries, batch...)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	name := func(entry os.DirEntry) string {
+		if entry.IsDir() {
+			return entry.Name() + "/"
+		}
+		return entry.Name()
+	}
+	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(name(a), name(b)) })
+	return entries, io.EOF
 }
 
 func (s *Local) Delete(_ context.Context, key string) error {

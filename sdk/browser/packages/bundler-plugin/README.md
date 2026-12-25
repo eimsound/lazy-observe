@@ -82,6 +82,8 @@ npm and pnpm run `postbuild` automatically after `build`. Yarn 2 and newer do no
 
 The DSN contains the source map upload token (`los_...`), a secret. In CI, store it as a secret and expose it to the build step as `LO_DSN` (for example `env: { LO_DSN: ${{ secrets.LO_DSN }} }` in GitHub Actions); do not commit it or put it on a command line that CI logs. When you build locally without `LO_DSN`, the plugin and the CLI print a warning, upload nothing, and succeed, so local builds never need credentials (or a Git checkout).
 
+On HTTP 503, the plugin and CLI retry only the affected batch up to three times. Each attempt has its own 30-second timeout. They honor a `Retry-After` delay in whole seconds up to 30 seconds, otherwise they use exponential backoff with jitter. Other HTTP errors fail immediately. Local `.map` files are kept if any batch fails, even with stripping enabled.
+
 If a DSN is set but the upload fails (bad DSN, rejected token, server unreachable, duplicate basenames), the Vite build fails and the CLI exits with status 1. Usage errors exit with 2.
 
 ## Programmatic use

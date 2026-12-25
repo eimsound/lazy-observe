@@ -7,15 +7,17 @@ import path from "node:path";
 export interface RecordedRequest { method?: string; url?: string; authorization?: string; body: string }
 
 /** 本地假平台：记录每个请求，按 `status` 回应。 */
-export async function startServer(status = 200): Promise<{ origin: string; requests: RecordedRequest[]; close(): Promise<void> }> {
+export async function startServer(status: number | number[] = 200): Promise<{ origin: string; requests: RecordedRequest[]; close(): Promise<void> }> {
   const requests: RecordedRequest[] = [];
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
     req.on("end", () => {
       requests.push({ method: req.method, url: req.url, authorization: req.headers.authorization, body: Buffer.concat(chunks).toString("utf8") });
-      res.writeHead(status, { "content-type": "application/json" });
-      res.end(status === 200 ? '{"ok":true}' : '{"error":"rejected"}');
+      const code = Array.isArray(status) ? status[requests.length - 1] ?? 500 : status;
+      if (code === 503) res.setHeader("Retry-After", "0");
+      res.writeHead(code, { "content-type": "application/json" });
+      res.end(code === 200 ? '{"ok":true}' : '{"error":"rejected"}');
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/eimsound/lazy-observe/internal/blob"
+	"github.com/eimsound/lazy-observe/internal/blob/sweep"
 	"github.com/eimsound/lazy-observe/internal/meta"
 )
 
@@ -31,6 +32,7 @@ type replayOrphanStore interface {
 const DefaultGracePeriod = 15 * time.Minute
 
 type Cleaner struct {
+	cursor       sweep.Cursor
 	Metadata     MetadataStore
 	Blobs        blob.Store
 	GracePeriod  time.Duration
@@ -54,12 +56,12 @@ func (c *Cleaner) Clean(ctx context.Context, cutoff time.Time) (int, error) {
 	}
 	deleted := 0
 	failed := make(map[int]struct{})
-	var errs []error
+	errs := sweep.Errors{Operation: "replay cleanup"}
 	for {
 		rows, err := c.Metadata.ListExpiredReplaySessions(ctx, cutoff, 100)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("list expired replay sessions: %w", err))
-			return deleted, errors.Join(errs...)
+			errs.Add(fmt.Errorf("list expired replay sessions: %w", err))
+			return deleted, errs.Err()
 		}
 		if len(rows) == 0 {
 			break
@@ -67,8 +69,8 @@ func (c *Cleaner) Clean(ctx context.Context, cutoff time.Time) (int, error) {
 		progressed := false
 		for _, row := range rows {
 			if err := ctx.Err(); err != nil {
-				errs = append(errs, err)
-				return deleted, errors.Join(errs...)
+				errs.Add(err)
+				return deleted, errs.Err()
 			}
 			if _, skip := failed[row.ID]; skip {
 				continue
@@ -78,11 +80,11 @@ func (c *Cleaner) Clean(ctx context.Context, cutoff time.Time) (int, error) {
 				recent, listErr := c.hasRecentReplayBlob(ctx, prefix, now, pageSize)
 				if listErr != nil {
 					if ctx.Err() != nil {
-						errs = append(errs, fmt.Errorf("list replay blobs for %s: %w", row.SessionID, listErr))
-						return deleted, errors.Join(errs...)
+						errs.Add(fmt.Errorf("list replay blobs for %s: %w", row.SessionID, listErr))
+						return deleted, errs.Err()
 					}
 					failed[row.ID] = struct{}{}
-					errs = append(errs, fmt.Errorf("list replay blobs for %s: %w", row.SessionID, listErr))
+					errs.Add(fmt.Errorf("list replay blobs for %s: %w", row.SessionID, listErr))
 					continue
 				}
 				if recent {
@@ -92,14 +94,14 @@ func (c *Cleaner) Clean(ctx context.Context, cutoff time.Time) (int, error) {
 			}
 			if err := c.Blobs.DeletePrefix(ctx, prefix); err != nil && !errors.Is(err, blob.ErrNotFound) {
 				failed[row.ID] = struct{}{}
-				errs = append(errs, fmt.Errorf("delete replay blobs for %s: %w", row.SessionID, err))
+				errs.Add(fmt.Errorf("delete replay blobs for %s: %w", row.SessionID, err))
 				continue
 			}
 			if conditional, ok := c.Metadata.(conditionalReplayDeleter); ok {
 				removed, delErr := conditional.DeleteExpiredReplaySession(ctx, row.ID, cutoff)
 				if delErr != nil {
 					failed[row.ID] = struct{}{}
-					errs = append(errs, fmt.Errorf("delete replay metadata for %s: %w", row.SessionID, delErr))
+					errs.Add(fmt.Errorf("delete replay metadata for %s: %w", row.SessionID, delErr))
 					continue
 				}
 				if !removed {
@@ -109,7 +111,7 @@ func (c *Cleaner) Clean(ctx context.Context, cutoff time.Time) (int, error) {
 				}
 			} else if err := c.Metadata.DeleteReplaySession(ctx, row.ID); err != nil && !meta.IsNotFound(err) {
 				failed[row.ID] = struct{}{}
-				errs = append(errs, fmt.Errorf("delete replay metadata for %s: %w", row.SessionID, err))
+				errs.Add(fmt.Errorf("delete replay metadata for %s: %w", row.SessionID, err))
 				continue
 			}
 			deleted++
@@ -120,13 +122,9 @@ func (c *Cleaner) Clean(ctx context.Context, cutoff time.Time) (int, error) {
 		}
 	}
 	if orphanStore, ok := c.Metadata.(replayOrphanStore); ok {
-		swept, sweepErr := c.sweepOrphans(ctx, orphanStore, now)
-		deleted += swept
-		if sweepErr != nil {
-			errs = append(errs, sweepErr)
-		}
+		deleted += c.sweepOrphans(ctx, orphanStore, now, &errs)
 	}
-	return deleted, errors.Join(errs...)
+	return deleted, errs.Err()
 }
 
 func (c *Cleaner) hasRecentReplayBlob(
@@ -146,7 +144,7 @@ func (c *Cleaner) hasRecentReplayBlob(
 	return recent, err
 }
 
-func (c *Cleaner) sweepOrphans(ctx context.Context, store replayOrphanStore, now time.Time) (int, error) {
+func (c *Cleaner) sweepOrphans(ctx context.Context, store replayOrphanStore, now time.Time, errs *sweep.Errors) int {
 	grace := c.GracePeriod
 	if grace == 0 {
 		grace = DefaultGracePeriod
@@ -156,12 +154,11 @@ func (c *Cleaner) sweepOrphans(ctx context.Context, store replayOrphanStore, now
 		pageSize = blob.DefaultListPageSize
 	}
 	swept := 0
-	var errs []error
-	listErr := c.Blobs.ListPages(ctx, "replay/", pageSize, func(page []blob.Object) (bool, error) {
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
+
+	listErr := c.cursor.Walk(ctx, c.Blobs, "replay/", pageSize, func(page []blob.Object, done func(string)) error {
 		bySlugSession := make(map[string]map[string][]blob.Object)
+		var slugs []string
+		sessionIDs := make(map[string][]string)
 		for _, object := range page {
 			if grace > 0 && !object.ModTime.IsZero() && now.Sub(object.ModTime.UTC()) < grace {
 				continue
@@ -172,13 +169,18 @@ func (c *Cleaner) sweepOrphans(ctx context.Context, store replayOrphanStore, now
 			}
 			slug, sessionID := parts[1], parts[2]
 			if bySlugSession[slug] == nil {
+				slugs = append(slugs, slug)
 				bySlugSession[slug] = make(map[string][]blob.Object)
+			}
+			if bySlugSession[slug][sessionID] == nil {
+				sessionIDs[slug] = append(sessionIDs[slug], sessionID)
 			}
 			bySlugSession[slug][sessionID] = append(bySlugSession[slug][sessionID], object)
 		}
-		for slug, sessionsMap := range bySlugSession {
+		for _, slug := range slugs {
+			sessionsMap := bySlugSession[slug]
 			if err := ctx.Err(); err != nil {
-				return false, err
+				return err
 			}
 			var activeSessions map[string]bool
 			var projectID int
@@ -186,42 +188,41 @@ func (c *Cleaner) sweepOrphans(ctx context.Context, store replayOrphanStore, now
 			if err != nil {
 				if !meta.IsNotFound(err) {
 					if ctx.Err() != nil {
-						return false, ctx.Err()
+						return ctx.Err()
 					}
-					errs = append(errs, fmt.Errorf("resolve replay project %s: %w", slug, err))
+					errs.Add(fmt.Errorf("resolve replay project %s: %w", slug, err))
 					continue
 				}
 			} else {
 				projectID = project.ID
-				candidateSessions := make([]string, 0, len(sessionsMap))
-				for sessionID := range sessionsMap {
-					candidateSessions = append(candidateSessions, sessionID)
-				}
-				activeSessions, err = store.ReferencedReplaySessionIDs(ctx, project.ID, candidateSessions)
+				activeSessions, err = store.ReferencedReplaySessionIDs(ctx, project.ID, sessionIDs[slug])
 				if err != nil {
 					if ctx.Err() != nil {
-						return false, ctx.Err()
+						return ctx.Err()
 					}
-					errs = append(errs, fmt.Errorf("list replay sessions for %s: %w", slug, err))
+					errs.Add(fmt.Errorf("list replay sessions for %s: %w", slug, err))
 					continue
 				}
 			}
-			for sessionID, objs := range sessionsMap {
+			for _, sessionID := range sessionIDs[slug] {
+				objs := sessionsMap[sessionID]
 				if err := ctx.Err(); err != nil {
-					return false, err
+					return err
 				}
 				if !activeSessions[sessionID] {
 					for _, obj := range objs {
 						if err := ctx.Err(); err != nil {
-							return false, err
+							return err
 						}
 						if err := c.Blobs.Delete(ctx, obj.Key); err != nil && !errors.Is(err, blob.ErrNotFound) {
 							if ctx.Err() != nil {
-								return false, ctx.Err()
+								return ctx.Err()
 							}
-							errs = append(errs, fmt.Errorf("delete orphan replay blob %s: %w", obj.Key, err))
+							errs.Add(fmt.Errorf("delete orphan replay blob %s: %w", obj.Key, err))
+							done(obj.Key)
 							continue
 						}
+						done(obj.Key)
 						swept++
 					}
 					continue
@@ -229,40 +230,44 @@ func (c *Cleaner) sweepOrphans(ctx context.Context, store replayOrphanStore, now
 				committedSeqs, err := store.ReferencedReplaySegmentSeqs(ctx, projectID, sessionID)
 				if err != nil {
 					if ctx.Err() != nil {
-						return false, ctx.Err()
+						return ctx.Err()
 					}
-					errs = append(errs, fmt.Errorf("list replay segments for %s/%s: %w", slug, sessionID, err))
+					errs.Add(fmt.Errorf("list replay segments for %s/%s: %w", slug, sessionID, err))
 					continue
 				}
 				// Preserve legacy sessions that predate replay_segments rows.
 				if len(committedSeqs) == 0 {
+					done(objs[len(objs)-1].Key)
 					continue
 				}
 				for _, obj := range objs {
 					if err := ctx.Err(); err != nil {
-						return false, err
+						return err
 					}
 					seq, ok := replayBlobSeq(obj.Key)
 					if !ok || committedSeqs[seq] {
+						done(obj.Key)
 						continue
 					}
 					if err := c.Blobs.Delete(ctx, obj.Key); err != nil && !errors.Is(err, blob.ErrNotFound) {
 						if ctx.Err() != nil {
-							return false, ctx.Err()
+							return ctx.Err()
 						}
-						errs = append(errs, fmt.Errorf("delete orphan replay segment blob %s: %w", obj.Key, err))
+						errs.Add(fmt.Errorf("delete orphan replay segment blob %s: %w", obj.Key, err))
+						done(obj.Key)
 						continue
 					}
+					done(obj.Key)
 					swept++
 				}
 			}
 		}
-		return true, nil
+		return nil
 	})
 	if listErr != nil {
-		errs = append(errs, fmt.Errorf("list replay blobs for orphan sweep: %w", listErr))
+		errs.Add(fmt.Errorf("list replay blobs for orphan sweep: %w", listErr))
 	}
-	return swept, errors.Join(errs...)
+	return swept
 }
 
 func replayBlobSeq(key string) (int, bool) {

@@ -1,6 +1,6 @@
 import { promises as fs, readFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseDsn, redactDsn, uploadSourceMaps } from "../src/index";
 import { dsnFor, makeOutputDir, startServer } from "./helpers";
 
@@ -88,6 +88,70 @@ describe("uploadSourceMaps", () => {
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toMatch(/no DSN/);
     expect(server.requests).toHaveLength(0);
+  });
+
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("rebuilds the multipart body and timeout for a 503 retry", async () => {
+    const { server, dir } = await setup();
+    const attempts: RequestInit[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      attempts.push(init);
+      const body = await new Response(init.body).text();
+      expect(body).toContain('"sources":["app.ts"]');
+      expect(body).toContain('filename="style.css.map"');
+      return new Response(null, { status: attempts.length === 1 ? 503 : 200, headers: { "Retry-After": "2" } });
+    });
+    const sleep = vi.fn(async (_ms: number) => {});
+    const result = await uploadSourceMaps({ dsn: dsnFor(server.origin), release: "r", dir, sleep });
+    expect(result.uploaded).toBe(2);
+    expect(sleep.mock.calls).toEqual([[2000]]);
+    expect(attempts).toHaveLength(2);
+    expect(attempts[0].body).not.toBe(attempts[1].body);
+    expect(attempts[0].signal).toBeInstanceOf(AbortSignal);
+    expect(attempts[0].signal).not.toBe(attempts[1].signal);
+  });
+
+  it("bounds 503 delays and attempts, hides echoed credentials and keeps maps on exhaustion", async () => {
+    const { server, dir } = await setup();
+    const headers = ["0", "999999", "1.5", "3"];
+    const fetch = vi.fn(async () => new Response("Bearer los_secret-token", {
+      status: 503, headers: { "Retry-After": headers.shift()! },
+    }));
+    vi.stubGlobal("fetch", fetch);
+    const sleep = vi.fn(async (_ms: number) => {});
+    const warn = vi.fn();
+    await expect(uploadSourceMaps({
+      dsn: dsnFor(server.origin), release: "r", dir, sleep, warn, stripSourceMaps: true,
+    })).rejects.toThrow(/^lazy-observe: source map upload failed \(503\)$/);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(sleep.mock.calls).toEqual([[0], [30000], [expect.any(Number)]]);
+    expect(sleep.mock.calls[2][0]).toBeGreaterThanOrEqual(1000);
+    expect(sleep.mock.calls[2][0]).toBeLessThan(1500);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("los_");
+    await expect(fs.stat(path.join(dir, "assets", "app.js.map"))).resolves.toBeTruthy();
+    await expect(fs.stat(path.join(dir, "style.css.map"))).resolves.toBeTruthy();
+  });
+
+  it.each([400, 401, 403, 404, 413, 422, 500])("does not retry HTTP %i", async (status) => {
+    const { server, dir } = await setup(status);
+    await expect(uploadSourceMaps({ dsn: dsnFor(server.origin), release: "r", dir }))
+      .rejects.toThrow(`source map upload failed (${status}`);
+    expect(server.requests).toHaveLength(1);
+  });
+
+  it("does not expose a transport error or its cause after a retry", async () => {
+    const { server, dir } = await setup();
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockRejectedValue(new Error("los_secret-token", { cause: new Error("Bearer los_secret-token") })));
+    const error = await uploadSourceMaps({
+      dsn: dsnFor(server.origin), release: "r", dir, sleep: async () => {},
+    }).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(String(error)).toContain("network error");
+    expect(String(error)).not.toContain("los_");
+    expect((error as Error).cause).toBeUndefined();
   });
 
   it("throws on a rejected upload and keeps the local maps", async () => {
