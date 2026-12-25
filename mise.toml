@@ -255,6 +255,7 @@ LO_E2E_BINARY="$binary_path" LO_E2E_STORAGE_BIN_DIR="$storage_path" \
 description = "Run the embedded durable Issue AI journey with a local provider"
 depends = ["build", "storage-bins"]
 run = '''
+#!/usr/bin/env bash
 set -euo pipefail
 BINARY=${BINARY:-bin/lazy-observe} \
 STORAGE_BIN_DIR=${STORAGE_BIN_DIR:-$PWD/.cache/storage-bin} \
