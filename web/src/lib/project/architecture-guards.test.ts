@@ -112,6 +112,9 @@ test("every data-rendering route page uses queryViewState so errors never fall t
 
 test("sensitive and entity-edit dialogs are always conditionally mounted (never permanently mounted)", () => {
   const guardedDialogs: Array<{ file: string; component: string; requireKey: boolean }> = [
+    { file: "components/settings/ai-agent-cards.tsx", component: "CreateAgentTokenDialog", requireKey: false },
+    { file: "components/settings/ai-agent-cards.tsx", component: "RevokeAgentTokenDialog", requireKey: true },
+    { file: "components/ai/issue-ai-diagnostics.tsx", component: "IssueAiInvocationSheet", requireKey: true },
     { file: "routes/users-page.tsx", component: "CreateUserDialog", requireKey: false },
     { file: "routes/users-page.tsx", component: "ResetPasswordDialog", requireKey: true },
     { file: "routes/projects-page.tsx", component: "CreateProjectDialog", requireKey: false },
@@ -144,6 +147,7 @@ test("sensitive and entity-edit dialogs are always conditionally mounted (never 
 test("form-backing queries disable window-focus refetches so dirty drafts cannot be clobbered", () => {
   const formFiles = [
     "routes/ai-settings-page.tsx",
+    "components/settings/project-ai-card.tsx",
     "components/settings/alert-config-card.tsx",
   ];
   for (const file of formFiles) {

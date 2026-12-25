@@ -44,7 +44,7 @@ def test_api_5xx_captured_with_matched_route(client, monkeypatch):
     assert kwargs["url"] == "http://testserver/api/orders/42"
 
 
-def test_api_5xx_unmatched_route_uses_low_cardinality_constant(client, monkeypatch):
+def test_api_5xx_unmatched_route_omits_http_route_tag(client, monkeypatch):
     captured = []
     monkeypatch.setattr(client, "capture_exception", lambda *a, **k: captured.append((a, k)))
     handler = client.drf_exception_handler()
@@ -52,7 +52,7 @@ def test_api_5xx_unmatched_route_uses_low_cardinality_constant(client, monkeypat
     assert response.status_code == 500
     assert len(captured) == 1
     _, kwargs = captured[0]
-    assert kwargs["tags"]["http.route"] == "unmatched"
+    assert "http.route" not in kwargs["tags"]
 
 
 def test_non_api_exception_returns_none_per_drf_contract(client):

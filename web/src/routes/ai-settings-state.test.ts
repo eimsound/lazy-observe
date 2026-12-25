@@ -6,13 +6,22 @@ import {
   INITIAL_AI_SETTINGS_FORM,
   applySavedAiSettings,
   buildAiSettingsUpdatePayload,
-  patchAiDraft,
+  patchAiDraft, patchProviderSetting, isRetentionShortened, parseNullableInt,
   requestClearAiApiKey,
   setAiApiKeyDraft,
   syncServerAiSettings,
 } from "./ai-settings-state.ts";
 
 const SERVER_SETTINGS: AiSettings = {
+  issue_analysis_retry_count: 1, issue_analysis_context_budget_bytes: 24576,
+  issue_analysis_history_retention_days: null, issue_analysis_max_output_tokens: null,
+  issue_analysis_connect_timeout_seconds: 3, issue_analysis_total_timeout_seconds: 300,
+  issue_analysis_inherited_history_retention_seconds: 1209600,
+  provider_settings: {},
+  provider_field_specs: { openai: [], deepseek: [
+    { key: "thinking.type", kind: "enum", options: ["enabled", "disabled"], default: "enabled", description: "" },
+    { key: "reasoning_effort", kind: "enum", options: ["low", "high", "max"], default: "high", description: "" },
+  ] },
   enabled: true,
   provider: "openai",
   base_url: "https://api.openai.com",
@@ -75,4 +84,38 @@ test("buildAiSettingsUpdatePayload propagates expected_revision when server supp
   });
   const payload = buildAiSettingsUpdatePayload(state);
   assert.equal(payload.expected_revision, 7);
+});
+
+test("retention compares effective seconds across explicit and inherited policies", () => {
+  const saved = { ...SERVER_SETTINGS, issue_analysis_history_retention_days: 30 };
+  assert.equal(isRetentionShortened(saved, null), true);
+  assert.equal(isRetentionShortened(SERVER_SETTINGS, 7), true);
+  assert.equal(isRetentionShortened(SERVER_SETTINGS, 14), false);
+  assert.equal(isRetentionShortened(SERVER_SETTINGS, 30), false);
+  assert.equal(isRetentionShortened({ ...SERVER_SETTINGS, issue_analysis_inherited_history_retention_seconds: 1209601 }, 14), true);
+});
+
+test("provider changes reset fields and disabling thinking keeps the selected effort", () => {
+  let state = patchAiDraft(applySavedAiSettings(SERVER_SETTINGS), { provider: "deepseek" });
+  assert.deepEqual(state.draft?.provider_settings, { "thinking.type": "enabled", reasoning_effort: "high" });
+  state = patchProviderSetting(state, "reasoning_effort", "max");
+  state = patchProviderSetting(state, "thinking.type", "disabled");
+  assert.deepEqual(buildAiSettingsUpdatePayload(state).provider_settings,
+    { "thinking.type": "disabled", reasoning_effort: "max" });
+  assert.deepEqual(patchAiDraft(state, { provider: "openai" }).draft?.provider_settings, {});
+});
+
+test("empty optional fields send null and the update excludes server metadata", () => {
+  assert.equal(parseNullableInt(""), null);
+  assert.equal(parseNullableInt("1234"), 1234);
+  assert.throws(() => parseNullableInt("1.5"));
+  const payload = buildAiSettingsUpdatePayload(applySavedAiSettings(SERVER_SETTINGS));
+  assert.equal(payload.issue_analysis_history_retention_days, null);
+  assert.equal(payload.issue_analysis_max_output_tokens, null);
+  assert.equal(payload.issue_analysis_context_budget_bytes, 24576);
+  assert.equal(payload.issue_analysis_retry_count, 1);
+  assert.equal(payload.issue_analysis_connect_timeout_seconds, 3);
+  assert.equal(payload.issue_analysis_total_timeout_seconds, 300);
+  for (const key of ["provider_field_specs", "issue_analysis_inherited_history_retention_seconds",
+    "revision", "source", "updated_by", "has_api_key"]) assert.ok(!(key in payload));
 });

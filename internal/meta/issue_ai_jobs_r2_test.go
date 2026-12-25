@@ -1084,7 +1084,7 @@ func TestIssueAIJobStorageFailuresReturnErrorNeverOutcome(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Subtest A: Cancelled and expired contexts across all 7 fenced operations.
+		// Cancelled and expired contexts across all fenced operations.
 		cancelledCtx, cancelNow := context.WithCancel(ctx)
 		cancelNow()
 		expiredCtx, cancelExpired := context.WithDeadline(ctx, time.Now().Add(-time.Second))
@@ -1115,12 +1115,6 @@ func TestIssueAIJobStorageFailuresReturnErrorNeverOutcome(t *testing.T) {
 				}); err == nil || res.Outcome != "" {
 					t.Fatalf("RecordIssueAIPrepareFailure = (%+v, %v), want error & empty outcome", res, err)
 				}
-				if res, err := store.AppendIssueAIAttemptEvents(tc.ctx, AppendIssueAIAttemptEventsInput{
-					JobID: cr.Job.ID, AttemptID: st.Attempt.ID, Owner: "agent-sf", ClaimEpoch: epoch,
-					Events: []IssueAIAttemptEventInput{{Seq: 1, Kind: IssueAIAttemptEventKindContent, Data: "hi"}},
-				}); err == nil || res.Outcome != "" {
-					t.Fatalf("AppendIssueAIAttemptEvents = (%+v, %v), want error & empty outcome", res, err)
-				}
 				if res, err := store.RenewIssueAIJobLease(tc.ctx, RenewIssueAIJobLeaseInput{
 					JobID: cr.Job.ID, Owner: "agent-sf", ClaimEpoch: epoch, LeaseDuration: 30 * time.Second,
 				}); err == nil || res.Outcome != "" {
@@ -1138,46 +1132,6 @@ func TestIssueAIJobStorageFailuresReturnErrorNeverOutcome(t *testing.T) {
 					t.Fatalf("ReleaseIssueAIJob = (%+v, %v), want error & empty outcome", res, err)
 				}
 			})
-		}
-
-		// Subtest B: Reviewer's renamed-table reproduction for AppendIssueAIAttemptEvents.
-		if _, err := store.db.ExecContext(
-			ctx,
-			`ALTER TABLE issue_ai_attempts RENAME TO issue_ai_attempts_broken`,
-		); err != nil {
-			t.Fatalf("rename issue_ai_attempts: %v", err)
-		}
-		restored := false
-		defer func() {
-			if !restored {
-				_, _ = store.db.ExecContext(ctx, `ALTER TABLE issue_ai_attempts_broken RENAME TO issue_ai_attempts`)
-			}
-		}()
-
-		appRes, appErr := store.AppendIssueAIAttemptEvents(ctx, AppendIssueAIAttemptEventsInput{
-			JobID: cr.Job.ID, AttemptID: st.Attempt.ID, Owner: "agent-sf", ClaimEpoch: epoch,
-			Events: []IssueAIAttemptEventInput{{Seq: 1, Kind: IssueAIAttemptEventKindContent, Data: "chunk"}},
-		})
-		if appErr == nil || appRes.Outcome != "" {
-			t.Fatalf("AppendIssueAIAttemptEvents with missing table = (%+v, %v), want non-nil error and empty outcome",
-				appRes, appErr)
-		}
-
-		if _, err := store.db.ExecContext(
-			ctx,
-			`ALTER TABLE issue_ai_attempts_broken RENAME TO issue_ai_attempts`,
-		); err != nil {
-			t.Fatalf("restore issue_ai_attempts: %v", err)
-		}
-		restored = true
-
-		// Once DB is healthy again, the exact same call succeeds.
-		okRes, okErr := store.AppendIssueAIAttemptEvents(ctx, AppendIssueAIAttemptEventsInput{
-			JobID: cr.Job.ID, AttemptID: st.Attempt.ID, Owner: "agent-sf", ClaimEpoch: epoch,
-			Events: []IssueAIAttemptEventInput{{Seq: 1, Kind: IssueAIAttemptEventKindContent, Data: "chunk"}},
-		})
-		if okErr != nil || okRes.Outcome != IssueAIAppendEventsOK || okRes.Inserted != 1 {
-			t.Fatalf("AppendIssueAIAttemptEvents after restore = (%+v, %v), want OK Inserted=1", okRes, okErr)
 		}
 	})
 }
@@ -1430,13 +1384,6 @@ func TestIssueAIJobInputValidationParity(t *testing.T) {
 				}
 			}
 
-			if _, err := store.AppendIssueAIAttemptEvents(ctx, AppendIssueAIAttemptEventsInput{
-				JobID: cr.Job.ID, AttemptID: st.Attempt.ID, Owner: "agent-vp", ClaimEpoch: epoch,
-				Events: []IssueAIAttemptEventInput{{Seq: overInt32, Kind: IssueAIAttemptEventKindContent, Data: "x"}},
-			}); !errors.Is(err, ErrIssueAIInvalidInput) {
-				t.Fatalf("event seq=2^31: got %v, want ErrIssueAIInvalidInput", err)
-			}
-
 			if _, err := store.CreateAutomaticIssueAIJob(ctx, CreateAutomaticIssueAIJobInput{
 				ProjectID: proj.ID, IssueID: iss, LifecycleEventID: overInt32,
 			}); !errors.Is(err, ErrIssueAIInvalidInput) {
@@ -1470,13 +1417,6 @@ func TestIssueAIJobInputValidationParity(t *testing.T) {
 			) {
 				t.Fatalf("ListPending limit=2^31: got %v, want ErrIssueAIInvalidInput", err)
 			}
-
-			if _, err := store.ListIssueAIAttemptEvents(ctx, st.Attempt.ID, 0, overInt32); !errors.Is(
-				err,
-				ErrIssueAIInvalidInput,
-			) {
-				t.Fatalf("ListEvents limit=2^31: got %v, want ErrIssueAIInvalidInput", err)
-			}
 		})
 
 		// 3. Identifiers > int32 (2^40) on reads and fenced writes -> not found / stale_epoch, never driver error.
@@ -1497,12 +1437,6 @@ func TestIssueAIJobInputValidationParity(t *testing.T) {
 			if list, err := store.ListIssueAIAttempts(ctx, hugeID); err != nil || len(list) != 0 {
 				t.Fatalf("ListIssueAIAttempts(2^40) = (%d, %v), want (0, nil)", len(list), err)
 			}
-			if evs, err := store.ListIssueAIAttemptEvents(ctx, hugeID, 0, 10); err != nil || len(evs) != 0 {
-				t.Fatalf("ListIssueAIAttemptEvents(2^40) = (%d, %v), want (0, nil)", len(evs), err)
-			}
-			if evs, err := store.ListIssueAIAttemptEvents(ctx, st.Attempt.ID, hugeID, 10); err != nil || len(evs) != 0 {
-				t.Fatalf("ListIssueAIAttemptEvents(afterSeq=2^40) = (%d, %v), want (0, nil)", len(evs), err)
-			}
 
 			if res, err := store.SaveIssueAIContextSnapshot(ctx, SaveIssueAIContextSnapshotInput{
 				JobID: hugeID, Owner: "agent-vp", ClaimEpoch: 1, Snapshot: sampleSnapshotInput(),
@@ -1520,18 +1454,6 @@ func TestIssueAIJobInputValidationParity(t *testing.T) {
 				JobID: hugeID, Owner: "agent-vp", ClaimEpoch: 1, RetryDelay: 5 * time.Second,
 			}); err != nil || res.Outcome != IssueAIPrepareFailureStaleEpoch {
 				t.Fatalf("PrepareFailure(2^40) = (%+v, %v), want StaleEpoch", res, err)
-			}
-			if res, err := store.AppendIssueAIAttemptEvents(ctx, AppendIssueAIAttemptEventsInput{
-				JobID: hugeID, AttemptID: 1, Owner: "agent-vp", ClaimEpoch: 1,
-				Events: []IssueAIAttemptEventInput{{Seq: 1, Kind: IssueAIAttemptEventKindContent, Data: "x"}},
-			}); err != nil || res.Outcome != IssueAIAppendEventsStaleEpoch {
-				t.Fatalf("AppendEvents(job=2^40) = (%+v, %v), want StaleEpoch", res, err)
-			}
-			if res, err := store.AppendIssueAIAttemptEvents(ctx, AppendIssueAIAttemptEventsInput{
-				JobID: cr.Job.ID, AttemptID: hugeID, Owner: "agent-vp", ClaimEpoch: epoch,
-				Events: []IssueAIAttemptEventInput{{Seq: 1, Kind: IssueAIAttemptEventKindContent, Data: "x"}},
-			}); err != nil || res.Outcome != IssueAIAppendEventsStaleEpoch {
-				t.Fatalf("AppendEvents(attempt=2^40) = (%+v, %v), want StaleEpoch", res, err)
 			}
 			if res, err := store.RenewIssueAIJobLease(ctx, RenewIssueAIJobLeaseInput{
 				JobID: hugeID, Owner: "agent-vp", ClaimEpoch: 1, LeaseDuration: 30 * time.Second,
@@ -1892,7 +1814,6 @@ func TestIssueAIJobFenceMatrixAndAllRejectionWarns(t *testing.T) {
 			jobs      int
 			attempts  int
 			snapshots int
-			events    int
 			jobStatus string
 			jobEpoch  int64
 			jobOwner  string
@@ -1907,7 +1828,6 @@ func TestIssueAIJobFenceMatrixAndAllRejectionWarns(t *testing.T) {
 			s.jobs = countTableRows(t, store, `SELECT COUNT(*) FROM issue_ai_jobs`)
 			s.attempts = countTableRows(t, store, `SELECT COUNT(*) FROM issue_ai_attempts`)
 			s.snapshots = countTableRows(t, store, `SELECT COUNT(*) FROM issue_ai_context_snapshots`)
-			s.events = countTableRows(t, store, `SELECT COUNT(*) FROM issue_ai_attempt_events`)
 			if jobID > 0 {
 				var owner *string
 				_ = store.db.QueryRowContext(
@@ -1964,8 +1884,8 @@ func TestIssueAIJobFenceMatrixAndAllRejectionWarns(t *testing.T) {
 			}
 		}
 
-		// Helper to run all 7 fenced operations against a (jobID, attID, owner, epoch) tuple and assert unchanged state + 1 Warn each.
-		runAll7Ops := func(
+		// Helper to run all fenced operations against a (jobID, attID, owner, epoch) tuple and assert unchanged state + 1 Warn each.
+		runAllFencedOps := func(
 			t *testing.T,
 			jobID, attID, issueID int,
 			owner string,
@@ -1973,7 +1893,6 @@ func TestIssueAIJobFenceMatrixAndAllRejectionWarns(t *testing.T) {
 			wantSave IssueAIFenceOutcome,
 			wantStart IssueAIStartAttemptOutcome,
 			wantPrep IssueAIPrepareFailureOutcome,
-			wantAppend IssueAIAppendEventsOutcome,
 			wantRenew IssueAIRenewOutcome,
 			wantComplete IssueAICompleteOutcome,
 			wantRelease IssueAIReleaseOutcome,
@@ -2014,18 +1933,6 @@ func TestIssueAIJobFenceMatrixAndAllRejectionWarns(t *testing.T) {
 			assertOneWarn(t, jobID, owner, epoch)
 			if after := captureState(jobID, attID, issueID); after != before {
 				t.Fatalf("PrepareFailure mutated state: before=%+v after=%+v", before, after)
-			}
-
-			handler.reset()
-			if res, err := store.AppendIssueAIAttemptEvents(ctx, AppendIssueAIAttemptEventsInput{
-				JobID: jobID, AttemptID: max(attID, 1), Owner: owner, ClaimEpoch: epoch,
-				Events: []IssueAIAttemptEventInput{{Seq: 99, Kind: IssueAIAttemptEventKindContent, Data: "stale"}},
-			}); err != nil || res.Outcome != wantAppend {
-				t.Fatalf("AppendEvents = (%+v, %v), want %q", res, err, wantAppend)
-			}
-			assertOneWarn(t, jobID, owner, epoch)
-			if after := captureState(jobID, attID, issueID); after != before {
-				t.Fatalf("AppendEvents mutated state: before=%+v after=%+v", before, after)
 			}
 
 			handler.reset()
@@ -2097,12 +2004,11 @@ func TestIssueAIJobFenceMatrixAndAllRejectionWarns(t *testing.T) {
 		// Condition 1: Stale epoch (1) with the SAME owner ("same-owner") while job is running at epoch 2 with NO attempt yet!
 		// This kills removing claim_epoch from the fence in Save, Start, PrepareFailure, Renew, Release!
 		t.Run("stale_epoch_same_owner", func(t *testing.T) {
-			runAll7Ops(
+			runAllFencedOps(
 				t, j1.Job.ID, 0, iss1, "same-owner", 1,
 				IssueAIFenceOutcomeStaleEpoch,
 				IssueAIStartAttemptStaleEpoch,
 				IssueAIPrepareFailureStaleEpoch,
-				IssueAIAppendEventsStaleEpoch,
 				IssueAIRenewOutcomeStaleEpoch,
 				IssueAICompleteOutcomeStaleEpoch,
 				IssueAIReleaseOutcomeStaleEpoch,
@@ -2111,12 +2017,11 @@ func TestIssueAIJobFenceMatrixAndAllRejectionWarns(t *testing.T) {
 
 		// Condition 2: Wrong owner with valid current epoch (2).
 		t.Run("wrong_owner", func(t *testing.T) {
-			runAll7Ops(
+			runAllFencedOps(
 				t, j1.Job.ID, 0, iss1, "other-owner", 2,
 				IssueAIFenceOutcomeStaleEpoch,
 				IssueAIStartAttemptStaleEpoch,
 				IssueAIPrepareFailureStaleEpoch,
-				IssueAIAppendEventsStaleEpoch,
 				IssueAIRenewOutcomeStaleEpoch,
 				IssueAICompleteOutcomeStaleEpoch,
 				IssueAIReleaseOutcomeStaleEpoch,
@@ -2176,15 +2081,6 @@ func TestIssueAIJobFenceMatrixAndAllRejectionWarns(t *testing.T) {
 		t.Run("attempt_of_another_epoch", func(t *testing.T) {
 			before := captureState(j1.Job.ID, stEp2.Attempt.ID, iss1)
 			handler.reset()
-			if res, err := store.AppendIssueAIAttemptEvents(ctx, AppendIssueAIAttemptEventsInput{
-				JobID: j1.Job.ID, AttemptID: stEp2.Attempt.ID, Owner: "same-owner", ClaimEpoch: 3,
-				Events: []IssueAIAttemptEventInput{{Seq: 1, Kind: IssueAIAttemptEventKindContent, Data: "x"}},
-			}); err != nil || res.Outcome != IssueAIAppendEventsStaleEpoch {
-				t.Fatalf("Append(other epoch attempt) = (%+v, %v), want StaleEpoch", res, err)
-			}
-			assertOneWarn(t, j1.Job.ID, "same-owner", 3)
-
-			handler.reset()
 			if res, err := store.CompleteIssueAIAttempt(ctx, CompleteIssueAIAttemptInput{
 				JobID: j1.Job.ID, AttemptID: stEp2.Attempt.ID, Owner: "same-owner", ClaimEpoch: 3,
 				Kind: IssueAICompleteSuccess, Projection: json.RawMessage(`{"summary":"x"}`),
@@ -2198,7 +2094,7 @@ func TestIssueAIJobFenceMatrixAndAllRejectionWarns(t *testing.T) {
 			}
 		})
 
-		// Condition 4: Attempt already settled (complete replay -> already_settled; append -> stale_epoch/settled).
+		// Condition 4: Attempt already settled (complete replay -> already_settled).
 		t.Run("attempt_already_settled", func(t *testing.T) {
 			before := captureState(j1.Job.ID, stEp2.Attempt.ID, iss1)
 			handler.reset()
@@ -2229,12 +2125,11 @@ func TestIssueAIJobFenceMatrixAndAllRejectionWarns(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Run("job_terminal", func(t *testing.T) {
-			runAll7Ops(
+			runAllFencedOps(
 				t, j1.Job.ID, stEp3.Attempt.ID, iss1, "same-owner", 3,
 				IssueAIFenceOutcomeStaleEpoch,
 				IssueAIStartAttemptStaleEpoch,
 				IssueAIPrepareFailureStaleEpoch,
-				IssueAIAppendEventsStaleEpoch,
 				IssueAIRenewOutcomeStaleEpoch,
 				IssueAICompleteOutcomeAlreadySettled,
 				IssueAIReleaseOutcomeStaleEpoch,
@@ -2269,12 +2164,11 @@ func TestIssueAIJobFenceMatrixAndAllRejectionWarns(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Run("job_cancelled", func(t *testing.T) {
-			runAll7Ops(
+			runAllFencedOps(
 				t, j2.Job.ID, stJ2.Attempt.ID, iss2, "agent-c", cJ2.Claims[0].ClaimEpoch,
 				IssueAIFenceOutcomeCancelled,
 				IssueAIStartAttemptCancelled,
 				IssueAIPrepareFailureCancelled,
-				IssueAIAppendEventsCancelled,
 				IssueAIRenewOutcomeCancelled,
 				IssueAICompleteOutcomeCancelled,
 				IssueAIReleaseOutcomeCancelled,
@@ -2292,12 +2186,11 @@ func TestIssueAIJobFenceMatrixAndAllRejectionWarns(t *testing.T) {
 
 		// Condition 7: Job deleted (non-existent).
 		t.Run("job_deleted", func(t *testing.T) {
-			runAll7Ops(
+			runAllFencedOps(
 				t, 999999, 999999, 0, "agent-del", 1,
 				IssueAIFenceOutcomeStaleEpoch,
 				IssueAIStartAttemptStaleEpoch,
 				IssueAIPrepareFailureStaleEpoch,
-				IssueAIAppendEventsStaleEpoch,
 				IssueAIRenewOutcomeStaleEpoch,
 				IssueAICompleteOutcomeStaleEpoch,
 				IssueAIReleaseOutcomeStaleEpoch,
@@ -2305,7 +2198,7 @@ func TestIssueAIJobFenceMatrixAndAllRejectionWarns(t *testing.T) {
 		})
 
 		// Condition 8: Remaining rejection Warns (ai_disabled on Save/Start/Complete, lease_lost on Complete,
-		// budget_exhausted on Start, attempt_settled on Append).
+		// budget_exhausted on Start).
 		t.Run("remaining_rejection_warns", func(t *testing.T) {
 			// Lease-lost attempt -> Complete logs Warn + returns StaleEpoch.
 			iss3 := seedIssueForAITest(t, store, proj.ID, "fm-3", issue.StatusOpen, clock.Now())
@@ -2426,36 +2319,8 @@ func TestIssueAIJobFenceMatrixAndAllRejectionWarns(t *testing.T) {
 			}
 			assertOneWarn(t, j4.Job.ID, "agent-dis", c4.Claims[0].ClaimEpoch)
 
-			// Append when attempt is already settled (simulate settled attempt under running job).
-			if _, err := store.db.ExecContext(
-				ctx,
-				store.alertClockSQL(
-					`UPDATE issue_ai_attempts SET status = 'succeeded', finished_at = CURRENT_TIMESTAMP WHERE id = ?`,
-				),
-				st4.Attempt.ID,
-			); err != nil {
-				t.Fatal(err)
-			}
-			handler.reset()
-			if res, err := store.AppendIssueAIAttemptEvents(ctx, AppendIssueAIAttemptEventsInput{
-				JobID: j4.Job.ID, AttemptID: st4.Attempt.ID, Owner: "agent-dis", ClaimEpoch: c4.Claims[0].ClaimEpoch,
-				Events: []IssueAIAttemptEventInput{{Seq: 1, Kind: IssueAIAttemptEventKindContent, Data: "x"}},
-			}); err != nil || res.Outcome != IssueAIAppendEventsAttemptSettled {
-				t.Fatalf("Append(attempt_settled) = (%+v, %v)", res, err)
-			}
-			assertOneWarn(t, j4.Job.ID, "agent-dis", c4.Claims[0].ClaimEpoch)
-
-			// Out-of-range int32 attemptID on Append and jobID on Renew also emit 1 Warn.
+			// An out-of-range jobID on Renew also emits one warning.
 			const hugeID = 1 << 40
-			handler.reset()
-			if res, err := store.AppendIssueAIAttemptEvents(ctx, AppendIssueAIAttemptEventsInput{
-				JobID: j4.Job.ID, AttemptID: hugeID, Owner: "agent-dis", ClaimEpoch: c4.Claims[0].ClaimEpoch,
-				Events: []IssueAIAttemptEventInput{{Seq: 1, Kind: IssueAIAttemptEventKindContent, Data: "x"}},
-			}); err != nil || res.Outcome != IssueAIAppendEventsStaleEpoch {
-				t.Fatalf("Append(huge attemptID) = (%+v, %v)", res, err)
-			}
-			assertOneWarn(t, j4.Job.ID, "agent-dis", c4.Claims[0].ClaimEpoch)
-
 			handler.reset()
 			if res, err := store.RenewIssueAIJobLease(ctx, RenewIssueAIJobLeaseInput{
 				JobID: hugeID, Owner: "agent-dis", ClaimEpoch: 1, LeaseDuration: 30 * time.Second,
@@ -2464,33 +2329,7 @@ func TestIssueAIJobFenceMatrixAndAllRejectionWarns(t *testing.T) {
 			}
 			assertOneWarn(t, hugeID, "agent-dis", 1)
 
-			// Defensive invariant branches: cancelled attempt under running job on Append,
-			// and cancelled job with running attempt on Complete.
-			if _, err := store.db.ExecContext(
-				ctx,
-				store.alertClockSQL(
-					`UPDATE issue_ai_attempts SET status = 'cancelled', finished_at = CURRENT_TIMESTAMP WHERE id = ?`,
-				),
-				st4.Attempt.ID,
-			); err != nil {
-				t.Fatal(err)
-			}
-			handler.reset()
-			if res, err := store.AppendIssueAIAttemptEvents(ctx, AppendIssueAIAttemptEventsInput{
-				JobID: j4.Job.ID, AttemptID: st4.Attempt.ID, Owner: "agent-dis", ClaimEpoch: c4.Claims[0].ClaimEpoch,
-				Events: []IssueAIAttemptEventInput{{Seq: 1, Kind: IssueAIAttemptEventKindContent, Data: "x"}},
-			}); err != nil || res.Outcome != IssueAIAppendEventsCancelled {
-				t.Fatalf("Append(attempt_cancelled) = (%+v, %v)", res, err)
-			}
-			assertOneWarn(t, j4.Job.ID, "agent-dis", c4.Claims[0].ClaimEpoch)
-
-			if _, err := store.db.ExecContext(
-				ctx,
-				store.alertClockSQL(`UPDATE issue_ai_attempts SET status = 'running', finished_at = NULL WHERE id = ?`),
-				st4.Attempt.ID,
-			); err != nil {
-				t.Fatal(err)
-			}
+			// Defensive invariant: cancelled job with a running attempt on Complete.
 			if _, err := store.db.ExecContext(
 				ctx,
 				store.alertClockSQL(
@@ -3098,6 +2937,7 @@ func TestIssueAIJobDailyLimitIgnoresManualAndNotifyRespectsProjectFlag(t *testin
 		}
 
 		// Succeed auto1 while notify_on_automatic_analysis = false -> CompletionNoticeState MUST stay NULL.
+		clock.Advance(IssueAIAutomaticSettlingDelay)
 		cl1, err := store.ClaimIssueAIJobs(ctx, ClaimIssueAIJobsInput{
 			Owner: "agent-dn", Limit: 1, LeaseDuration: 30 * time.Second, MaxInFlightPerOwner: 8,
 			LeaseLostRetryDelay: 5 * time.Second, PrepareFailureRetryDelay: 5 * time.Second,
@@ -3131,6 +2971,7 @@ func TestIssueAIJobDailyLimitIgnoresManualAndNotifyRespectsProjectFlag(t *testin
 		if err != nil || auto2.Outcome != IssueAICreateOutcomeCreated {
 			t.Fatalf("auto2: %+v err=%v", auto2, err)
 		}
+		clock.Advance(IssueAIAutomaticSettlingDelay)
 		cl2, err := store.ClaimIssueAIJobs(ctx, ClaimIssueAIJobsInput{
 			Owner: "agent-dn", Limit: 1, LeaseDuration: 30 * time.Second, MaxInFlightPerOwner: 8,
 			LeaseLostRetryDelay: 5 * time.Second, PrepareFailureRetryDelay: 5 * time.Second,
@@ -3266,9 +3107,6 @@ func TestIssueAIJobNoSilentDefaultsAndBlankContextRejected(t *testing.T) {
 			}
 			if _, err := store.ListPendingIssueAICompletionNotices(ctx, bad); !errors.Is(err, ErrIssueAIInvalidInput) {
 				t.Fatalf("ListPending(limit=%d) = %v, want ErrIssueAIInvalidInput", bad, err)
-			}
-			if _, err := store.ListIssueAIAttemptEvents(ctx, 1, 0, bad); !errors.Is(err, ErrIssueAIInvalidInput) {
-				t.Fatalf("ListEvents(limit=%d) = %v, want ErrIssueAIInvalidInput", bad, err)
 			}
 		}
 
@@ -3444,7 +3282,6 @@ func TestIssueAIJobReadHelpersReturnUTCAndEqualAcrossDialects(t *testing.T) {
 		finalJob     IssueAIJob
 		snapshot     IssueAIContextSnapshot
 		attempts     []IssueAIAttempt
-		events       []IssueAIAttemptEvent
 		pendingList  []IssueAIJob
 		renewLeaseAt time.Time
 	}
@@ -3483,7 +3320,7 @@ func TestIssueAIJobReadHelpersReturnUTCAndEqualAcrossDialects(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		clock.Advance(1500 * time.Millisecond)
+		clock.Advance(IssueAIAutomaticSettlingDelay + 1500*time.Millisecond)
 		cl1, err := store.ClaimIssueAIJobs(ctx, ClaimIssueAIJobsInput{
 			Owner: "agent-utc", Limit: 1, LeaseDuration: 30 * time.Second, MaxInFlightPerOwner: 8,
 			LeaseLostRetryDelay: 5 * time.Second, PrepareFailureRetryDelay: 5 * time.Second,
@@ -3520,16 +3357,6 @@ func TestIssueAIJobReadHelpersReturnUTCAndEqualAcrossDialects(t *testing.T) {
 			BudgetExhaustedReason: IssueAITerminalReasonBudgetExhausted,
 		})
 		if err != nil {
-			t.Fatal(err)
-		}
-		clock.Advance(time.Second)
-		if _, err := store.AppendIssueAIAttemptEvents(ctx, AppendIssueAIAttemptEventsInput{
-			JobID: cr.Job.ID, AttemptID: st1.Attempt.ID, Owner: "agent-utc", ClaimEpoch: cl1.Claims[0].ClaimEpoch,
-			Events: []IssueAIAttemptEventInput{
-				{Seq: 1, Kind: IssueAIAttemptEventKindReasoning, Data: "step1"},
-				{Seq: 2, Kind: IssueAIAttemptEventKindContent, Data: "step2"},
-			},
-		}); err != nil {
 			t.Fatal(err)
 		}
 		clock.Advance(time.Second)
@@ -3593,14 +3420,6 @@ func TestIssueAIJobReadHelpersReturnUTCAndEqualAcrossDialects(t *testing.T) {
 			assertUTCPtr(t, fmt.Sprintf("attempt[%d].NextRetryAt", i), a.NextRetryAt)
 		}
 
-		evs, err := store.ListIssueAIAttemptEvents(ctx, st1.Attempt.ID, 0, 10)
-		if err != nil || len(evs) != 2 {
-			t.Fatalf("ListIssueAIAttemptEvents: len=%d err=%v", len(evs), err)
-		}
-		for i, e := range evs {
-			assertUTC(t, fmt.Sprintf("event[%d].CreatedAt", i), e.CreatedAt)
-		}
-
 		pending, err := store.ListPendingIssueAICompletionNotices(ctx, 10)
 		if err != nil || len(pending) != 1 {
 			t.Fatalf("ListPendingIssueAICompletionNotices: len=%d err=%v", len(pending), err)
@@ -3613,7 +3432,6 @@ func TestIssueAIJobReadHelpersReturnUTCAndEqualAcrossDialects(t *testing.T) {
 			finalJob:     finalJob,
 			snapshot:     snap,
 			attempts:     atts,
-			events:       evs,
 			pendingList:  pending,
 			renewLeaseAt: rn.LeaseUntil,
 		}
@@ -3660,12 +3478,6 @@ func TestIssueAIJobReadHelpersReturnUTCAndEqualAcrossDialects(t *testing.T) {
 		if (sa.NextRetryAt == nil) != (pa.NextRetryAt == nil) ||
 			(sa.NextRetryAt != nil && !sa.NextRetryAt.Equal(*pa.NextRetryAt)) {
 			t.Fatalf("attempt[%d] NextRetryAt mismatch: sqlite=%v pg=%v", i, sa.NextRetryAt, pa.NextRetryAt)
-		}
-	}
-	for i := range sqliteRes.events {
-		se, pe := sqliteRes.events[i], pgRes.events[i]
-		if !se.CreatedAt.Equal(pe.CreatedAt) || se.Seq != pe.Seq || se.Kind != pe.Kind || se.Data != pe.Data {
-			t.Fatalf("event[%d] mismatch: sqlite=%+v pg=%+v", i, se, pe)
 		}
 	}
 	if !sqliteRes.pendingList[0].FinishedAt.Equal(*pgRes.pendingList[0].FinishedAt) {

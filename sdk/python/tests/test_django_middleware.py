@@ -24,7 +24,7 @@ def _mw(client):
     return factory(get_response)
 
 
-def test_unmatched_request_uses_low_cardinality_route_and_metrics(client):
+def test_unmatched_request_omits_http_route_and_keeps_low_cardinality_metrics(client):
     reader = InMemoryMetricReader()
     client.meter_provider = MeterProvider(metric_readers=[reader])
     mw = _mw(client)
@@ -35,24 +35,25 @@ def test_unmatched_request_uses_low_cardinality_route_and_metrics(client):
 
     span = last_span(client)
     assert span is not None
-    assert span.name == "GET unmatched"
+    assert span.name == "GET"
     assert span.kind.name == "SERVER"
     attrs = dict(span.attributes)
     assert attrs["http.request.method"] == "GET"
-    assert attrs["http.route"] == "unmatched"
+    assert "http.route" not in attrs
     assert attrs["url.path"] == "/orders/42"
     assert attrs["http.response.status_code"] == 200
     assert attrs["server.address"] == "testserver"
 
     data = reader.get_metrics_data()
-    routes = set()
+    points = []
     for rm in data.resource_metrics:
         for sm in rm.scope_metrics:
             for metric in sm.metrics:
                 if metric.name == "http.server.request.duration":
-                    for point in metric.data.data_points:
-                        routes.add(point.attributes.get("http.route"))
-    assert routes == {"unmatched"}
+                    points.extend(metric.data.data_points)
+    assert len(points) == 1
+    assert points[0].count == 3
+    assert "http.route" not in points[0].attributes
 
 
 def test_matched_route_updates_span_name_and_route_attribute(client):
@@ -233,7 +234,8 @@ def test_histogram_falls_back_when_advisory_kwarg_unsupported(client):
     response = mw(RequestFactory().get("/ok", HTTP_HOST="testserver"))
     assert response.status_code == 200
     assert len(recorded) == 1
-    assert recorded[0][1]["http.route"] == "unmatched"
+    assert "http.route" not in recorded[0][1]
+    assert recorded[0][1]["http.request.method"] == "GET"
 
 
 def test_traceparent_propagation(client):

@@ -170,16 +170,22 @@ func startScrapeService(
 		return nil, unavailableReason
 	}
 	if signals.ingestURL != "" {
-		platformPorts, blockedHostPorts := collectPlatformEndpoints(cfg, loopback, signals)
+		platformPorts, _ := collectPlatformEndpoints(cfg, loopback, signals.backend)
+		var extraPorts []int
+		if signals.scrapeProxy != nil && signals.scrapeProxy.Port() > 0 {
+			platformPorts = append(platformPorts, signals.scrapeProxy.Port())
+			extraPorts = append(extraPorts, signals.scrapeProxy.Port())
+		}
+		scrapePolicy := scrapeOutboundPolicy(essentials.outboundPolicy, cfg, loopback, signals.backend, extraPorts...)
 		service := scrape.NewService(
 			scrape.Config{
-				Store:            store,
-				ConfigPath:       signals.scrapeConfigPath,
-				Reload:           signals.supervisor.ReloadVMAgent,
-				PlatformPorts:    platformPorts,
-				BlockedHostPorts: blockedHostPorts,
-				OutboundPolicy:   essentials.outboundPolicy,
-				Logger:           logger,
+				Store:          store,
+				ConfigPath:     signals.scrapeConfigPath,
+				Reload:         signals.supervisor.ReloadVMAgent,
+				PlatformPorts:  platformPorts,
+				OutboundPolicy: scrapePolicy,
+				Proxy:          signals.scrapeProxy,
+				Logger:         logger,
 			},
 		)
 		wg.Add(1)
@@ -205,6 +211,11 @@ func buildRetentionJanitor(
 ) *janitor.Janitor {
 	retentionJanitor := janitor.New(logger, janitor.DefaultInterval)
 	retentionJanitor.SetCoordinator(metadata.store)
+	retentionJanitor.Register(
+		"issue_ai_jobs",
+		cfg.Retention.Logs.Value(),
+		janitor.IssueAIJobs{Metadata: metadata.store, DefaultRetention: cfg.Retention.Logs.Value()},
+	)
 	retentionJanitor.RegisterWithInterval(
 		"replay",
 		cfg.Retention.Replay.Value(),

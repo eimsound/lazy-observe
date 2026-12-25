@@ -112,6 +112,21 @@ func TestSecurityOutboundAllowlistConfigAndValidation(t *testing.T) {
 	}); err == nil {
 		t.Fatal("invalid outbound allowlist port should fail validation")
 	}
+
+	for _, zoned := range []string{"fc00::1%eth0", "[::1%lo]:9100"} {
+		_, _, err := Load(nil, func(key string) (string, bool) {
+			if key == "LO_SECURITY_OUTBOUND_ALLOWLIST" {
+				return zoned, true
+			}
+			return "", false
+		})
+		if err == nil {
+			t.Fatalf("zoned outbound allowlist entry %q should fail validation", zoned)
+		}
+		if !strings.Contains(err.Error(), zoned) {
+			t.Fatalf("zoned allowlist error %q does not name entry %q", err.Error(), zoned)
+		}
+	}
 }
 
 func TestSecuritySessionSecureCookieFileEnvAndFlag(t *testing.T) {
@@ -1418,4 +1433,71 @@ func TestRemovedStorageMetricsKindRejected(t *testing.T) {
 			t.Fatalf("unset env var mutated config: %#v", cfg)
 		}
 	})
+}
+
+func TestAIAgentMode(t *testing.T) {
+	for _, tc := range []struct{ topology, mode, want string }{
+		{TopologyAllInOne, "auto", "embedded"}, {TopologyStandalone, "", "embedded"}, {TopologyHA, " Auto ", "external"},
+		{TopologyHA, "Embedded", "embedded"}, {TopologyAllInOne, "external", "external"},
+	} {
+		c := Defaults()
+		c.Topology, c.AI.Agent.Mode = tc.topology, tc.mode
+		if got := c.EffectiveAIAgentMode(); got != tc.want {
+			t.Errorf("%+v: %s", tc, got)
+		}
+	}
+	for _, mode := range []string{" EXTERNAL ", "invalid"} {
+		c, _, err := Load(nil, func(k string) (string, bool) { return mode, k == "LO_AI_AGENT_MODE" })
+		if mode == "invalid" && err == nil || mode != "invalid" && (err != nil || c.AI.Agent.Mode != "external") {
+			t.Fatal(mode, err)
+		}
+	}
+}
+
+func TestAIAgentConfig(t *testing.T) {
+	if got := Defaults().AI.Agent; got != (AIAgent{AIAgentModeAuto, 1, Duration(30 * time.Second), Duration(10 * time.Second)}) {
+		t.Fatal(got)
+	}
+	path := filepath.Join(t.TempDir(), "agent.yaml")
+	if err := os.WriteFile(
+		path,
+		[]byte("ai:\n  agent:\n    concurrency: 2\n    lease_duration: 2s\n    lease_renew_interval: 3s\n"),
+		0600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"LO_AI_AGENT_CONCURRENCY": "3", "LO_AI_AGENT_LEASE_DURATION": "1ms"}
+	cfg, _, err := Load(
+		[]string{"--config", path, "--ai-agent-concurrency", "8"},
+		func(k string) (string, bool) { v, ok := env[k]; return v, ok },
+	)
+	if err != nil ||
+		cfg.AI.Agent != (AIAgent{AIAgentModeAuto, 8, Duration(time.Millisecond), Duration(3 * time.Second)}) {
+		t.Fatal(cfg.AI.Agent, err)
+	}
+	for _, tc := range []struct {
+		n         int
+		pg, valid bool
+	}{{0, false, false}, {-1, false, false}, {9, false, false}, {9, true, true}, {64, true, true}, {65, true, false}} {
+		c := Defaults()
+		if tc.pg {
+			c.Meta.DBURL = "postgres://localhost/test"
+		}
+		c.AI.Agent.Concurrency = tc.n
+		if err := c.Validate(); (err == nil) != tc.valid {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+	for _, d := range []Duration{-1, 0, Duration(time.Millisecond - 1)} {
+		c := Defaults()
+		c.AI.Agent.LeaseDuration = d
+		if c.Validate() == nil {
+			t.Errorf("accepted lease %d", d)
+		}
+		c = Defaults()
+		c.AI.Agent.LeaseRenewInterval = d
+		if (c.Validate() == nil) != (d > 0) {
+			t.Errorf("renew %d", d)
+		}
+	}
 }

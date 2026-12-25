@@ -68,7 +68,7 @@ app.Get("/orders/:id", func(c fiber.Ctx) error {
 })
 ```
 
-`Fiber()` 会提取 W3C `traceparent`，创建服务端 Span，记录请求耗时与活跃请求数指标，并将 panic 恢复为 HTTP 500，同时输出带关联上下文的堆栈日志。对于已恢复的 panic 以及最终状态码为 5xx 的处理器返回错误，中间件会异步将其作为错误事件上报，并由平台聚合为 Issue。`url.scheme` 读取 Fiber v3 的 `Ctx.Scheme()`，仅当应用通过 `fiber.Config{TrustProxy: true, TrustProxyConfig: ...}` 显式信任上游代理时才采信转发的协议头。请使用带上下文的 `slog` 方法，以便附加 `trace_id` 和 `span_id`。
+`Fiber()` 会提取 W3C `traceparent`，创建服务端 Span，记录 `http.server.request.duration` 与 `http.server.active_requests` 指标，并将 panic 恢复为 HTTP 500，同时输出带关联上下文的堆栈日志。遵循 OpenTelemetry HTTP 语义约定：命中路由时设置 `http.route` 并将 Span 命名为 `<METHOD> <route>`；未匹配路由时不在 Span、指标与错误事件标签上设置 `http.route`，Span 名称仅保留低基数的 `<METHOD>`（取代此前的 `"_unmatched"` 占位符；如有既有仪表盘或告警规则匹配该字符串，请改为按 `http.route=""` 筛选）。HTTP 方法会对照标准方法集合（`CONNECT`、`DELETE`、`GET`、`HEAD`、`OPTIONS`、`PATCH`、`POST`、`PUT`、`TRACE`）规范化：当应用通过 Fiber 的 `RequestMethods` 配置放行其他方法时（默认 Fiber 在中间件前直接返回 `501`），未知方法在 Span、指标和错误事件标签中统一记为 `http.request.method="_OTHER"`，仅在 Span 上记录 `http.request.method_original`，并将 Span 名称的方法段设为 `"HTTP"`。对于已恢复的 panic 以及最终状态码为 5xx 的处理器返回错误，中间件会异步将其作为错误事件上报，并由平台聚合为 Issue。`url.scheme` 读取 Fiber v3 的 `Ctx.Scheme()`，仅当应用通过 `fiber.Config{TrustProxy: true, TrustProxyConfig: ...}` 显式信任上游代理时才采信转发的协议头。请使用带上下文的 `slog` 方法，以便附加 `trace_id` 和 `span_id`。
 
 如需更严格的宿主隔离，可调用 `lo.FiberWithOptions(lazyobserve.FiberOptions{...})`：
 

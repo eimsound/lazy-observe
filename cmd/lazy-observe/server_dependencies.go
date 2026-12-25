@@ -19,6 +19,7 @@ import (
 	"github.com/eimsound/lazy-observe/internal/outbound"
 	"github.com/eimsound/lazy-observe/internal/secret"
 	sharedstate "github.com/eimsound/lazy-observe/internal/state"
+	"github.com/eimsound/lazy-observe/internal/storage"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -71,13 +72,17 @@ func serverOutboundPolicy(cfg appconfig.Config) (outbound.Policy, error) {
 }
 
 // enrichServerOutboundPolicy adds runtime-bound platform ports (such as the
-// ephemeral TLS internal loopback listener and external storage ports) into
-// the shared outbound policy before services and gateway start.
+// ephemeral TLS internal loopback listener, OTLP/gRPC listener, and non-standard
+// external storage ports) into the shared outbound policy before managed
+// components, services, and gateway start. Platform storage host:port entries
+// (which may share port 80/443 with alert webhooks or AI endpoints behind a
+// single ingress) are scoped to scraping only via scrapeOutboundPolicy.
 func enrichServerOutboundPolicy(
 	policy *outbound.Policy,
 	cfg appconfig.Config,
 	loopback *internalLoopback,
-	signals *serverSignalStorage,
+	backend *storage.Backend,
+	extraPorts ...int,
 ) {
 	if policy == nil {
 		return
@@ -85,10 +90,51 @@ func enrichServerOutboundPolicy(
 	if policy.BlockedPorts == nil {
 		policy.BlockedPorts = make(map[int]struct{})
 	}
-	ports, _ := collectPlatformEndpoints(cfg, loopback, signals)
+	ports, _ := collectPlatformEndpoints(cfg, loopback, backend)
 	for _, port := range ports {
 		policy.BlockedPorts[port] = struct{}{}
 	}
+	for _, port := range extraPorts {
+		if port > 0 && port <= 65535 {
+			policy.BlockedPorts[port] = struct{}{}
+		}
+	}
+}
+
+// scrapeOutboundPolicy returns a clone of base enriched with platform component
+// ports and exact platform storage host:port blocks for scrape write-time
+// validation and the scrape egress proxy.
+func scrapeOutboundPolicy(
+	base outbound.Policy,
+	cfg appconfig.Config,
+	loopback *internalLoopback,
+	backend *storage.Backend,
+	extraPorts ...int,
+) outbound.Policy {
+	policy := base.Clone()
+	if policy.BlockedPorts == nil {
+		policy.BlockedPorts = make(map[int]struct{})
+	}
+	ports, hostPorts := collectPlatformEndpoints(cfg, loopback, backend)
+	for _, port := range ports {
+		policy.BlockedPorts[port] = struct{}{}
+	}
+	for _, port := range extraPorts {
+		if port > 0 && port <= 65535 {
+			policy.BlockedPorts[port] = struct{}{}
+		}
+	}
+	if len(hostPorts) > 0 {
+		if policy.BlockedHostPorts == nil {
+			policy.BlockedHostPorts = make(map[string]struct{}, len(hostPorts))
+		}
+		for _, hp := range hostPorts {
+			if normalized := outbound.NormalizeHostPort(hp); normalized != "" {
+				policy.BlockedHostPorts[normalized] = struct{}{}
+			}
+		}
+	}
+	return policy
 }
 
 // collectPlatformEndpoints gathers all platform-owned TCP ports (default
@@ -99,7 +145,7 @@ func enrichServerOutboundPolicy(
 func collectPlatformEndpoints(
 	cfg appconfig.Config,
 	loopback *internalLoopback,
-	signals *serverSignalStorage,
+	backend *storage.Backend,
 ) ([]int, []string) {
 	portSet := map[int]struct{}{
 		3100:  {},
@@ -156,13 +202,13 @@ func collectPlatformEndpoints(
 	if loopback != nil {
 		addURL(loopback.baseURL, true)
 	}
-	if signals != nil && signals.backend != nil {
-		addURL(signals.backend.MetricsQueryBase(), false)
-		addURL(signals.backend.MetricsIngestBase(), false)
-		addURL(signals.backend.LogsQueryBase(), false)
-		addURL(signals.backend.LogsIngestBase(), false)
-		addURL(signals.backend.TracesQueryBase(), false)
-		addURL(signals.backend.TracesIngestBase(), false)
+	if backend != nil {
+		addURL(backend.MetricsQueryBase(), false)
+		addURL(backend.MetricsIngestBase(), false)
+		addURL(backend.LogsQueryBase(), false)
+		addURL(backend.LogsIngestBase(), false)
+		addURL(backend.TracesQueryBase(), false)
+		addURL(backend.TracesIngestBase(), false)
 	}
 	addURL(cfg.Storage.Metrics.QueryURL, false)
 	addURL(cfg.Storage.Metrics.IngestURL, false)

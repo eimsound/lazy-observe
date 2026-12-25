@@ -14,7 +14,8 @@ export interface EndpointPointDTO {
 export interface EndpointStatDTO {
   service: string;
   method: string;
-  route: string;
+  route: string | null;
+  route_unmatched: boolean;
   /** Requests per second observed over the requested window. */
   throughput: number;
   /** Latency percentiles in milliseconds. */
@@ -67,10 +68,25 @@ function normalizeEndpoint(value: unknown, index: number): EndpointStat {
   if (!Array.isArray(endpoint.series)) {
     throw new TypeError(`performance response endpoints[${index}].series must be an array`);
   }
+  if (typeof endpoint.route_unmatched !== "boolean") {
+    throw new TypeError(`performance response endpoints[${index}].route_unmatched must be boolean`);
+  }
+  let route: string | null;
+  if (endpoint.route_unmatched) {
+    if (endpoint.route !== null && endpoint.route !== undefined) {
+      throw new TypeError(
+        `performance response endpoints[${index}].route must be null when route_unmatched is true`,
+      );
+    }
+    route = null;
+  } else {
+    route = nonEmptyString(endpoint.route, `endpoints[${index}].route`);
+  }
   return {
     service: nonEmptyString(endpoint.service, `endpoints[${index}].service`),
     method: nonEmptyString(endpoint.method, `endpoints[${index}].method`),
-    route: nonEmptyString(endpoint.route, `endpoints[${index}].route`),
+    route,
+    route_unmatched: endpoint.route_unmatched,
     throughput: nonNegativeNumber(endpoint.throughput, `endpoints[${index}].throughput`),
     p50: nonNegativeNumber(endpoint.p50, `endpoints[${index}].p50`),
     p95: nonNegativeNumber(endpoint.p95, `endpoints[${index}].p95`),

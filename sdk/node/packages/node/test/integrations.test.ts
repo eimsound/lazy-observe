@@ -1,8 +1,32 @@
 import { EventEmitter } from "node:events";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
+import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
 import express from "express";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import winston from "winston";
-import { init, parseWinstonLevel, resolveExpressRoute } from "../src/sdk.js";
+import { createExpressMiddleware, init, parseWinstonLevel, resolveExpressRoute } from "../src/sdk.js";
+
+function createExpressSpanHarness() {
+  const spanExporter = new InMemorySpanExporter();
+  const tracerProvider = new TracerProvider({
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spanExporter })],
+  });
+  const contextManager = new AsyncLocalStorageContextManager().enable();
+  const middleware = createExpressMiddleware({
+    tracer: tracerProvider.getTracer("@lazy-observe/node"),
+    contextManager,
+  });
+  return {
+    spanExporter,
+    middleware,
+    async dispose() {
+      await tracerProvider.shutdown();
+      contextManager.disable();
+    },
+  };
+}
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -78,7 +102,7 @@ describe("Node SDK integrations & unhandled errors", () => {
     expect(body.events[0]?.url).not.toContain("secret_query_val");
   });
 
-  it("express combines req.baseUrl + req.route.path and uses low-cardinality /* for unmatched 404 routes", async () => {
+  it("express combines req.baseUrl + req.route.path and returns undefined for unmatched 404 routes", async () => {
     const sdk = init({
       dsn: "https://observe.example/p/express-routes@lo_tok",
       metrics: false,
@@ -90,7 +114,7 @@ describe("Node SDK integrations & unhandled errors", () => {
     app.use(sdk.express());
 
     const router = express.Router();
-    const observedRoutes: string[] = [];
+    const observedRoutes: Array<string | undefined> = [];
     router.get("/users/:id", (req, res) => {
       observedRoutes.push(resolveExpressRoute(req));
       res.json({ id: req.params.id });
@@ -111,7 +135,7 @@ describe("Node SDK integrations & unhandled errors", () => {
 
       const notFoundRes = await fetch(`http://127.0.0.1:${port}/unmatched/secret-id-999`);
       expect(notFoundRes.status).toBe(404);
-      expect(observedRoutes).toEqual(["/api/v1/users/:id", "/*"]);
+      expect(observedRoutes).toEqual(["/api/v1/users/:id", undefined]);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await sdk.shutdown({ timeoutMs: 500 });
@@ -260,5 +284,147 @@ describe("Node SDK integrations & unhandled errors", () => {
     expect(String(records[0]!.stack)).toContain("payment declined");
     expect(records[1]).toMatchObject({ message: "plain", "service.name": "checkout-svc" });
     await sdk.shutdown({ timeoutMs: 500 });
+  });
+
+  it("preserves final app route when an inner router runs with new Proxy(req, {})", async () => {
+    const harness1 = createExpressSpanHarness();
+    const app1 = express();
+    app1.use(harness1.middleware);
+    app1.get("/:first/:x", (_req, _res, next) => next());
+    const inner1 = express.Router();
+    inner1.get("/r/:mid", (_req, _res, next) => next());
+    app1.use((req, res, next) => {
+      inner1(new Proxy(req, {}), res, next);
+    });
+    app1.get("/r/:real", (req, res) => {
+      res.json({ routePath: (req.route as { path?: unknown } | undefined)?.path });
+    });
+
+    const server1 = await new Promise<Server>((resolve) => {
+      const s = app1.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    const port1 = (server1.address() as AddressInfo).port;
+    try {
+      const res1 = await fetch(`http://127.0.0.1:${port1}/r/2`);
+      expect(res1.status).toBe(200);
+      expect(await res1.json()).toEqual({ routePath: "/r/:real" });
+
+      const spans1 = harness1.spanExporter.getFinishedSpans();
+      expect(spans1).toHaveLength(1);
+      expect(spans1[0]!.name).toBe("GET /r/:real");
+      expect(spans1[0]!.attributes["http.route"]).toBe("/r/:real");
+    } finally {
+      await new Promise<void>((resolve) => server1.close(() => resolve()));
+      await harness1.dispose();
+    }
+  });
+
+  it("preserves final mounted router route when an inner router runs with new Proxy(req, {})", async () => {
+    const harness2 = createExpressSpanHarness();
+    const app2 = express();
+    app2.use(harness2.middleware);
+    app2.get("/:first/:x/:y", (_req, _res, next) => next());
+    const inner2 = express.Router();
+    inner2.get("/r/:mid/:z", (_req, _res, next) => next());
+    app2.use((req, res, next) => {
+      inner2(new Proxy(req, {}), res, next);
+    });
+    const finalRouter = express.Router();
+    finalRouter.get("/:real", (req, res) => {
+      res.json({ routePath: (req.route as { path?: unknown } | undefined)?.path });
+    });
+    app2.use("/r/:m", finalRouter);
+
+    const server2 = await new Promise<Server>((resolve) => {
+      const s = app2.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    const port2 = (server2.address() as AddressInfo).port;
+    try {
+      const res2 = await fetch(`http://127.0.0.1:${port2}/r/2/leaf`);
+      expect(res2.status).toBe(200);
+      expect(await res2.json()).toEqual({ routePath: "/:real" });
+
+      const spans2 = harness2.spanExporter.getFinishedSpans();
+      expect(spans2).toHaveLength(1);
+      expect(spans2[0]!.name).toBe("GET /r/:m/:real");
+      expect(spans2[0]!.attributes["http.route"]).toBe("/r/:m/:real");
+    } finally {
+      await new Promise<void>((resolve) => server2.close(() => resolve()));
+      await harness2.dispose();
+    }
+  });
+
+  it("omits http.route when a proxied router calls next(err) after matching /l/:id under /in/:z", async () => {
+    const harness3a = createExpressSpanHarness();
+    const app3a = express();
+    app3a.use(harness3a.middleware);
+    const proxied3a = express.Router();
+    const leaf3a = express.Router();
+    leaf3a.get("/l/:id", (_req, _res, next) => {
+      next(new Error("proxied boom"));
+    });
+    proxied3a.use("/in/:z", leaf3a);
+    app3a.use((req, res, next) => {
+      proxied3a(new Proxy(req, {}), res, next);
+    });
+    app3a.use(((
+      err: Error,
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction,
+    ) => {
+      res.status(500).json({ error: err.message });
+    }) as express.ErrorRequestHandler);
+
+    const server3a = await new Promise<Server>((resolve) => {
+      const s = app3a.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    const port3a = (server3a.address() as AddressInfo).port;
+    try {
+      const res3a = await fetch(`http://127.0.0.1:${port3a}/in/1/l/2`);
+      expect(res3a.status).toBe(500);
+      expect(await res3a.json()).toEqual({ error: "proxied boom" });
+
+      const spans3a = harness3a.spanExporter.getFinishedSpans();
+      expect(spans3a).toHaveLength(1);
+      expect(spans3a[0]!.name).toBe("GET");
+      expect(Object.hasOwn(spans3a[0]!.attributes, "http.route")).toBe(false);
+    } finally {
+      await new Promise<void>((resolve) => server3a.close(() => resolve()));
+      await harness3a.dispose();
+    }
+  });
+
+  it("omits http.route when a proxied router falls through to 404 after matching /l/:id under /in/:z", async () => {
+    const harness3b = createExpressSpanHarness();
+    const app3b = express();
+    app3b.use(harness3b.middleware);
+    const proxied3b = express.Router();
+    const leaf3b = express.Router();
+    leaf3b.get("/l/:id", (_req, _res, next) => {
+      next();
+    });
+    proxied3b.use("/in/:z", leaf3b);
+    app3b.use((req, res, next) => {
+      proxied3b(new Proxy(req, {}), res, next);
+    });
+
+    const server3b = await new Promise<Server>((resolve) => {
+      const s = app3b.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    const port3b = (server3b.address() as AddressInfo).port;
+    try {
+      const res3b = await fetch(`http://127.0.0.1:${port3b}/in/1/l/2`);
+      expect(res3b.status).toBe(404);
+      await res3b.text();
+
+      const spans3b = harness3b.spanExporter.getFinishedSpans();
+      expect(spans3b).toHaveLength(1);
+      expect(spans3b[0]!.name).toBe("GET");
+      expect(Object.hasOwn(spans3b[0]!.attributes, "http.route")).toBe(false);
+    } finally {
+      await new Promise<void>((resolve) => server3b.close(() => resolve()));
+      await harness3b.dispose();
+    }
   });
 });

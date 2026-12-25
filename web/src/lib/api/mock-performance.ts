@@ -40,15 +40,21 @@ export function mockVitalPages(_window: PerfWindow, signal?: AbortSignal): Promi
   return resolveAfter([...PERF_PAGES], 180, signal);
 }
 
-const ENDPOINTS = [
-  { service: "orders", route: "/api/orders", method: "GET" },
-  { service: "orders", route: "/api/orders/:id", method: "GET" },
-  { service: "checkout", route: "/api/checkout", method: "POST" },
-  { service: "identity", route: "/api/auth/login", method: "POST" },
-  { service: "catalog", route: "/api/products/search", method: "GET" },
-  { service: "identity", route: "/api/users/:id", method: "PATCH" },
-  { service: "checkout", route: "/api/cart/items", method: "POST" },
-  { service: "observability", route: "/api/metrics/query", method: "GET" },
+const ENDPOINTS: Array<{
+  service: string;
+  route: string | null;
+  route_unmatched: boolean;
+  method: string;
+}> = [
+  { service: "orders", route: "/api/orders", route_unmatched: false, method: "GET" },
+  { service: "orders", route: "/api/orders/:id", route_unmatched: false, method: "GET" },
+  { service: "checkout", route: "/api/checkout", route_unmatched: false, method: "POST" },
+  { service: "identity", route: "/api/auth/login", route_unmatched: false, method: "POST" },
+  { service: "catalog", route: "/api/products/search", route_unmatched: false, method: "GET" },
+  { service: "identity", route: "/api/users/:id", route_unmatched: false, method: "PATCH" },
+  { service: "checkout", route: "/api/cart/items", route_unmatched: false, method: "POST" },
+  { service: "observability", route: "/api/metrics/query", route_unmatched: false, method: "GET" },
+  { service: "api-gateway", route: null, route_unmatched: true, method: "GET" },
 ];
 
 /** Deterministic value for (page, vital), landing in a chosen rating band. */
@@ -243,7 +249,7 @@ export function mockEndpointStats(window: PerfWindow): Promise<EndpointStatsResu
     );
   }
   const rows: EndpointStat[] = ENDPOINTS.map((e) => {
-    const rng = makeRng(`endpoint|${e.route}|${e.method}`);
+    const rng = makeRng(`endpoint|${e.route ?? "<unmatched>"}|${e.method}`);
     const p50 = rng.int(8, 120);
     const p95 = p50 + rng.int(30, 400);
     const p99 = p95 + rng.int(40, 700);
@@ -266,6 +272,7 @@ export function mockEndpointStats(window: PerfWindow): Promise<EndpointStatsResu
     return {
       service: e.service,
       route: e.route,
+      route_unmatched: e.route_unmatched,
       method: e.method,
       throughput,
       p50,

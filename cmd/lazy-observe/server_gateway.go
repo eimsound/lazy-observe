@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"go.opentelemetry.io/otel/metric"
 	"log/slog"
 	"net"
 	"os"
@@ -13,14 +12,19 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/metric"
+
 	"github.com/eimsound/lazy-observe/internal/account"
 	"github.com/eimsound/lazy-observe/internal/ai"
+	"github.com/eimsound/lazy-observe/internal/alert"
 	"github.com/eimsound/lazy-observe/internal/blob"
 	appconfig "github.com/eimsound/lazy-observe/internal/config"
 	"github.com/eimsound/lazy-observe/internal/errortrack"
 	"github.com/eimsound/lazy-observe/internal/gateway"
 	"github.com/eimsound/lazy-observe/internal/ingestlimit"
+	"github.com/eimsound/lazy-observe/internal/issueai"
 	"github.com/eimsound/lazy-observe/internal/management"
+	"github.com/eimsound/lazy-observe/internal/meta"
 	"github.com/eimsound/lazy-observe/internal/otlpgrpc"
 	"github.com/eimsound/lazy-observe/internal/selfmetrics"
 	"github.com/eimsound/lazy-observe/internal/symbolicate"
@@ -184,7 +188,33 @@ func startGateway(
 	loopback *internalLoopback,
 	publicListener *managedPublicListener,
 	otlpGRPCListener *managedOTLPGRPCListener,
+	selfMetrics *selfmetrics.Registry,
 	cleanups *cleanupStack,
+) (*runningServerGateway, error) {
+	return startGatewayWithRuntime(
+		cfg, logger, essentials, shared, metadata, signals, monitoring, services, loopback,
+		publicListener, otlpGRPCListener, selfMetrics, cleanups,
+		func(gw *gateway.Gateway, provider metric.MeterProvider) (*issueAIRuntime, error) {
+			return newIssueAIRuntime(gw, cfg, metadata.store, services.alerts, essentials, provider, logger)
+		},
+	)
+}
+
+func startGatewayWithRuntime(
+	cfg appconfig.Config,
+	logger *slog.Logger,
+	essentials serverEssentials,
+	shared *serverSharedState,
+	metadata *serverMetadata,
+	signals *serverSignalStorage,
+	monitoring *selfMonitoring,
+	services *serverServices,
+	loopback *internalLoopback,
+	publicListener *managedPublicListener,
+	otlpGRPCListener *managedOTLPGRPCListener,
+	selfMetrics *selfmetrics.Registry,
+	cleanups *cleanupStack,
+	buildRuntime func(*gateway.Gateway, metric.MeterProvider) (*issueAIRuntime, error),
 ) (*runningServerGateway, error) {
 	readiness := serverReadiness(cfg, shared, metadata, signals)
 	var sessionAdapter account.Sessions
@@ -207,39 +237,47 @@ func startGateway(
 		BytesPerSecond:     cfg.IngestRateLimit.BytesPerSecond,
 		MaxTrackedProjects: cfg.IngestRateLimit.MaxTrackedProjects,
 	})
-	selfMetrics := selfmetrics.New(selfmetrics.Config{
-		Version: Version,
-		Commit:  Commit,
-	})
+	if selfMetrics == nil {
+		selfMetrics = selfmetrics.New(selfmetrics.Config{
+			Version: Version,
+			Commit:  Commit,
+		})
+	}
 	gw := gateway.New(
 		gateway.Config{
-			Tokens:                  metadata.store,
-			UploadTokens:            metadata.store,
-			Store:                   metadata.store,
-			Account:                 accounts,
-			Management:              management.New(metadata.store).WithSessions(sessionAdapter),
-			Health:                  combinedHealth{signals.supervisor, signals.backend},
-			Readiness:               readiness,
-			Storage:                 signals.backend,
-			Alerts:                  services.alerts,
-			Replays:                 metadata.store,
-			Issues:                  metadata.store,
-			SourceMaps:              metadata.store,
-			Profiles:                metadata.store,
-			Notifications:           metadata.store,
-			Blobs:                   metadata.blobs,
-			Scrapes:                 services.scrapes,
-			ScrapeUnavailableReason: services.scrapeUnavailableReason,
-			MCPBaseURL:              loopback.baseURL,
-			AISettingsStore:         metadata.store,
-			AISecretBox:             essentials.secretBox,
-			AIBuildClient:           ai.New,
-			AITimeout:               60 * time.Second,
-			OutboundPolicy:          essentials.outboundPolicy,
-			LLMPricing:              essentials.llmPricing,
-			DisableWebUI:            !cfg.ServeWebUI,
-			Instrumentation:         monitoring.instrumentation,
-			SelfMonitoringToken:     metadata.selfToken,
+			Tokens:                         metadata.store,
+			UploadTokens:                   metadata.store,
+			ProjectAIConfigs:               metadata.store,
+			IssueAIJobs:                    metadata.store,
+			IssueAIAutoJobs:                metadata.store,
+			AIAgentTokens:                  metadata.store,
+			AIAgentAdmin:                   metadata.store,
+			Store:                          metadata.store,
+			Account:                        accounts,
+			Management:                     management.New(metadata.store).WithSessions(sessionAdapter),
+			Health:                         combinedHealth{signals.supervisor, signals.backend},
+			Readiness:                      readiness,
+			Storage:                        signals.backend,
+			Alerts:                         services.alerts,
+			Replays:                        metadata.store,
+			Issues:                         metadata.store,
+			SourceMaps:                     metadata.store,
+			Profiles:                       metadata.store,
+			Notifications:                  metadata.store,
+			Blobs:                          metadata.blobs,
+			Scrapes:                        services.scrapes,
+			ScrapeUnavailableReason:        services.scrapeUnavailableReason,
+			MCPBaseURL:                     loopback.baseURL,
+			DefaultIssueAIHistoryRetention: cfg.Retention.Logs.Value(),
+			AISettingsStore:                metadata.store,
+			AISecretBox:                    essentials.secretBox,
+			AIBuildClient:                  ai.New,
+			AITimeout:                      60 * time.Second,
+			OutboundPolicy:                 essentials.outboundPolicy,
+			LLMPricing:                     essentials.llmPricing,
+			DisableWebUI:                   !cfg.ServeWebUI,
+			Instrumentation:                monitoring.instrumentation,
+			SelfMonitoringToken:            metadata.selfToken,
 			WebSelfMonitoring: gateway.WebSelfMonitoringConfig{
 				Enabled:       cfg.SelfMonitoring.WebEnabled() && metadata.selfWebToken != "",
 				ReplayEnabled: cfg.SelfMonitoring.WebReplayEnabled(),
@@ -265,6 +303,20 @@ func startGateway(
 			MeterProvider:            meterProvider,
 		},
 	)
+	started := false
+	defer func() {
+		if !started {
+			_ = gw.Shutdown()
+		}
+	}()
+	runtime, err := buildRuntime(gw, meterProvider)
+	if err != nil {
+		return nil, fmt.Errorf("initialize Issue AI runtime: %w", err)
+	}
+	if err := gw.AttachIssueAIRuntime(runtime); err != nil {
+		return nil, err
+	}
+	gw.AttachIssueAIAgentPort(runtime.port)
 	inboxOptions := errortrack.InboxOptions{
 		Logger: logger,
 		Capacity: errortrack.InboxCapacity{
@@ -295,7 +347,6 @@ func startGateway(
 	if listener == nil {
 		listener, err = gatewayListener(cfg, logger)
 		if err != nil {
-			_ = errorTracker.Close(context.Background())
 			return nil, err
 		}
 	}
@@ -317,7 +368,6 @@ func startGateway(
 		if err != nil {
 			_ = grpcListener.Close()
 			_ = listener.Close()
-			_ = errorTracker.Close(context.Background())
 			return nil, fmt.Errorf("initialize OTLP/gRPC server: %w", err)
 		}
 		grpcAddr = grpcListener.Addr().String()
@@ -332,6 +382,14 @@ func startGateway(
 		}
 	}
 
+	// Start only after all listeners and services have initialized. Drain
+	// owns both loops, including when the server exits unexpectedly.
+	bgCtx := context.Background()
+	runtime.sweeper.Start(bgCtx)
+	if runtime.agent != nil {
+		runtime.agent.Start(bgCtx)
+	}
+	started = true
 	serverErr := make(chan error, 3)
 	go func() { serverErr <- gw.Serve(listener) }()
 	if internal := loopback.take(); internal != nil {
@@ -632,4 +690,83 @@ func embeddedURL(address string, offset int) string {
 		return "http://" + address
 	}
 	return "http://" + net.JoinHostPort(host, fmt.Sprintf("%d", port+offset))
+}
+
+type issueAIRuntime struct {
+	port    *issueai.PlatformPort
+	agent   *issueai.Agent
+	sweeper *issueai.Sweeper
+}
+
+func newIssueAIRuntime(
+	gw *gateway.Gateway,
+	config appconfig.Config,
+	store *meta.Store,
+	alerts *alert.Service,
+	essentials serverEssentials,
+	provider metric.MeterProvider,
+	logger *slog.Logger,
+) (*issueAIRuntime, error) {
+	cfg := config.AI.Agent
+	snapshots, err := issueai.NewContextSnapshotBuilder(
+		issueai.ContextSnapshotBuilderConfig{Store: store, Querier: gw.Querier(), Logger: logger},
+	)
+	if err != nil {
+		return nil, err
+	}
+	metrics := issueai.NewMetrics(provider)
+	port, err := issueai.NewPlatformPort(issueai.PlatformPortConfig{
+		Store: store, Registry: issueai.NewMetaAgentRegistry(store), Snapshots: snapshots,
+		Decrypt: essentials.secretBox.Decrypt, LeaseDuration: cfg.LeaseDuration.Value(), IsSQLite: !store.IsClustered(),
+		MaxInFlightPerOwner: 64, Logger: logger, Metrics: metrics,
+	})
+	if err != nil {
+		return nil, err
+	}
+	sweeper, err := issueai.NewSweeper(issueai.SweeperConfig{Store: store, Metrics: metrics, Logger: logger})
+	if err != nil {
+		return nil, err
+	}
+	if alerts != nil {
+		sweeper.RegisterHook("issue_ai_completion_notices", func(ctx context.Context) error {
+			return alerts.ProcessPendingIssueAICompletionNotices(ctx, metrics)
+		})
+	}
+	runtime := &issueAIRuntime{port: port, sweeper: sweeper}
+	if config.EffectiveAIAgentMode() != appconfig.AIAgentModeEmbedded {
+		return runtime, nil
+	}
+	agent, err := issueai.NewAgent(issueai.AgentConfig{
+		Port: port, Executor: ai.NewExecutor(ai.ExecutorConfig{Outbound: essentials.outboundPolicy}),
+		InstanceID: gw.InstanceID(), Version: Version, Mode: meta.AIAgentModeEmbedded,
+		Concurrency: cfg.Concurrency, LeaseRenewInterval: cfg.LeaseRenewInterval.Value(),
+		Metrics: issueai.NewAgentMetrics(provider), Logger: logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	runtime.agent = agent
+	return runtime, nil
+}
+
+func (r *issueAIRuntime) Wake() {
+	if r.agent != nil {
+		r.agent.Wake()
+	}
+}
+func (r *issueAIRuntime) CancelInFlight() {
+	if r.agent != nil {
+		r.agent.CancelInFlight()
+	}
+}
+func (r *issueAIRuntime) Close(ctx context.Context) error {
+	if r.agent == nil {
+		return r.sweeper.Close(ctx)
+	}
+	var wg sync.WaitGroup
+	var sweepErr error
+	wg.Go(func() { sweepErr = r.sweeper.Close(ctx) })
+	agentErr := r.agent.Close(ctx)
+	wg.Wait()
+	return errors.Join(agentErr, sweepErr)
 }

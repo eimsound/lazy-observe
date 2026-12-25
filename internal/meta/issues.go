@@ -44,6 +44,7 @@ type IssueView struct {
 	RegressedAt     *time.Time     `json:"regressed_at,omitempty"`
 	LastEventID     string         `json:"last_event_id"`
 	AIAnalysis      map[string]any `json:"ai_analysis,omitempty"`
+	AIAnalysisJobID *int           `json:"ai_analysis_job_id,omitempty"`
 	AIAnalysisAt    *time.Time     `json:"ai_analysis_at,omitempty"`
 	ProjectID       int            `json:"project_id"`
 }
@@ -367,7 +368,7 @@ func (s *Store) SaveIssueAnalysis(
 	// and HA replicas on PostgreSQL cannot overwrite a newer analysis.
 	if _, err := s.db.ExecContext(
 		ctx,
-		bind(s.dialect, `UPDATE issues SET ai_analysis = ?, ai_analysis_at = ?
+		bind(s.dialect, `UPDATE issues SET ai_analysis = ?, ai_analysis_at = ?, ai_analysis_job_id = NULL
 			WHERE project_id = ? AND id = ? AND (ai_analysis_at IS NULL OR ai_analysis_at <= ?)`),
 		string(payload),
 		at,
@@ -399,6 +400,7 @@ func issueView(row *dbent.Issue) IssueView {
 		RegressedAt:     row.RegressedAt,
 		LastEventID:     row.LastEventID,
 		AIAnalysis:      row.AiAnalysis,
+		AIAnalysisJobID: row.AiAnalysisJobID,
 		AIAnalysisAt:    row.AiAnalysisAt,
 		ProjectID:       row.ProjectID,
 	}

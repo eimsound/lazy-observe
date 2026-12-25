@@ -1,6 +1,6 @@
 # Node SDK
 
-Node SDK 为 Express、Pino、Winston、运行时指标和平台错误事件提供显式插桩。导入 `@lazy-observe/node` 不会修改任何模块，也不会设置全局 OpenTelemetry Provider。
+Node SDK 为 Express、Pino、Winston、运行时指标和平台错误事件提供显式插桩。导入 `@lazy-observe/node` 不会安装任何钩子、不会修改任何模块，也不会设置全局 OpenTelemetry Provider。调用 `init()` 后才会启动运行时插桩；若环境中安装了 `express`，`init()` 会在整个进程生命周期内包装 Express 的 `Router` `.use` 方法以记录挂载模板（即使从未调用 `lo.express()` 也是如此），且 `shutdown()` 不会撤销该包装。
 
 ## 安装
 
@@ -19,14 +19,24 @@ mise exec -- pnpm build
 
 ## Express 接入
 
+请将 `init()` 放在独立的 `instrument` 模块中（不要使用顶层 `await`），并在入口文件的**第一行**导入它，然后再导入 Express 路由模块。ES 模块的静态 `import` 会先于入口文件主体执行，在 `init()` 之前通过 `router.use(...)` 注册的挂载无法被追踪，对应路由会以不含模板的方式上报。
+
 ```ts
-import express from "express";
+// instrument.ts
 import { init } from "@lazy-observe/node";
 
-const lo = init({
+export const lo = init({
   dsn: "http://127.0.0.1:3100/p/default@TOKEN",
   serviceName: "checkout-api"
 });
+```
+
+```ts
+// main.ts — 务必最先导入 ./instrument
+import { lo } from "./instrument.js";
+import express from "express";
+import { apiRouter } from "./routes/api.js";
+
 const app = express();
 app.use(lo.express());
 const logger = lo.pino();
@@ -35,11 +45,20 @@ app.get("/", (_req, res) => {
   logger.info("hello from express");
   res.json({ ok: true });
 });
+app.use("/api", apiRouter);
 
 app.use(lo.expressError());
 app.use((error: Error, _req, res, _next) => {
   res.status(500).json({ error: error.message });
 });
+```
+
+CommonJS 项目遵循同样的顺序——先 `require("./instrument")`，再加载路由模块：
+
+```js
+const { lo } = require("./instrument");
+const express = require("express");
+const { apiRouter } = require("./routes/api");
 ```
 
 请将 `expressError()` 注册在所有业务路由之后、应用最终错误处理器之前。进程退出时关闭 Provider：
@@ -72,7 +91,12 @@ await lo.shutdown();
 | `delivery.retryInitialMs`、`delivery.retryMaxMs` | `100`、`2000` | 带上限的指数退避重试延迟（毫秒）。 |
 | `shutdownTimeoutMs` | `10000` | 调用 `shutdown()` 未传入 `timeoutMs` 时的默认关闭超时预算（毫秒）。 |
 
-Express 中间件会显式提取 W3C `traceparent`，并记录请求数、耗时与活跃请求数。运行时指标通过 `perf_hooks` 和 unref 定时器采集。
+Express 中间件会显式提取 W3C `traceparent`，并记录 `http.server.request.duration` 与 `http.server.active_requests`（与 Go 和 Python SDK 对齐；原 Express 独有的请求计数 Counter 已移除，请求数请改为从 `http.server.request.duration_count` 推导）。遵循 OpenTelemetry HTTP 语义约定：
+
+- **路由模板**：`http.route` 与 Span 名称只由已注册的路由和挂载模板拼接而成，绝不使用具体请求路径、`req.baseUrl` 或请求大小写。在调用 `init()` 或 `lo.express()` 之后注册的直接字符串路由（`app.get("/orders/:id", ...)`），以及固定段数的静态、参数化或嵌套字符串挂载下的字符串路由（`app.use("/api", router)`、`app.use("/tenants/:tenantId", router)`、嵌套 `outer.use("/v2", inner)` 与挂载子应用）都会上报完整模板（即使处理器抛错并触发错误回溯也能保留挂载前缀）。未匹配路由（404）、仅由中间件直接响应且未命中路由的请求、无字符串模板的正则或数组路由（如 `app.get(/^\/re\/(\d+)$/)`、`app.get(["/a/:id", "/b/:id"])`）、正则、数组或变长段挂载（通配符、可选/重复段、自定义正则分组）、在 `init()` / `lo.express()` 调用之前已完成挂载的路由，以及仅挂载在子路由内部的 `lo.express()`，均不在 Span 和指标上设置 `http.route`，Span 名称仅保留方法段（控制台展示为“未匹配路由”；取代此前的 `"/*"` 占位符，如有既有仪表盘或告警规则匹配 `"/*"`，请改为按 `http.route=""` 筛选）。注意：`init()` 会在整个进程生命周期内包装 Express 的 `Router` `.use`（即使从未调用 `lo.express()`），且 `shutdown()` 不会撤销；同一进程中同时加载 CommonJS 与 ES Module 两份 `@lazy-observe/node` 构建产物时，挂载路由会省略模板；命中路由后又调用 `next()` 并最终返回 404 的请求会保留已命中的路由模板。
+- **方法规范化**：标准 HTTP 方法（`CONNECT`、`DELETE`、`GET`、`HEAD`、`OPTIONS`、`PATCH`、`POST`、`PUT`、`TRACE`）按原值记录；其余被 Node HTTP 解析器放行的方法（例如 `PROPFIND`；不可识别的非法方法在进入 Express 前会被 Node 直接返回 `400`）在 Span 和指标上统一记为 `http.request.method="_OTHER"`，仅在 Span 上记录 `http.request.method_original`，并将 Span 名称的方法段设为 `"HTTP"`（`HTTP` 或 `HTTP <route>`）。
+
+运行时指标通过 `perf_hooks` 和 unref 定时器采集。
 
 ## Pino 与 Winston
 

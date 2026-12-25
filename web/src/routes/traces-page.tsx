@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { type UseQueryResult } from "@tanstack/react-query";
-import { useNavigate, useSearch } from "@tanstack/react-router";
+import { defaultParseSearch, useNavigate, useSearch } from "@tanstack/react-router";
 import {
   AlertCircle,
   Database,
@@ -62,7 +62,7 @@ const ALL_OPERATIONS = "__all__";
 export function TracesPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const { recordSelfAuthored, subscribeExternalLocation } = useRouterLocationSync();
+  const { router, recordSelfAuthored, subscribeExternalLocation } = useRouterLocationSync();
   const routeSearch = useSearch({ strict: false }) as TraceSearchURL;
   const {
     service: urlService, operation: urlOperation, start: urlStart, end: urlEnd,
@@ -92,7 +92,7 @@ export function TracesPage() {
     setMinDuration("");
     setTags("");
     setExecuted(null);
-    recordSelfAuthored("/traces");
+    recordSelfAuthored(router.buildLocation({ to: "/traces", search: {} }).href);
     void navigate({ to: "/traces", search: {}, replace: true });
   });
 
@@ -100,10 +100,10 @@ export function TracesPage() {
   // (deep links, browser Back/Forward), never clobbering local drafts after a
   // self-authored search submission.
   useEffect(() => subscribeExternalLocation((nextLocation) => {
-    const params = new URL(nextLocation, "https://lazy-observe.invalid").searchParams;
-    const nextSearch = traceSearchFromURL(
-      parseTraceSearchURL(Object.fromEntries(params.entries())),
-    );
+    const searchStr = new URL(nextLocation, "https://lazy-observe.invalid").search;
+    const parseSearch = router.options.parseSearch ?? defaultParseSearch;
+    const parsed = parseSearch(searchStr) as Record<string, unknown>;
+    const nextSearch = traceSearchFromURL(parseTraceSearchURL(parsed));
     setExecuted(nextSearch);
     if (!nextSearch) return;
     setSelectedService(nextSearch.service);
@@ -111,7 +111,7 @@ export function TracesPage() {
     setMinDuration(nextSearch.minDuration ?? "");
     setLimit(nextSearch.limit);
     setTags(nextSearch.tags ?? "");
-  }), [subscribeExternalLocation]);
+  }), [router, subscribeExternalLocation]);
 
   const servicesQuery = useProjectQuery<string[], ApiError>({
     queryKey: ["trace-services"],
@@ -158,10 +158,7 @@ export function TracesPage() {
       tags: tags.trim() || undefined,
     };
     const nextSearch = traceSearchToURL(params);
-    const nextQuery = new URLSearchParams(
-      Object.entries(nextSearch).map(([key, value]) => [key, String(value)]),
-    ).toString();
-    recordSelfAuthored(nextQuery ? `/traces?${nextQuery}` : "/traces");
+    recordSelfAuthored(router.buildLocation({ to: "/traces", search: nextSearch }).href);
     setExecuted(params);
     void navigate({ to: "/traces", search: nextSearch });
   }

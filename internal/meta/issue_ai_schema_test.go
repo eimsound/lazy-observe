@@ -15,7 +15,6 @@ import (
 	"github.com/eimsound/lazy-observe/internal/db/ent/alertrule"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issue"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattempt"
-	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattemptevent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijob"
 	"github.com/eimsound/lazy-observe/internal/db/ent/notificationchannel"
 	"github.com/eimsound/lazy-observe/internal/errortrack"
@@ -138,25 +137,6 @@ func seedFullIssueAIJobGraph(
 		t.Fatalf("create attempt: %v", err)
 	}
 
-	if _, err := store.client.IssueAIAttemptEvent.Create().
-		SetAttemptID(attemptRow.ID).
-		SetSeq(1).
-		SetKind(issueaiattemptevent.KindReasoning).
-		SetData("checked stack trace").
-		SetCreatedAt(now).
-		Save(ctx); err != nil {
-		t.Fatalf("create reasoning event: %v", err)
-	}
-	if _, err := store.client.IssueAIAttemptEvent.Create().
-		SetAttemptID(attemptRow.ID).
-		SetSeq(2).
-		SetKind(issueaiattemptevent.KindContent).
-		SetData(`{"summary":"null deref"}`).
-		SetCreatedAt(now).
-		Save(ctx); err != nil {
-		t.Fatalf("create content event: %v", err)
-	}
-
 	if _, err := store.client.Issue.UpdateOneID(issueID).
 		SetAiAnalysis(map[string]any{"summary": "null deref"}).
 		SetAiAnalysisAt(now.Add(time.Second)).
@@ -222,15 +202,12 @@ func TestIssueAISchemaEntCRUDUniquenessAndConstraints(t *testing.T) {
 			t.Fatal("expected negative project_ai_configs.automatic_daily_limit to fail CHECK")
 		}
 
-		// 2. ai_settings new defaults via existing UpsertAISettings path + bounds checks.
-		if err := store.UpsertAISettings(ctx, AISettings{
-			Enabled:   false,
-			Provider:  "deepseek",
-			Model:     "deepseek-chat",
-			UpdatedAt: now,
-			UpdatedBy: "admin",
-		}); err != nil {
-			t.Fatalf("UpsertAISettings: %v", err)
+		// 2. Omit all Issue AI columns to exercise the database defaults.
+		// The store now writes every column, including an explicit zero retry count.
+		if _, err := store.db.ExecContext(
+			ctx, bind(store.dialect, `INSERT INTO ai_settings (id, updated_at) VALUES (?, ?)`), aiSettingsRowID, now,
+		); err != nil {
+			t.Fatalf("insert ai_settings: %v", err)
 		}
 		aiRow, err := store.client.AISetting.Get(ctx, aiSettingsRowID)
 		if err != nil {
@@ -702,7 +679,7 @@ func TestIssueAISchemaEntCRUDUniquenessAndConstraints(t *testing.T) {
 			t.Fatal("expected duplicate (job_id, claim_epoch) attempt to fail")
 		}
 		// Valid second attempt with (seq=2, claim_epoch=2) accepted.
-		att2, err := store.client.IssueAIAttempt.Create().
+		_, err = store.client.IssueAIAttempt.Create().
 			SetJobID(job2.ID).
 			SetSeq(2).
 			SetClaimEpoch(2).
@@ -723,51 +700,7 @@ func TestIssueAISchemaEntCRUDUniquenessAndConstraints(t *testing.T) {
 			t.Fatalf("create attempt 2: %v", err)
 		}
 
-		// 8. issue_ai_attempt_events uniqueness.
-		if _, err := store.client.IssueAIAttemptEvent.Create().
-			SetAttemptID(att1.ID).
-			SetSeq(1).
-			SetKind(issueaiattemptevent.KindReasoning).
-			SetData("thought").
-			Save(ctx); err != nil {
-			t.Fatalf("create event 1: %v", err)
-		}
-		if _, err := store.client.IssueAIAttemptEvent.Create().
-			SetAttemptID(att1.ID).
-			SetSeq(1).
-			SetKind(issueaiattemptevent.KindContent).
-			SetData("dup").
-			Save(ctx); err == nil {
-			t.Fatal("expected duplicate (attempt_id, seq) event to fail")
-		}
-		if _, err := store.client.IssueAIAttemptEvent.Create().
-			SetAttemptID(att2.ID).
-			SetSeq(1).
-			SetKind(issueaiattemptevent.KindContent).
-			SetData("ok on att2").
-			Save(ctx); err != nil {
-			t.Fatalf("same seq on different attempt should succeed: %v", err)
-		}
-		const largeEventID int64 = 3_000_000_000
-		if _, err := store.db.ExecContext(
-			ctx,
-			bind(
-				store.dialect,
-				`INSERT INTO issue_ai_attempt_events(id, attempt_id, seq, kind, data, created_at)
-				VALUES (?, ?, 2, 'content', '64bit-id', ?)`,
-			),
-			largeEventID,
-			att2.ID,
-			now,
-		); err != nil {
-			t.Fatalf("insert 64-bit issue_ai_attempt_events.id=%d: %v", largeEventID, err)
-		}
-		gotLargeEvent, err := store.client.IssueAIAttemptEvent.Get(ctx, largeEventID)
-		if err != nil || gotLargeEvent.ID != largeEventID {
-			t.Fatalf("read 64-bit issue_ai_attempt_events row=%+v err=%v", gotLargeEvent, err)
-		}
-
-		// 9. ai_agent_tokens and ai_agents uniqueness and invariants.
+		// 8. ai_agent_tokens and ai_agents uniqueness and invariants.
 		tok, err := store.client.AIAgentToken.Create().
 			SetName("prod-agent-1").
 			SetTokenHash(strings.Repeat("e", 64)).
@@ -851,7 +784,7 @@ func TestIssueAISchemaEntCRUDUniquenessAndConstraints(t *testing.T) {
 			t.Fatalf("external agent after token delete=%+v err=%v, want token_id=nil", reloadedExt, err)
 		}
 
-		// 10. Database CHECK constraints reject unknown enum values and row-invariant violations.
+		// 9. Database CHECK constraints reject unknown enum values and row-invariant violations.
 		for _, tc := range []struct {
 			name  string
 			query string
@@ -942,11 +875,6 @@ func TestIssueAISchemaEntCRUDUniquenessAndConstraints(t *testing.T) {
 				args: []any{job2.ID, strings.Repeat("x", 4097), now, now},
 			},
 			{
-				name:  "attempt_event_unknown_kind",
-				query: `INSERT INTO issue_ai_attempt_events(attempt_id, seq, kind, data, created_at) VALUES (?, 99, 'bogus', 'x', ?)`,
-				args:  []any{att1.ID, now},
-			},
-			{
 				name:  "agent_unknown_mode",
 				query: `INSERT INTO ai_agents(instance_id, name, mode, version, protocol_version, concurrency, registered_at, last_heartbeat_at) VALUES ('bad-mode', 'n', 'bogus', '1', '1', 1, ?, ?)`,
 				args:  []any{now, now},
@@ -962,7 +890,7 @@ func TestIssueAISchemaEntCRUDUniquenessAndConstraints(t *testing.T) {
 			}
 		}
 
-		// 11. Database-clock helper compatibility on eligible_at, lease_until, created_at, and last_heartbeat_at.
+		// 10. Database-clock helper compatibility on eligible_at, lease_until, created_at, and last_heartbeat_at.
 		expiryExpr, expiryArg := store.alertLeaseExpiry(30 * time.Second)
 		var clockJobID int
 		if err := store.db.QueryRowContext(
@@ -1031,11 +959,11 @@ func TestIssueAIDeleteSemanticsAcrossDialects(t *testing.T) {
 		)
 
 		// --- Path 1: Delete a job directly (history cleanup path) ---
-		// Must cascade requests, snapshot, attempts, attempt events; set issues.ai_analysis_job_id = NULL;
+		// Must cascade requests, snapshot, attempts; set issues.ai_analysis_job_id = NULL;
 		// and preserve issues.ai_analysis and issues.ai_analysis_at.
 		histIssueID := seedIssueForAITest(t, store, doomedProj.ID, "hist-fp", issue.StatusOpen, now)
 		lc1 := 1001
-		histJobID, histAttemptID := seedFullIssueAIJobGraph(
+		histJobID, _ := seedFullIssueAIJobGraph(
 			t, store, doomedProj.ID, histIssueID, "hist-idem", &lc1, now,
 		)
 		if _, err := store.db.ExecContext(
@@ -1072,14 +1000,6 @@ func TestIssueAIDeleteSemanticsAcrossDialects(t *testing.T) {
 		); got != 0 {
 			t.Fatalf("issue_ai_attempts remaining=%d, want 0", got)
 		}
-		if got := countTableRows(
-			t,
-			store,
-			`SELECT COUNT(*) FROM issue_ai_attempt_events WHERE attempt_id = ?`,
-			histAttemptID,
-		); got != 0 {
-			t.Fatalf("issue_ai_attempt_events remaining=%d, want 0", got)
-		}
 		// Issue projection kept, ai_analysis_job_id nulled!
 		histIssue, err := store.client.Issue.Get(ctx, histIssueID)
 		if err != nil {
@@ -1097,7 +1017,7 @@ func TestIssueAIDeleteSemanticsAcrossDialects(t *testing.T) {
 		// --- Path 2: Delete an issue directly (Ent DeleteOneID) ---
 		directIssueID := seedIssueForAITest(t, store, doomedProj.ID, "direct-fp", issue.StatusOpen, now)
 		lc2 := 1002
-		directJobID, directAttemptID := seedFullIssueAIJobGraph(
+		directJobID, _ := seedFullIssueAIJobGraph(
 			t, store, doomedProj.ID, directIssueID, "direct-idem", &lc2, now,
 		)
 		if err := store.client.Issue.DeleteOneID(directIssueID).Exec(ctx); err != nil {
@@ -1130,14 +1050,6 @@ func TestIssueAIDeleteSemanticsAcrossDialects(t *testing.T) {
 		); got != 0 {
 			t.Fatalf("issue_ai_attempts remaining after issue delete=%d, want 0", got)
 		}
-		if got := countTableRows(
-			t,
-			store,
-			`SELECT COUNT(*) FROM issue_ai_attempt_events WHERE attempt_id = ?`,
-			directAttemptID,
-		); got != 0 {
-			t.Fatalf("issue_ai_attempt_events remaining after issue delete=%d, want 0", got)
-		}
 
 		// --- Path 3: DeleteExpiredClosedIssues (retention cleanup path) ---
 		expiredClosedIssueID := seedIssueForAITest(
@@ -1149,7 +1061,7 @@ func TestIssueAIDeleteSemanticsAcrossDialects(t *testing.T) {
 			oldTime,
 		)
 		lc3 := 1003
-		expiredJobID, expiredAttemptID := seedFullIssueAIJobGraph(
+		expiredJobID, _ := seedFullIssueAIJobGraph(
 			t, store, doomedProj.ID, expiredClosedIssueID, "expired-idem", &lc3, oldTime,
 		)
 		deletedClosed, err := store.DeleteExpiredClosedIssues(ctx, now.Add(-24*time.Hour))
@@ -1186,19 +1098,11 @@ func TestIssueAIDeleteSemanticsAcrossDialects(t *testing.T) {
 		); got != 0 {
 			t.Fatalf("issue_ai_attempts remaining after retention delete=%d, want 0", got)
 		}
-		if got := countTableRows(
-			t,
-			store,
-			`SELECT COUNT(*) FROM issue_ai_attempt_events WHERE attempt_id = ?`,
-			expiredAttemptID,
-		); got != 0 {
-			t.Fatalf("issue_ai_attempt_events remaining after retention delete=%d, want 0", got)
-		}
 
 		// --- Path 4: DeleteProject ---
 		projIssueID := seedIssueForAITest(t, store, doomedProj.ID, "proj-del-fp", issue.StatusOpen, now)
 		lc4 := 1004
-		projJobID, projAttemptID := seedFullIssueAIJobGraph(
+		projJobID, _ := seedFullIssueAIJobGraph(
 			t, store, doomedProj.ID, projIssueID, "proj-del-idem", &lc4, now,
 		)
 		// Also add an active pending job on the same issue to test both active and terminal jobs in DeleteProject.
@@ -1229,7 +1133,6 @@ func TestIssueAIDeleteSemanticsAcrossDialects(t *testing.T) {
 			{"issue_ai_job_requests", `SELECT COUNT(*) FROM issue_ai_job_requests WHERE project_id = ?`, doomedProj.ID},
 			{"issue_ai_context_snapshots", `SELECT COUNT(*) FROM issue_ai_context_snapshots WHERE job_id = ?`, projJobID},
 			{"issue_ai_attempts", `SELECT COUNT(*) FROM issue_ai_attempts WHERE job_id = ?`, projJobID},
-			{"issue_ai_attempt_events", `SELECT COUNT(*) FROM issue_ai_attempt_events WHERE attempt_id = ?`, projAttemptID},
 			{"issues", `SELECT COUNT(*) FROM issues WHERE project_id = ?`, doomedProj.ID},
 		} {
 			if got := countTableRows(t, store, check.query, check.arg); got != 0 {
@@ -1249,7 +1152,6 @@ func TestIssueAIDeleteSemanticsAcrossDialects(t *testing.T) {
 			{"issue_ai_job_requests", `SELECT COUNT(*) FROM issue_ai_job_requests WHERE job_id = ?`, survivorJobID, 1},
 			{"issue_ai_context_snapshots", `SELECT COUNT(*) FROM issue_ai_context_snapshots WHERE job_id = ?`, survivorJobID, 1},
 			{"issue_ai_attempts", `SELECT COUNT(*) FROM issue_ai_attempts WHERE id = ?`, survivorAttemptID, 1},
-			{"issue_ai_attempt_events", `SELECT COUNT(*) FROM issue_ai_attempt_events WHERE attempt_id = ?`, survivorAttemptID, 2},
 		} {
 			if got := countTableRows(t, store, check.query, check.arg); got != check.want {
 				t.Fatalf("survivor %s count=%d, want %d", check.table, got, check.want)

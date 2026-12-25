@@ -1,0 +1,229 @@
+{
+  "version": 2,
+  "known_methods": [
+    "CONNECT",
+    "DELETE",
+    "GET",
+    "HEAD",
+    "OPTIONS",
+    "PATCH",
+    "POST",
+    "PUT",
+    "TRACE"
+  ],
+  "attributes": {
+    "http_route": "http.route",
+    "http_method": "http.request.method",
+    "http_method_original": "http.request.method_original",
+    "http_status_code": "http.response.status_code"
+  },
+  "metrics": {
+    "duration": "http.server.request.duration",
+    "active_requests": "http.server.active_requests",
+    "allowed": [
+      "http.server.request.duration",
+      "http.server.active_requests"
+    ]
+  },
+  "cases": [
+    {
+      "name": "matched_root",
+      "method": "GET",
+      "request_path": "/",
+      "matched": true,
+      "route": "/",
+      "framework_routes": {
+        "fiber": "/",
+        "express": "/",
+        "django": "/"
+      },
+      "expect": {
+        "http_method": "GET",
+        "http_method_original": null,
+        "has_http_route": true,
+        "http_route": "/",
+        "span_name": "GET /",
+        "gateway_method": "GET",
+        "gateway_route": "/",
+        "gateway_unmatched": false
+      }
+    },
+    {
+      "name": "matched_parameterized",
+      "method": "GET",
+      "request_path": "/orders/42",
+      "matched": true,
+      "route": "/orders/:id",
+      "framework_routes": {
+        "fiber": "/orders/:id",
+        "express": "/orders/:id",
+        "django": "orders/<int:id>"
+      },
+      "expect": {
+        "http_method": "GET",
+        "http_method_original": null,
+        "has_http_route": true,
+        "http_route": "/orders/:id",
+        "span_name": "GET /orders/:id",
+        "gateway_method": "GET",
+        "gateway_route": "/orders/:id",
+        "gateway_unmatched": false
+      }
+    },
+    {
+      "name": "mounted_parameterized_tenant_a",
+      "method": "GET",
+      "request_path": "/tenants/acct-1/users/7",
+      "matched": true,
+      "mounted": {
+        "fiber_prefix": "/tenants/:tenantId",
+        "fiber_path": "/users/:id",
+        "express_prefix": "/tenants/:tenantId",
+        "express_path": "/users/:id",
+        "django_prefix": "tenants/<str:tenant_id>/",
+        "django_path": "users/<int:id>"
+      },
+      "route": "/tenants/:tenantId/users/:id",
+      "framework_routes": {
+        "fiber": "/tenants/:tenantId/users/:id",
+        "express": "/tenants/:tenantId/users/:id",
+        "django": "tenants/<str:tenant_id>/users/<int:id>"
+      },
+      "expect": {
+        "http_method": "GET",
+        "http_method_original": null,
+        "has_http_route": true,
+        "http_route": "/tenants/:tenantId/users/:id",
+        "span_name": "GET /tenants/:tenantId/users/:id",
+        "gateway_method": "GET",
+        "gateway_route": "/tenants/:tenantId/users/:id",
+        "gateway_unmatched": false
+      }
+    },
+    {
+      "name": "mounted_parameterized_tenant_b",
+      "method": "GET",
+      "request_path": "/tenants/acct-2/users/7",
+      "matched": true,
+      "mounted": {
+        "fiber_prefix": "/tenants/:tenantId",
+        "fiber_path": "/users/:id",
+        "express_prefix": "/tenants/:tenantId",
+        "express_path": "/users/:id",
+        "django_prefix": "tenants/<str:tenant_id>/",
+        "django_path": "users/<int:id>"
+      },
+      "route": "/tenants/:tenantId/users/:id",
+      "framework_routes": {
+        "fiber": "/tenants/:tenantId/users/:id",
+        "express": "/tenants/:tenantId/users/:id",
+        "django": "tenants/<str:tenant_id>/users/<int:id>"
+      },
+      "expect": {
+        "http_method": "GET",
+        "http_method_original": null,
+        "has_http_route": true,
+        "http_route": "/tenants/:tenantId/users/:id",
+        "span_name": "GET /tenants/:tenantId/users/:id",
+        "gateway_method": "GET",
+        "gateway_route": "/tenants/:tenantId/users/:id",
+        "gateway_unmatched": false
+      }
+    },
+    {
+      "name": "unmatched_get_404",
+      "method": "GET",
+      "request_path": "/missing/111",
+      "matched": false,
+      "route": null,
+      "framework_routes": {
+        "fiber": null,
+        "express": null,
+        "django": null
+      },
+      "expect": {
+        "http_method": "GET",
+        "http_method_original": null,
+        "has_http_route": false,
+        "http_route": null,
+        "span_name": "GET",
+        "gateway_method": "GET",
+        "gateway_route": null,
+        "gateway_unmatched": true
+      }
+    },
+    {
+      "name": "unmatched_post_404",
+      "method": "POST",
+      "request_path": "/scan/secret-token-999",
+      "matched": false,
+      "route": null,
+      "framework_routes": {
+        "fiber": null,
+        "express": null,
+        "django": null
+      },
+      "expect": {
+        "http_method": "POST",
+        "http_method_original": null,
+        "has_http_route": false,
+        "http_route": null,
+        "span_name": "POST",
+        "gateway_method": "POST",
+        "gateway_route": null,
+        "gateway_unmatched": true
+      }
+    },
+    {
+      "name": "unknown_method_extended_unmatched",
+      "method": "PROPFIND",
+      "request_path": "/nope/1",
+      "matched": false,
+      "route": null,
+      "framework_routes": {
+        "fiber": null,
+        "express": null,
+        "django": null
+      },
+      "framework_behavior": {
+        "fiber": "rejected_before_middleware"
+      },
+      "expect": {
+        "http_method": "_OTHER",
+        "http_method_original": "PROPFIND",
+        "has_http_route": false,
+        "http_route": null,
+        "span_name": "HTTP",
+        "gateway_method": "_OTHER",
+        "gateway_route": null,
+        "gateway_unmatched": true
+      }
+    },
+    {
+      "name": "unknown_method_custom_unmatched",
+      "method": "FOO123",
+      "request_path": "/nope/2",
+      "matched": false,
+      "route": null,
+      "framework_routes": {
+        "fiber": null,
+        "express": null,
+        "django": null
+      },
+      "framework_behavior": {
+        "fiber": "rejected_before_middleware",
+        "express": "rejected_before_middleware"
+      },
+      "expect": {
+        "http_method": "_OTHER",
+        "http_method_original": "FOO123",
+        "has_http_route": false,
+        "http_route": null,
+        "span_name": "HTTP",
+        "gateway_method": "_OTHER",
+        "gateway_route": null,
+        "gateway_unmatched": true
+      }
+    }
+  ]
+}

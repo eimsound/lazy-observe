@@ -36,10 +36,16 @@ import (
 	"github.com/eimsound/lazy-observe/internal/meta"
 )
 
-// TestStorageGatewayE2E is opt-in because it starts the three release binaries.
-// Run with LO_E2E_BINARY=/path/to/lazy-observe LO_E2E_STORAGE_BIN_DIR=/path/to/storage-bins
-// go test ./internal/gateway -run StorageGatewayE2E -v.
-func TestStorageGatewayE2E(t *testing.T) {
+type storageGatewayFixture struct {
+	binary, base, dataDir, token, readerToken string
+	projectID, readerUserID                   int
+	client                                    *http.Client
+	admin                                     *e2eSession
+	output                                    *lockedBuffer
+}
+
+func startStorageGatewayE2E(t *testing.T, usePG bool) storageGatewayFixture {
+	t.Helper()
 	binary := os.Getenv("LO_E2E_BINARY")
 	if binary == "" {
 		t.Skip("LO_E2E_BINARY is not set")
@@ -49,28 +55,8 @@ func TestStorageGatewayE2E(t *testing.T) {
 		t.Skip("LO_E2E_STORAGE_BIN_DIR is not set")
 	}
 	dataDir := t.TempDir()
-	var llmMu sync.Mutex
-	var llmPrompts []string
-	fakeLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request struct {
-			Messages []struct {
-				Role, Content string
-			} `json:"messages"`
-		}
-		if r.URL.Path != "/v1/chat/completions" || json.NewDecoder(r.Body).Decode(&request) != nil ||
-			len(request.Messages) == 0 {
-			http.Error(w, "invalid fake LLM request", http.StatusBadRequest)
-			return
-		}
-		llmMu.Lock()
-		llmPrompts = append(llmPrompts, request.Messages[len(request.Messages)-1].Content)
-		llmMu.Unlock()
-		_ = json.NewEncoder(w).
-			Encode(map[string]any{"model": "fake-e2e", "choices": []any{map[string]any{"message": map[string]string{"role": "assistant", "content": `{"summary":"checkout trace shows a database warning","probable_causes":[{"cause":"database latency","confidence":"high","evidence":"trace-linked warning and checkout span"}],"suggested_actions":["inspect database latency"]}`}}}})
-	}))
-	defer fakeLLM.Close()
 	metaDBURL := filepath.Join(dataDir, "meta", "lazy-observe.db")
-	if os.Getenv("LO_TEST_PG") == "1" {
+	if usePG {
 		metaDBURL = startEmbeddedPostgresE2E(t)
 	}
 
@@ -93,8 +79,6 @@ func TestStorageGatewayE2E(t *testing.T) {
 	// Project tokens are ingest-only; every read uses a user API token.
 	readerToken := userQueryToken(t, store, "e2e-reader")
 	readerUserID := mustUserID(t, store, "e2e-reader")
-	read1 := e2eReader{token: readerToken, project: "default"}
-	read2 := e2eReader{token: readerToken, project: "p2"}
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +90,7 @@ func TestStorageGatewayE2E(t *testing.T) {
 	addr := listener.Addr().String()
 	listener.Close()
 	base := "http://" + addr
-	var output lockedBuffer
+	output := new(lockedBuffer)
 	cmd := exec.Command(binary, "server", "--listen", addr, "--storage-bin-dir", binDir, "--data-dir", dataDir)
 	cmd.Env = append(
 		os.Environ(),
@@ -114,7 +98,7 @@ func TestStorageGatewayE2E(t *testing.T) {
 		"LO_SELF_MONITORING_ENABLED=false",
 		"LO_SECURITY_OUTBOUND_ALLOWLIST=127.0.0.1/32",
 	)
-	cmd.Stdout, cmd.Stderr = &output, &output
+	cmd.Stdout, cmd.Stderr = output, output
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -149,6 +133,23 @@ func TestStorageGatewayE2E(t *testing.T) {
 		return resp.StatusCode == http.StatusOK
 	})
 	adminCookie := loginE2E(t, client, base, "admin", "e2e-admin-password")
+
+	return storageGatewayFixture{
+		binary: binary, base: base, dataDir: dataDir, token: token1, readerToken: readerToken,
+		projectID: p1.ID, readerUserID: readerUserID, client: client, admin: adminCookie, output: output,
+	}
+}
+
+// TestStorageGatewayE2E is opt-in because it starts the three release binaries.
+// Run with LO_E2E_BINARY=/path/to/lazy-observe LO_E2E_STORAGE_BIN_DIR=/path/to/storage-bins
+// go test ./internal/gateway -run StorageGatewayE2E -v.
+func TestStorageGatewayE2E(t *testing.T) {
+	f := startStorageGatewayE2E(t, os.Getenv("LO_TEST_PG") == "1")
+	ctx := t.Context()
+	client, base, adminCookie, binary := f.client, f.base, f.admin, f.binary
+	token1, readerToken, readerUserID := f.token, f.readerToken, f.readerUserID
+	read1 := e2eReader{token: readerToken, project: "default"}
+	read2 := e2eReader{token: readerToken, project: "p2"}
 
 	resp, err := client.Get(base + "/api/projects")
 	if err != nil {
@@ -888,195 +889,7 @@ func TestStorageGatewayE2E(t *testing.T) {
 		"LLM AC3-AC4: real VictoriaTraces summary/calls/timeseries, token+session auth, pricing, unknown-model, and project isolation passed",
 	)
 
-	var aiSettings map[string]any
-	jsonAPI(
-		t,
-		client,
-		http.MethodPut,
-		base+"/api/ai/settings",
-		adminCookie,
-		map[string]any{
-			"enabled": true, "provider": "openai", "base_url": fakeLLM.URL, "model": "fake-e2e",
-			"api_key": "e2e-not-secret",
-		},
-		&aiSettings,
-		http.StatusOK,
-	)
-	if aiSettings["enabled"] != true || aiSettings["has_api_key"] != true {
-		t.Fatalf("dynamic AI settings: %#v", aiSettings)
-	}
-
-	traceLogMarker := "issue-ai-database-warning-" + strconv.FormatInt(time.Now().UnixNano(), 10)
-	postProto(t, client, base+"/v1/logs", token1, traceLogsPayload(defaultTraceID, traceLogMarker))
-	traceLogQuery := base + "/api/v1/logs/query?" + url.Values{
-		"query": []string{`trace_id:="` + defaultTraceID + `"`},
-	}.Encode()
-	waitFor(t, 15*time.Second, func() bool {
-		return bytes.Contains(authorizedGet(t, client, traceLogQuery, read1), []byte(traceLogMarker))
-	})
-	aiEvent := func(id string, timestamp time.Time) map[string]any {
-		return map[string]any{
-			"event_id":  id,
-			"timestamp": timestamp.UTC().Format(time.RFC3339Nano),
-			"platform":  "go",
-			"release":   "v-ai-e2e",
-			"level":     "error",
-			"message":   "checkout investigation failed",
-			"exception": map[string]any{
-				"type":  "AIInvestigationError",
-				"value": "database warning",
-				"stacktrace": map[string]any{
-					"frames": []any{
-						map[string]any{
-							"function": "checkout.Investigate",
-							"filename": "/srv/checkout/investigate.go",
-							"lineno":   42,
-							"in_app":   true,
-						},
-					},
-				},
-			},
-			"tags": map[string]string{
-				"browser": "Chrome-e2e",
-				"os":      "Linux-e2e",
-			},
-			"contexts": map[string]any{
-				"trace": map[string]string{"trace_id": defaultTraceID, "span_id": "0102030405060708"},
-			},
-		}
-	}
-	postJSONTokenE2E(
-		t,
-		client,
-		base+"/api/events/errors",
-		token1,
-		map[string]any{"events": []any{aiEvent("issue-ai-1", time.Now())}},
-	)
-	var aiIssues struct {
-		Issues []issueWire `json:"issues"`
-	}
-	waitFor(t, 15*time.Second, func() bool {
-		aiIssues.Issues = nil
-		jsonProjectAPI(
-			t,
-			client,
-			http.MethodGet,
-			base+"/api/issues?q=AIInvestigationError",
-			adminCookie,
-			"default",
-			nil,
-			&aiIssues,
-			http.StatusOK,
-		)
-		return len(aiIssues.Issues) == 1
-	})
-	if len(aiIssues.Issues) != 1 {
-		t.Fatalf("AI issue not found: %#v", aiIssues.Issues)
-	}
-	waitFor(t, 15*time.Second, func() bool {
-		req, _ := http.NewRequest(
-			http.MethodGet,
-			fmt.Sprintf("%s/api/issues/%d/events/issue-ai-1", base, aiIssues.Issues[0].ID),
-			nil,
-		)
-		addSessionCookies(req, adminCookie)
-		req.Header.Set("X-LO-Project", "default")
-		response, requestErr := client.Do(req)
-		if requestErr != nil {
-			return false
-		}
-		defer response.Body.Close()
-		return response.StatusCode == http.StatusOK
-	})
-	aiEndpoint := fmt.Sprintf("%s/api/issues/%d/ai-analysis", base, aiIssues.Issues[0].ID)
-	var analysis map[string]any
-	waitFor(t, 30*time.Second, func() bool {
-		req, _ := http.NewRequest(http.MethodGet, aiEndpoint, nil)
-		addSessionCookies(req, adminCookie)
-		req.Header.Set("X-LO-Project", "default")
-		response, requestErr := client.Do(req)
-		if requestErr != nil {
-			return false
-		}
-		defer response.Body.Close()
-		if response.StatusCode != http.StatusOK {
-			return false
-		}
-		analysis = nil
-		return json.NewDecoder(response.Body).Decode(&analysis) == nil && analysis["summary"] != ""
-	})
-	if analysis["cached"] != true {
-		t.Fatalf("automatic AI analysis: %#v", analysis)
-	}
-	expectedPromptEvidence := []string{"checkout.Investigate", traceLogMarker, "default-operation"}
-	matchingPrompts := func() (string, int) {
-		llmMu.Lock()
-		defer llmMu.Unlock()
-		var prompt string
-		var calls int
-		for _, candidate := range llmPrompts {
-			matches := true
-			for _, expected := range expectedPromptEvidence {
-				matches = matches && strings.Contains(candidate, expected)
-			}
-			if matches {
-				prompt = candidate
-				calls++
-			}
-		}
-		return prompt, calls
-	}
-	prompt, llmCalls := matchingPrompts()
-	for _, expected := range expectedPromptEvidence {
-		if !strings.Contains(prompt, expected) {
-			t.Fatalf("real-storage AI prompt missing %q:\n%s", expected, prompt)
-		}
-	}
-	if llmCalls != 1 {
-		t.Fatalf("automatic AI analysis matching calls=%d", llmCalls)
-	}
-	jsonProjectAPI(t, client, http.MethodPost, aiEndpoint, adminCookie, "default", nil, &analysis, http.StatusOK)
-	_, cachedCalls := matchingPrompts()
-	if analysis["cached"] != true || cachedCalls != llmCalls {
-		t.Fatalf("POST automatic AI cache: %#v matching_calls=%d->%d", analysis, llmCalls, cachedCalls)
-	}
-	postJSONTokenE2E(
-		t,
-		client,
-		base+"/api/events/errors",
-		token1,
-		map[string]any{"events": []any{aiEvent("issue-ai-2", time.Now())}},
-	)
-	waitFor(t, 15*time.Second, func() bool {
-		analysis = nil
-		jsonProjectAPI(t, client, http.MethodGet, aiEndpoint, adminCookie, "default", nil, &analysis, http.StatusOK)
-		return analysis["stale"] == true
-	})
-	if analysis["stale"] != true {
-		t.Fatalf("stale AI cache: %#v", analysis)
-	}
-	// The test client and server are separate processes. Leave enough margin for
-	// the refreshed server timestamp to be later than the client event timestamp.
-	time.Sleep(50 * time.Millisecond)
-	analysis = nil
-	jsonProjectAPI(
-		t,
-		client,
-		http.MethodPost,
-		aiEndpoint+"?refresh=1",
-		adminCookie,
-		"default",
-		nil,
-		&analysis,
-		http.StatusOK,
-	)
-	_, refreshedCalls := matchingPrompts()
-	if analysis["cached"] != false || analysis["stale"] == true || cachedCalls != 1 || refreshedCalls != 2 {
-		t.Fatalf("refreshed AI analysis=%#v matching_calls=%d->%d", analysis, cachedCalls, refreshedCalls)
-	}
-	t.Log(
-		"issue AI AC3: a new Issue was analyzed asynchronously with real VictoriaLogs/VictoriaTraces context; notification-safe cache, stale, and refresh behavior passed",
-	)
+	assertIssueAIDisabled(t, client, base, adminCookie, grouped.ID)
 }
 
 // TestSelfMonitoringDisabledE2E retains the task runner's existing selector while
@@ -1256,7 +1069,7 @@ func runSelfMonitoringModeE2E(t *testing.T, enabled bool) {
 	t.Log("self-monitoring disabled AC2: no self metrics, logs, or traces after >=70s")
 }
 
-func startEmbeddedPostgresE2E(t *testing.T) string {
+func startEmbeddedPostgresE2E(t testing.TB) string {
 	t.Helper()
 	root := t.TempDir()
 	// The downloaded distribution goes to LO_TEST_PG_CACHE when it is set so that repeated runs and

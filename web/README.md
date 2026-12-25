@@ -227,7 +227,7 @@ web/
 包含 Web Vitals 和后端接口两个 tab：
 
 - **Web Vitals**：汇总与多维下钻（按页面、设备、浏览器、系统和国家过滤与分组）通过 `GET /api/v1/performance/vitals`（`getVitalsBreakdown`）读取，单项指标趋势通过 `queryVitalSeries`（底层复用 `queryRange`）渲染 `TimeSeriesChart`。页面展示 LCP、INP、CLS、TTFB、FCP 五张指标卡（含值、阈值配色与迷你趋势）、选中项趋势图以及按页面聚合表。阈值评级使用语义变量 `--vital-good`、`--vital-ni`、`--vital-poor`（定义在 `globals.css`，通过 `@theme inline` 映射为 `text-vital-*`，亮暗主题各一套），评级函数位于 `api/performance.ts#rateVital`。
-- **后端接口**：调用 `GET /api/v1/performance/endpoints`（`getEndpointStats`），获取网关基于 VictoriaTraces spans 派生的 p50、p95、p99、吞吐和错误率。表格支持按列排序，点击任意接口行通过 `buildEndpointTraceSearch` 跳转到 `/traces` 查看对应链路。
+- **后端接口**：调用 `GET /api/v1/performance/endpoints`（`getEndpointStats`），获取网关基于 VictoriaMetrics 的 `http.server.request.duration` 直方图指标派生的 p50、p95、p99、吞吐和错误率。表格支持按列排序，点击任意接口行通过 `buildEndpointTraceSearch` 跳转到 `/traces` 查看对应链路。
 
 ## 持续剖析页（Profiling，`profiling-page.tsx`，`/profiling`）
 
@@ -272,7 +272,7 @@ web/
 
 - **主机页（`hosts-page.tsx`，`/infrastructure/hosts`）**：调用 `GET /api/hosts` 渲染主机卡片网格。每张卡片显示 `hostname`、up/down/unknown 状态点、`instance`、CPU 核数、按 load/核分档着色的负载，以及内存和磁盘使用率条形微图；后端暂无样本时字段为 `null`，界面显示 `—`。点击卡片进入主机详情。
 - **主机详情（`host-detail-page.tsx`，`/infrastructure/hosts/$instance`）**：展示主机基本信息与 CPU、内存、磁盘、网络、负载 5 张指标图。图表直接调用 `queryRange` 和 `TimeSeriesChart`，通过 `useTimeWindow("1h")` 使用最近 1 小时窗口与 30 秒步长（3600 秒 / 120 个采样点）。
-- **抓取目标（`scrape-targets-page.tsx`，`/infrastructure/scrape-targets`）**：`/api/scrape-targets` CRUD 与 `GET /:id/health`。表格展示名称、URL、抓取间隔、按需加载的健康状态点（启用目标按 `staleTime: 60_000` 缓存且无定时轮询，附 `last_scrape_at` 相对时间，可通过顶部刷新按钮失效重拉）和行内 `enabled` 开关。新建与编辑弹窗使用 `new URL()` 校验 http(s) 协议。写操作按 `hasCapability(role, "scrape:write")`（`admin` / `member`）控制，viewer 为只读（禁用新建按钮并附只读提示）。
+- **抓取目标（`scrape-targets-page.tsx`，`/infrastructure/scrape-targets`）**：`/api/scrape-targets` CRUD 与 `GET /api/scrape-targets/health` 批量健康查询。表格展示名称、URL、抓取间隔、单次批量拉取的健康状态点（仅在存在启用目标时请求，按 `staleTime: 60_000` 缓存且无定时轮询，附 `last_scrape_at` 相对时间；非 `up` 且启用目标存在 `last_error` 时展示截断错误与可聚焦提示框，可通过顶部刷新按钮失效重拉）和行内 `enabled` 开关。新建与编辑弹窗使用 `new URL()` 校验 http(s) 协议。写操作按 `hasCapability(role, "scrape:write")`（`admin` / `member`）控制，viewer 为只读（禁用新建按钮并附只读提示）。
 
 ## 项目告警设置（`/alerts/settings`）
 
@@ -321,7 +321,8 @@ web/
 ### 2. Issue AI 分析卡（`components/ai/issue-ai-analysis-card.tsx`）
 
 - 嵌入在 `routes/issue-detail-page.tsx` 的头部与事件切换器之间。
-- 尚未生成（GET 返回 404）时显示「AI 分析」按钮（需要 `member` 及以上，`permissions.ts#canUseAi`）；生成中显示 loading；生成后展示 summary、`probable_causes`（confidence 通过 `ai/confidence-badge.tsx` 复用 `--vital-{good,ni,poor}` 映射 high/medium/low）、`suggested_actions` 以及相对生成时间；结果为 stale 时提示有新事件并提供刷新按钮（`POST ?refresh=1`）。
+- 读取最近成功的分析与当前任务。`analysis` 为空时，成员和管理员可以发起分析。生成与刷新均携带新的 `Idempotency-Key`，收到 `202 Accepted` 后按 `job_id` 轮询任务，进入终态后重新读取分析和 Issue 详情。
+- 刷新期间、失败或取消后保留已有摘要、可能原因与建议措施。`stale` 表示分析后有新事件。
 - AI 未启用或当前角色为 `viewer` 时禁用按钮并给出 tooltip 说明。
 
 ### 3. AI 设置页（`routes/ai-settings-page.tsx`，`/settings/ai`）
@@ -333,9 +334,9 @@ web/
 
 ### API 与 mock 扩展（AI）
 
-- **`api/ai.ts`**（`base = /api`）：导出 `getAiStatus`、`testAi`、`getAiSettings`、`updateAiSettings`、`assistantQuery`、`assistantExplain`、`getIssueAiAnalysis` 和 `generateIssueAiAnalysis`。领域层将 assistant 原始结果归一化为 `AssistantResult = { kind: "metrics", series } | { kind: "logs", rows }`，并将分析接口的 404 归一化为 `null`。
-- **`api/mock-ai.ts`**：保持确定性行为。配置读写落盘到 `lo-mock-ai-settings`；assistant 按问句哈希派生稳定的查询、解释和内联结果（指标复用 `mockQueryRange`，日志复用 `mockQueryLogs`）；Issue 分析按 ID 生成一次并缓存在内存中，半数 ID（`hash % 2`）标记为 stale 以演示刷新流程，刷新后清除 stale 标记；生成文本跟随当前界面语言。禁用状态下 `test`、`query` 和 `generate` 返回 409。
-- **入口与权限**：`config/nav.ts` 系统分组通过 `capability: "ai:manage"` 控制 AI 设置入口；`permissions.ts#canUseAi` 控制 `admin` 和 `member` 使用分析能力。
+- **`api/ai.ts`**（`base = /api`）：导出 `getAiStatus`、`testAi`、`getAiSettings`、`updateAiSettings`、`assistantQuery`、`assistantExplain`、`getIssueAiAnalysis`、`requestIssueAiAnalysis` 和 `getIssueAiJob`。领域层将 assistant 原始结果归一化为 `AssistantResult = { kind: "metrics", series } | { kind: "logs", rows }`。
+- **`api/mock-ai.ts`**：保持确定性行为。配置读写落盘到 `lo-mock-ai-settings`；assistant 按问句哈希派生稳定的查询、解释和内联结果（指标复用 `mockQueryRange`，日志复用 `mockQueryLogs`）；Issue 分析按项目和 Issue 隔离，模拟任务排队、执行和成功，支持幂等重放、键冲突和活动任务合并。首次分析按 ID 哈希将半数结果标为 stale，刷新成功后清除标记。生成文本跟随当前界面语言。禁用时，连接测试、查询和新分析请求返回 409。
+- **入口与权限**：`config/nav.ts` 系统分组通过 `capability: "ai:manage"` 控制 AI 设置入口；`ai:analyze` 允许 `admin` 和 `member` 发起分析。
 
 ## 新增页面的自测约定
 

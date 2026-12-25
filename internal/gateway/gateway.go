@@ -26,6 +26,8 @@ import (
 	"github.com/eimsound/lazy-observe/internal/embed"
 	"github.com/eimsound/lazy-observe/internal/errortrack"
 	"github.com/eimsound/lazy-observe/internal/ingestlimit"
+	"github.com/eimsound/lazy-observe/internal/issueai"
+	"github.com/eimsound/lazy-observe/internal/issueai/agentapi"
 	"github.com/eimsound/lazy-observe/internal/llmcost"
 	"github.com/eimsound/lazy-observe/internal/management"
 	observemcp "github.com/eimsound/lazy-observe/internal/mcp"
@@ -125,7 +127,16 @@ type IssueStore interface {
 	IssueIDForErrorEvent(context.Context, int, string) (int, bool, error)
 	SetIssueStatus(context.Context, int, int, string, time.Time) (meta.IssueView, error)
 	SetIssuesStatus(context.Context, int, []int, string, time.Time) (int, error)
-	SaveIssueAnalysis(context.Context, int, int, map[string]any, time.Time) (meta.IssueView, error)
+}
+
+// IssueAIJobStore owns manual admission and reader-visible job state.
+type IssueAIJobStore interface {
+	CreateManualIssueAIJob(context.Context, meta.CreateManualIssueAIJobInput) (meta.CreateIssueAIJobResult, error)
+	GetIssueAIJob(context.Context, int) (meta.IssueAIJob, error)
+	GetActiveIssueAIJob(context.Context, int, int) (meta.IssueAIJob, bool, error)
+	GetIssueAIContextSnapshot(context.Context, int) (meta.IssueAIContextSnapshot, bool, error)
+	ListIssueAIAttempts(context.Context, int) ([]meta.IssueAIAttempt, error)
+	IsIssueAIJobWaitingForAgent(context.Context, int) (bool, error)
 }
 
 // ErrorIntake is the durable error Inbox as the gateway uses it: it accepts
@@ -149,12 +160,21 @@ type SourceMapStore interface {
 	DeleteSourceMapArtifacts(context.Context, int, string) error
 }
 
+type ProjectAIConfigStore interface {
+	GetProjectAIConfig(context.Context, int) (meta.ProjectAIConfig, error)
+	PatchProjectAIConfig(context.Context, meta.ProjectAIConfigPatch) (meta.ProjectAIConfig, error)
+}
+
+type IssueAIAutoJobStore = issueai.AutomaticJobCreator
+
 type Config struct {
 	// InstanceID identifies one running gateway process to authenticated
 	// operational probes. Empty generates a fresh 128-bit value in New.
 	InstanceID              string
 	Tokens                  TokenStore
 	UploadTokens            UploadTokenStore
+	AIAgentTokens           AIAgentTokenAuthStore
+	AIAgentAdmin            AIAgentAdminStore
 	AuthInvalidator         state.AuthInvalidator
 	Store                   ManagementStore
 	Account                 account.Behavior
@@ -197,9 +217,12 @@ type Config struct {
 	// AISettingsRefreshInterval controls HA polling of persisted AI settings;
 	// defaults to 5s when unset.
 	AISettingsRefreshInterval time.Duration
-	// IssueAIAutoDailyBudget sets the default per-project daily automatic
-	// Issue AI budget; defaults to 20 when unset.
-	IssueAIAutoDailyBudget int
+	// DefaultIssueAIHistoryRetention is the inherited log retention (default 14 days).
+	DefaultIssueAIHistoryRetention time.Duration
+	ProjectAIConfigs               ProjectAIConfigStore
+	IssueAIAutoJobs                IssueAIAutoJobStore
+	IssueAIJobs                    IssueAIJobStore
+	IssueAIAgentPort               agentapi.Port
 	// OutboundPolicy restricts outbound destinations for BYO AI requests.
 	OutboundPolicy      outbound.Policy
 	LLMPricing          *llmcost.Table
@@ -259,6 +282,8 @@ type Config struct {
 type gatewaySecurity struct {
 	auth                     *Authenticator
 	uploadAuth               *Authenticator
+	agentAuth                *AgentAuthenticator
+	userAuth                 *userAuthCache
 	authInvalidator          state.AuthInvalidator
 	invalidatorWG            sync.WaitGroup
 	invalidatorReady         chan struct{}
@@ -284,6 +309,7 @@ type gatewayLifecycle struct {
 }
 
 type domainStores struct {
+	aiAgentAdmin                 AIAgentAdminStore
 	store                        ManagementStore
 	management                   *management.Manager
 	alerts                       *alert.Service
@@ -301,10 +327,17 @@ type domainStores struct {
 }
 
 type gatewayAI struct {
-	ai          *aiManager
-	aiAssistant *assistantService
-	issueAI     *issueAIService
-	llmPricing  *llmcost.Table
+	ai                        *aiManager
+	aiAssistant               *assistantService
+	issueAIJobs               IssueAIJobStore
+	issueAIAgentPort          agentapi.Port
+	issueAIManualActorLimit   *ingestlimit.Window
+	issueAIManualProjectLimit *ingestlimit.Window
+	projectAIConfigs          ProjectAIConfigStore
+	issueAIIntake             *issueai.AutomaticIntake
+	issueRuntimeMu            sync.Mutex
+	issueRuntime              IssueAIRuntime
+	llmPricing                *llmcost.Table
 }
 
 type Gateway struct {
@@ -475,6 +508,33 @@ func New(cfg Config) *Gateway {
 	auth.now = cfg.Now
 	uploadAuth := newUploadAuthenticator(cfg.UploadTokens)
 	uploadAuth.now = cfg.Now
+	type authRevisionStore interface {
+		AuthRevision(context.Context) (uint64, error)
+	}
+	var userAuthRevision func() uint64
+	if cfg.Tokens != nil {
+		userAuthRevision = cfg.Tokens.Revision
+	} else if revStore, ok := cfg.Store.(interface{ Revision() uint64 }); ok {
+		userAuthRevision = revStore.Revision
+	}
+	var userAuthDBRevision func(context.Context) (uint64, error)
+	if cfg.AuthInvalidator == nil {
+		if dbRevStore, ok := cfg.Store.(authRevisionStore); ok {
+			userAuthDBRevision = dbRevStore.AuthRevision
+		} else if dbRevStore, ok := cfg.Tokens.(authRevisionStore); ok {
+			userAuthDBRevision = dbRevStore.AuthRevision
+		}
+	}
+	var userAuth *userAuthCache
+	if userAuthRevision != nil || userAuthDBRevision != nil || cfg.AuthInvalidator != nil {
+		userAuth = newUserAuthCache(userAuthCacheConfig{
+			revisionFn:          userAuthRevision,
+			dbRevisionFn:        userAuthDBRevision,
+			requireRemoteHealth: cfg.AuthInvalidator != nil,
+			now:                 cfg.Now,
+			metrics:             cfg.SelfMetrics,
+		})
+	}
 
 	proxy := newStorageProxy(storageProxyConfig{
 		storage:      cfg.Storage,
@@ -501,6 +561,8 @@ func New(cfg Config) *Gateway {
 		gatewaySecurity: gatewaySecurity{
 			auth:                     auth,
 			uploadAuth:               uploadAuth,
+			agentAuth:                newAgentAuthenticator(cfg.AIAgentTokens),
+			userAuth:                 userAuth,
 			authInvalidator:          cfg.AuthInvalidator,
 			account:                  cfg.Account,
 			limits:                   cfg.Limits,
@@ -519,6 +581,7 @@ func New(cfg Config) *Gateway {
 			authSubCancel:  authSubCancel,
 		},
 		domainStores: domainStores{
+			aiAgentAdmin:            cfg.AIAgentAdmin,
 			store:                   cfg.Store,
 			management:              cfg.Management,
 			alerts:                  cfg.Alerts,
@@ -533,7 +596,16 @@ func New(cfg Config) *Gateway {
 			scrapeUnavailableReason: cfg.ScrapeUnavailableReason,
 		},
 		gatewayAI: gatewayAI{
-			llmPricing: cfg.LLMPricing,
+			issueAIJobs:      cfg.IssueAIJobs,
+			issueAIAgentPort: cfg.IssueAIAgentPort,
+			issueAIManualActorLimit: ingestlimit.NewWindow(
+				ingestlimit.WindowConfig{Limit: 6, Window: time.Minute, Now: cfg.Now},
+			),
+			issueAIManualProjectLimit: ingestlimit.NewWindow(
+				ingestlimit.WindowConfig{Limit: 10, Window: time.Minute, Now: cfg.Now},
+			),
+			llmPricing:       cfg.LLMPricing,
+			projectAIConfigs: cfg.ProjectAIConfigs,
 		},
 		proxy:           proxy,
 		client:          cfg.Client,
@@ -573,6 +645,7 @@ func New(cfg Config) *Gateway {
 			cfg.AIBuildClient,
 			cfg.AITimeout,
 			cfg.AISettingsRefreshInterval,
+			cfg.DefaultIssueAIHistoryRetention,
 			cfg.OutboundPolicy,
 			cfg.Now,
 			cfg.Logger,
@@ -588,6 +661,7 @@ func New(cfg Config) *Gateway {
 			cfg.AIBuildClient,
 			cfg.AITimeout,
 			cfg.AISettingsRefreshInterval,
+			cfg.DefaultIssueAIHistoryRetention,
 			cfg.OutboundPolicy,
 			cfg.Now,
 			cfg.Logger,
@@ -603,7 +677,14 @@ func New(cfg Config) *Gateway {
 		}
 	}
 	g.aiAssistant = newAssistantService(g)
-	g.issueAI = newIssueAIService(g, cfg.IssueAIAutoDailyBudget)
+	if cfg.IssueAIAutoJobs != nil {
+		g.issueAIIntake = issueai.NewAutomaticIntake(issueai.AutomaticIntakeConfig{
+			Store:         cfg.IssueAIAutoJobs,
+			OnCreated:     g.wakeIssueAIRuntime,
+			Logger:        g.logger,
+			MeterProvider: cfg.MeterProvider,
+		})
+	}
 	g.startAuthInvalidation()
 	g.routes()
 	return g
@@ -621,11 +702,35 @@ func (g *Gateway) startAuthInvalidation() {
 	go func() {
 		defer g.invalidatorWG.Done()
 		defer markReady()
-		err := g.authInvalidator.Subscribe(g.authSubCtx, markReady, g.invalidateAuthCaches)
+		defer g.setAuthInvalidationHealthy(false)
+		var err error
+		if watcher, ok := g.authInvalidator.(state.AuthInvalidationWatcher); ok {
+			err = watcher.SubscribeWithHealth(
+				g.authSubCtx,
+				markReady,
+				g.invalidateAuthCaches,
+				g.setAuthInvalidationHealthy,
+			)
+		} else {
+			err = g.authInvalidator.Subscribe(
+				g.authSubCtx,
+				func() {
+					g.setAuthInvalidationHealthy(true)
+					markReady()
+				},
+				g.invalidateAuthCaches,
+			)
+		}
 		if err != nil && !errors.Is(err, context.Canceled) && g.authSubCtx.Err() == nil {
 			g.logger.Warn("auth invalidation subscriber exited", "error", err)
 		}
 	}()
+}
+
+func (g *Gateway) setAuthInvalidationHealthy(healthy bool) {
+	if g.userAuth != nil {
+		g.userAuth.SetHealthy(healthy)
+	}
 }
 
 func (g *Gateway) invalidateAuthCaches() {
@@ -635,8 +740,16 @@ func (g *Gateway) invalidateAuthCaches() {
 	if g.uploadAuth != nil {
 		g.uploadAuth.Invalidate()
 	}
+	if g.userAuth != nil {
+		g.userAuth.Invalidate()
+	}
 }
 
+// notifyAuthInvalidation flushes local caches immediately and broadcasts an
+// invalidation via Redis when HA is enabled. Note that go-redis uses its
+// client socket timeouts (default DialTimeout 5s, ReadTimeout/WriteTimeout 3s)
+// unless ContextTimeoutEnabled is enabled, so if Redis is blackholed on the
+// mutating replica this call can block for up to ~5s despite the 2s context.
 func (g *Gateway) notifyAuthInvalidation(ctx context.Context) {
 	g.invalidateAuthCaches()
 	if g.authInvalidator == nil {
@@ -720,6 +833,11 @@ func (g *Gateway) BeginDrain() {
 // context bounds the whole operation.
 func (g *Gateway) Drain(ctx context.Context) error {
 	g.BeginDrain()
+	var runtimeErr error
+	var workers sync.WaitGroup
+	if rt := g.issueAIRuntime(); rt != nil {
+		workers.Go(func() { runtimeErr = rt.Close(ctx) })
+	}
 	shutdownErr := g.app.ShutdownWithContext(ctx)
 	if g.authSubCancel != nil {
 		g.authSubCancel()
@@ -729,15 +847,12 @@ func (g *Gateway) Drain(ctx context.Context) error {
 	if g.errorTracker != nil {
 		errorTrackErr = g.errorTracker.Close(ctx)
 	}
-	var aiErr error
-	if g.issueAI != nil {
-		aiErr = g.issueAI.Close(ctx)
-	}
 	var aiSyncErr error
 	if g.ai != nil {
 		aiSyncErr = g.ai.Close(ctx)
 	}
-	return errors.Join(shutdownErr, errorTrackErr, aiErr, aiSyncErr)
+	workers.Wait()
+	return errors.Join(shutdownErr, errorTrackErr, aiSyncErr, runtimeErr)
 }
 
 func (g *Gateway) Shutdown() error {
@@ -753,6 +868,7 @@ func (g *Gateway) routes() {
 	g.registerPlatformRoutes()
 	g.registerAuthRoutes()
 	g.registerTelemetryRoutes()
+	g.registerAgentPortRoutes()
 	g.registerSessionAPI()
 	g.app.Use(g.serveWebUI)
 }
@@ -778,6 +894,8 @@ func (g *Gateway) registerMiddlewareAndProbes() {
 			)
 		},
 	}))
+	// Include errors returned before authentication, such as malformed gzip.
+	g.app.Use(agentPortBase, func(c fiber.Ctx) error { c.Set("Cache-Control", "no-store"); return c.Next() })
 	// Bound content-coding expansion before any route can read the body.
 	g.app.Use(boundedRequestDecodingWithPolicy(g.gzipPassthrough))
 	// Register kubelet probes before optional instrumentation. In particular,
@@ -995,6 +1113,34 @@ func (g *Gateway) registerTelemetryRoutes() {
 func (g *Gateway) registerSessionAPI() {
 	g.route(fiber.MethodGet, "/api/ai/status", routePolicy{auth: authUser}, g.aiStatus)
 	g.route(fiber.MethodPost, "/api/ai/test", routePolicy{auth: authUser, role: roleAdmin, csrf: true}, g.aiTest)
+	g.route(
+		fiber.MethodGet,
+		"/api/ai/agent-tokens",
+		routePolicy{auth: authUser, role: roleAdmin},
+		g.requireAIAgentAdminStore,
+		g.listAIAgentTokens,
+	)
+	g.route(
+		fiber.MethodPost,
+		"/api/ai/agent-tokens",
+		routePolicy{auth: authUser, role: roleAdmin, csrf: true},
+		g.requireAIAgentAdminStore,
+		g.createAIAgentToken,
+	)
+	g.route(
+		fiber.MethodDelete,
+		"/api/ai/agent-tokens/:tokenID",
+		routePolicy{auth: authUser, role: roleAdmin, csrf: true},
+		g.requireAIAgentAdminStore,
+		g.revokeAIAgentToken,
+	)
+	g.route(
+		fiber.MethodGet,
+		"/api/ai/agents",
+		routePolicy{auth: authUser, role: roleAdmin},
+		g.requireAIAgentAdminStore,
+		g.listAIAgents,
+	)
 	g.route(fiber.MethodGet, "/api/ai/settings", routePolicy{auth: authUser, role: roleAdmin}, g.aiSettingsGet)
 	g.route(
 		fiber.MethodPut,
@@ -1038,7 +1184,7 @@ func (g *Gateway) registerSessionAPI() {
 	g.route(
 		fiber.MethodPut,
 		"/api/projects/:id/ai-config",
-		routePolicy{auth: authUser, role: roleMember, csrf: true, projectIDParam: true},
+		routePolicy{auth: authUser, role: roleAdmin, csrf: true, projectIDParam: true},
 		g.putProjectAIConfig,
 	)
 	g.route(
@@ -1291,6 +1437,12 @@ func (g *Gateway) registerSessionAPI() {
 	)
 	g.route(
 		fiber.MethodGet,
+		"/api/scrape-targets/health",
+		routePolicy{auth: authUser, projectScope: true},
+		g.scrapeTargetsHealth,
+	)
+	g.route(
+		fiber.MethodGet,
 		"/api/scrape-targets/:id",
 		routePolicy{auth: authUser, projectScope: true},
 		g.getScrapeTarget,
@@ -1328,6 +1480,30 @@ func (g *Gateway) registerSessionAPI() {
 		"/api/issues/:id/ai-analysis",
 		routePolicy{auth: authUser, projectScope: true},
 		g.getIssueAIAnalysis,
+	)
+	g.route(
+		fiber.MethodGet,
+		"/api/issue-ai/jobs/:job_id",
+		routePolicy{auth: authUser, projectScope: true},
+		g.getIssueAIJob,
+	)
+	g.route(
+		fiber.MethodGet,
+		"/api/issue-ai/jobs/:job_id/attempts",
+		routePolicy{auth: authUser, projectScope: true},
+		g.getIssueAIAttempts,
+	)
+	g.route(
+		fiber.MethodGet,
+		"/api/issue-ai/jobs/:job_id/attempts/:seq/invocation",
+		routePolicy{auth: authUser, projectScope: true},
+		g.getIssueAIInvocation,
+	)
+	g.route(
+		fiber.MethodGet,
+		"/api/issue-ai/jobs/:job_id/context",
+		routePolicy{auth: authUser, projectScope: true},
+		g.getIssueAIContext,
 	)
 	g.route(
 		fiber.MethodPost,
@@ -1597,5 +1773,45 @@ func currentSubject(c fiber.Ctx) account.AccessSubject {
 	return account.AccessSubject{
 		UserID:     u.ID,
 		GlobalRole: u.Role,
+	}
+}
+
+type IssueAIRuntime interface {
+	Close(context.Context) error
+	CancelInFlight()
+	Wake()
+}
+
+func (g *Gateway) Querier() query.ProjectQuerier { return g.querier }
+func (g *Gateway) InstanceID() string            { return g.instanceID }
+
+func (g *Gateway) AttachIssueAIRuntime(rt IssueAIRuntime) error {
+	g.issueRuntimeMu.Lock()
+	defer g.issueRuntimeMu.Unlock()
+	if rt == nil {
+		return errors.New("issue AI runtime is required")
+	}
+	if g.issueRuntime != nil {
+		return errors.New("issue AI runtime already attached")
+	}
+	g.issueRuntime = rt
+	return nil
+}
+
+func (g *Gateway) issueAIRuntime() IssueAIRuntime {
+	g.issueRuntimeMu.Lock()
+	defer g.issueRuntimeMu.Unlock()
+	return g.issueRuntime
+}
+
+func (g *Gateway) wakeIssueAIRuntime() {
+	if rt := g.issueAIRuntime(); rt != nil {
+		rt.Wake()
+	}
+}
+
+func (g *Gateway) notifyGlobalAIDisabled() {
+	if rt := g.issueAIRuntime(); rt != nil {
+		rt.CancelInFlight()
 	}
 }

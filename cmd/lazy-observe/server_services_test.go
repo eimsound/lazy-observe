@@ -37,6 +37,9 @@ func TestRetentionJanitorErrorReceiptsUsesEffectiveReceiptRetention(t *testing.T
 			cfg := appconfig.Defaults()
 			tc.mutate(&cfg)
 			retentionJanitor := buildRetentionJanitor(cfg, logger, &serverMetadata{})
+			if got, ok := retentionJanitor.Retention("issue_ai_jobs"); !ok || got != cfg.Retention.Logs.Value() {
+				t.Fatalf("issue_ai_jobs retention=%v registered=%v", got, ok)
+			}
 			got, ok := retentionJanitor.Retention("error_receipts")
 			if !ok || got != tc.expected {
 				t.Fatalf("error_receipts retention=%v registered=%v want %v", got, ok, tc.expected)

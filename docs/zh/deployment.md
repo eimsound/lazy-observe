@@ -159,8 +159,12 @@ cp config.example.yaml config.yaml
 | `security.trusted_proxies` | `[]` | 可信反向代理 IP 或 CIDR 列表，用于读取 `X-Forwarded-For` 计算客户端限流 IP |
 | `security.secret_key_file` | 空 | 平台 AES-256-GCM 密钥文件路径；留空使用 `<data_dir>/secret.key` |
 | `security.admin_password_file` | 空 | 运维托管的首次 `admin` 密码文件路径 |
-| `security.outbound_allowlist` | `[]` | 从出站 SSRF 内网/回环拦截中显式豁免的 CIDR、主机名或 `host:port` 列表，作用于抓取目标、通知渠道（含项目内 `member` 管理与测试的渠道）和 AI 端点；链路本地地址与云元数据地址始终拦截 |
+| `security.outbound_allowlist` | `[]` | 从出站 SSRF 非公网地址拦截（回环、RFC 1918 / ULA 内网、CGNAT、NAT64、废弃 IPv4 兼容 `::/96`、废弃站点本地 `fec0::/10`、6to4 `2002::/16`、Teredo `2001::/32`、组播与保留网段）中显式豁免的 CIDR、主机名或 `host:port` 列表，作用于抓取目标（保存时校验，并在抓取建连时经进程内受鉴权回环出站代理强制执行）、通知渠道（含项目内 `member` 管理与测试的渠道）和 AI 端点；链路本地地址（`169.254.0.0/16`、`fe80::/10` 以及链路本地组播 `224.0.0.0/24`、`ff02::/16`）与云元数据地址（`169.254.169.254`、Azure WireServer `168.63.129.16`、`100.100.100.200`、`fd00:ec2::254`、GCP IPv6 `fd20:ce::254`、NAT64 `64:ff9b::/96` 或 `::/96` 中嵌入的对应 IPv4 地址以及元数据主机名）始终拦截。含 IPv6 zone 标识的条目（如 `fc00::1%eth0` 或 `[::1%lo]:9100`）会在配置校验阶段被拒绝 |
 | `ai.pricing_file` | 空 | 可选静态 LLM Token 定价覆写文件路径 |
+| `ai.agent.mode` | `auto` | 网关根据实际拓扑选择执行方式。可显式指定 `embedded` 或 `external` |
+| `ai.agent.concurrency` | `1` | 每个 Agent 的并发数，范围 1–64。SQLite 上限为 8 |
+| `ai.agent.lease_duration` | `30s` | 平台下发的租约时长，最短 1ms |
+| `ai.agent.lease_renew_interval` | `10s` | 正数，实际续租间隔不超过租约时长的三分之一 |
 
 ### 首次管理员密码
 
@@ -180,7 +184,7 @@ lazy-observe admin reset-password --username operator --password-file /run/secre
 
 命令默认重置 `admin`，通过 `--username` 可指定其他账号。只有目标为 `admin` 且未配置 `security.admin_password_file` 时，才允许使用自动生成密码模式。该模式会把新密码以 `0600` 权限写入 `<data_dir>/initial-admin-password`，终端只打印路径，并给账号打上 `must_change_password` 标记。若目标文件已存在，命令会先输出 `replacing existing <path>` 再覆盖，不显示原文件内容。
 
-其他所有账号，以及配置了 `security.admin_password_file` 的部署（涵盖全部 HA 部署），都必须传入 `--password-file`；命令会拒绝生成随机密码，避免改写部署方托管的文件。`--password-file` 遵循与 `security.admin_password_file` 相同的规则：忽略首尾空白、至少 8 个字符、不强制下次登录改密。命令直连元数据数据库，吊销目标账号的全部会话；若账号不存在则返回非零退出码。开启 `redis.enabled` 时需传入相同的 `redis.*` 配置，以便同步吊销 Redis 中的会话。命令还会写入一条 `actor` 为 `cli` 的 `auth.password_reset` 审计事件。
+其他所有账号，以及配置了 `security.admin_password_file` 的部署（涵盖全部 HA 部署），都必须传入 `--password-file`；命令会拒绝生成随机密码，避免改写部署方托管的文件。`--password-file` 遵循与 `security.admin_password_file` 相同的规则：忽略首尾空白、至少 8 个字符、不强制下次登录改密。命令直连元数据数据库，吊销目标账号的全部会话（即使未启用 Redis 也在下一次请求立即生效）；若账号不存在则返回非零退出码。开启 `redis.enabled` 时需传入相同的 `redis.*` 配置，以便同步吊销 Redis 中的会话并广播跨副本认证缓存失效。命令还会写入一条 `actor` 为 `cli` 的 `auth.password_reset` 审计事件。
 
 开启 `redis.enabled` 时，命令会同时清除该账号在 Redis 中的登录失败锁定计数，重置后即可登录。未启用 Redis 的单进程部署把锁定计数保存在网关内存中，CLI 无法触及；若账号正被锁定，请重启网关。
 
@@ -263,9 +267,32 @@ Helm Chart 会将单一 Secret 以只读方式挂载到 `/etc/lazy-observe-key/s
 
 ### 可选 AI 访问层
 
-AI 功能默认关闭，仅管理员可在 **系统 → AI 设置** 中配置 Provider（`openai`、`anthropic`、`deepseek` 或 `ollama`）、可选 `base_url`、模型与 API Key。Provider 配置和 API Key 存于元数据数据库，API Key 由 `security.secret_key_file` 加密且绝不返回浏览器。服务端 YAML 与 `LO_AI_*` 环境变量不提供 Provider 或 API Key 配置项，仅支持通过 `ai.pricing_file`（`LO_AI_PRICING_FILE`）配置静态 LLM Token 定价覆写。
+AI 功能默认关闭，仅管理员可通过 **系统 → AI 设置** 或 `PUT /api/ai/settings` 配置 Provider（`openai`、`anthropic`、`deepseek` 或 `ollama`）、可选 `base_url`、模型与 API Key。Provider 配置和 API Key 存于元数据数据库，API Key 由 `security.secret_key_file` 加密且绝不返回浏览器。服务端 YAML 与 `LO_AI_*` 环境变量不提供 Provider 或 API Key 配置项，可通过 `ai.pricing_file`（`LO_AI_PRICING_FILE`）配置静态 LLM Token 定价覆写。
 
-启用后，网关提供管理员连通性测试、自然语言生成与解释 MetricsQL/LogsQL，以及新 Issue 的异步分析。AI 生成的查询仍经过按项目隔离的网关执行，并受响应大小与耗时上限约束。Issue 分析采用有界的跨信号证据，不会阻塞错误上报；除非 SDK 显式开启，否则不采集 Prompt 与 Completion 原文。
+启用全局 AI 后，管理员可以测试连接，用户可以生成和解释 MetricsQL 与 LogsQL。生成的查询通过按项目隔离的网关执行，受响应大小和耗时限制。项目成员和管理员可以手工发起 Issue 分析。要自动分析未来的新 Issue，管理员还需在对应项目开启 `automatic_issue_analysis_enabled`。分析异步执行，错误摄取与告警分发无需等待模型。
+
+**发送给模型的数据。** 服务器会汇总错误事件、堆栈、关联链路与日志、发布信息和服务指标，将容量裁剪后保留的证据原样发送给配置的 AI 提供商。上下文预算只控制体积和相关性，不提供隐私脱敏。请在 SDK 或客户端配置采集与脱敏规则，决定哪些数据能到达服务器。LLM 可观测性中的提示词和回答原文采集另由 SDK 显式开启。
+
+`issue_analysis_history_retention_days` 可设为 1–365 天，默认值 `null` 继承 `retention.logs`。详见[运行历史清理](operations.md#34-issue-ai)和[接口与设置](version-matrix.md)。
+
+从源码验证时，`mise run e2e-issue-ai` 使用临时实例、真实 Victoria 存储、本地模拟模型和 Webhook，无需外部 API Key。`mise run e2e` 在全局 AI 关闭时验证核心流程。
+
+### HA 与外置 Issue AI Agent
+
+`ai.agent.mode`（`LO_AI_AGENT_MODE` 或 `--ai-agent-mode`）为 `auto` 时，`all-in-one` 和 `standalone` 运行内嵌 Agent，`ha` 使用外置 Agent。升级 HA 部署时请安排独立的 Agent。外置模式下每个网关继续维护任务、清扫过期租约，只有 Agent 执行 Issue 分析的模型请求。没有 Agent 时任务保持 `pending`，超过可领取时间 24 小时会被取消。
+
+管理员通过 `POST /api/ai/agent-tokens` 创建凭据，将仅显示一次的 `value` 写入权限为 `0600` 的文件。`loa_` 持有者能读取任意项目可领取任务的遥测上下文及 Provider API Key。限制文件和 Secret 的读取权限。禁止把明文 Token 放入命令参数或环境变量。文件只能包含一个 Token，可在末尾加一个 LF 或 CRLF。
+
+```sh
+lazy-observe agent --platform-url https://observe.example.com \
+  --token-file /run/secrets/issue-ai --name worker-east --concurrency 2
+```
+
+必填参数也可由 `LO_AI_AGENT_PLATFORM_URL`、`LO_AI_AGENT_TOKEN_FILE` 提供。平台地址不能包含用户信息、查询串或片段，客户端不跟随重定向。除回环地址外默认要求 HTTPS。仅在可信隔离网络上显式传入 `--allow-insecure-http` 才允许明文传输，连接上能看到所有凭据。
+
+`--instance-id` 默认随机生成，运行中的每个进程都必须唯一。`--name` 默认使用实例 ID。默认每 `3s` 轮询一次（`--poll-interval`），每 `30s` 发送心跳（`--heartbeat-interval`）。用 `--concurrency` 和 `--lease-renew-interval` 调整并发度和续租间隔。这些参数及明文开关对应的环境变量使用 `LO_AI_AGENT_` 前缀，参数名大写且连字符改为下划线。通过 `GET /api/ai/agents` 确认 `mode=external` 和 `alive=true`。轮换时替换文件并重启进程，确认上线后吊销旧 Token。SIGTERM 或 SIGINT 会取消在途请求。
+
+`--config` 可读取 YAML 的 `ai.agent.concurrency`、`ai.agent.lease_renew_interval`、`outbound.allowed_hosts` 列表与 `outbound.allow_private_destinations`。命令行优先于环境变量，环境变量优先于文件。外置进程独立控制出站访问。私有 Provider 优先用 `--outbound-allowed-hosts`（`LO_OUTBOUND_ALLOWED_HOSTS`）按主机和端口放行。`--allow-private-outbound`（`LO_OUTBOUND_ALLOW_PRIVATE_DESTINATIONS`）会扩大允许范围。保存设置时还要满足网关白名单。`POST /api/ai/test` 由网关发起，请用一次手工分析验证 Agent 的实际连通性。
 
 ### 告警通知中的控制台链接
 
@@ -273,7 +300,7 @@ AI 功能默认关闭，仅管理员可在 **系统 → AI 设置** 中配置 Pr
 
 各通知类型对应的链接目标如下：
 
-- **Issue 告警**（`new_issue`、`regression`）：`<external_url>/issues/<id>?project=<slug>`
+- **Issue 告警**（`new_issue`、`regression`、`issue_ai_analysis`）：`<external_url>/issues/<id>?project=<slug>`
 - **规则告警**：单条告警指向 `<external_url>/alerts?fingerprint=<fp>&project=<slug>`；聚合多条告警指向 `<external_url>/alerts?project=<slug>&rule=<rule>`
 - **告警风暴**：`<external_url>/alerts?project=<slug>&status=firing`
 - **错误率突增**（`error_rate_spike`）：`<external_url>/issues?project=<slug>`
@@ -284,14 +311,15 @@ AI 功能默认关闭，仅管理员可在 **系统 → AI 设置** 中配置 Pr
 - **飞书（Feishu）**：卡片底部主按钮（`View in lazy-observe`）。
 - **钉钉（DingTalk）与企业微信（WeCom）**：Markdown 链接 `[View in lazy-observe](...)`。
 - **Slack**：`mrkdwn` 链接 `<url|View in lazy-observe>`。
-- **邮件（`smtp`）**：正文首行显示 `View in lazy-observe: <url>`，随后附 JSON 载荷。
+- **邮件（`smtp`）**：正文首行显示 `View in lazy-observe: <url>`，随后附 JSON 载荷。`issue_ai_analysis` 邮件仅在链接后附一行摘要。
 - **Webhook**：JSON 载荷附带可选字段 `url` 与 `alerts[].url`。
 
 IM 消息（飞书、钉钉、企业微信、Slack）保持精简。聚合通知只展示 1 条代表告警并附 `(+N more)`。代表告警按级别从高到低（`critical`/`fatal`、`error`、`warning`、`info`）、持续时间最久、指纹最小依次选出；其余告警通过控制台链接查看。
 
 - 规则配置了 `annotations.summary` 时，渲染后的摘要直接作为标题，如 `[FIRING][CRITICAL] prod / node-1 磁盘使用率 95% (+11 more)` 或 `[RESOLVED] prod / node-1 磁盘使用率 95%`，正文不再列出标签。
 - 未配置摘要时，标题回退为规则名，如 `[FIRING][WARNING] prod / DiskFull (+11 more)`，正文为代表告警的一行 `k=v` 标签；已体现在标题里的标签（`alertname`、`project`、`project_id`、`source`、`kind` 与级别）不再重复。
-- Issue 告警标题为 `new_issue: <Issue 标题>` 或 `regression: <Issue 标题>`；自动 Issue AI 分析已完成时，新 Issue 告警附一行 `AI analysis:` 摘要。
+- Issue 告警标题为 `new_issue: <Issue 标题>` 或 `regression: <Issue 标题>`。`new_issue` 告警立即发送，不等待自动 AI 分析。已有摘要时可附带摘要，回归告警不附带旧分析。
+- 在项目 AI 配置中开启 `notify_on_automatic_analysis` 后，自动分析成功时会单独发送 `issue_ai_analysis` 通知。该开关默认关闭，独立于 `new_issue` 开关。完成通知沿用项目已启用的渠道、静默、抑制与限流规则，不参与告警风暴合并。即时消息和邮件正文仅含 `AI analysis: <ai_summary>` 与已配置的控制台链接。Webhook 在 `alerts[].annotations.ai_summary` 中提供摘要。
 - 飞书卡片头按状态着色：恢复为绿色，`critical`、`error` 与告警风暴为红色，`warning` 为橙色，`info` 为蓝色。
 
 打开链接时，浏览器标签页会切换到链接所指项目；项目不存在或无权访问时，控制台显示错误页，不会展示其他项目的数据。
@@ -337,7 +365,7 @@ Jaeger API 没有单次请求开关。对接外部 VictoriaTraces 时，链路�
 
 VictoriaLogs 与 VictoriaTraces 请求沿用官方文档定义的单节点路径，网关会在读写两侧把客户端传入的 `AccountID`/`ProjectID` 请求头替换为鉴权后的项目租户标识。
 
-Standalone 模式下，指标、日志与链路的保留周期由外部存储自行管理，`retention.metrics`、`retention.logs`、`retention.traces` 只作用于内嵌存储，此时会被忽略；平台保留策略继续负责清理会话回放、Source Map、告警事件、性能剖析与已关闭 Issue。网关还会按 `error_inbox.receipt_retention`（默认继承 `retention.logs`）清理已完成的错误回执，请将其设为与外部 VictoriaLogs `-retentionPeriod` 相同的值，使错误去重窗口与原始错误事件的可查询时长一致。启动日志会以告警形式打印实际生效值。
+Standalone 模式下，指标、日志与链路的保留周期由外部存储自行管理，`retention.metrics`、`retention.logs`、`retention.traces` 不会更改外部存储配置。`retention.logs` 仍是 Issue AI 历史的默认保留期。平台保留策略继续负责清理会话回放、Source Map、告警事件、性能剖析与已关闭 Issue。网关还会按 `error_inbox.receipt_retention`（默认继承 `retention.logs`）清理已完成的错误回执，请将其设为与外部 VictoriaLogs `-retentionPeriod` 相同的值，使错误去重窗口与原始错误事件的可查询时长一致。启动日志会以告警形式打印实际生效值。
 
 ## 查询 API、MCP 与 Grafana
 
@@ -353,8 +381,9 @@ Standalone 模式下，指标、日志与链路的保留周期由外部存储自
 可在 **账户设置 → 个人 API Token**（右上角用户菜单，`/account`）中创建用户 API Token，明文仅展示一次；对应的 HTTP 接口为 `POST /api/auth/tokens`（需携带会话 Cookie 与 `X-CSRF-Token` 双重提交头）：
 
 - 可选传入 `project_scope: "selected_projects"` 与 `project_ids`，将 Token 限制到当前可访问的项目子集。生效范围始终取用户当前可访问项目与 `project_ids` 的交集，所绑项目全部删除时严格降为 0 个项目（fail-closed）。
-- 用户 API Token 继承签发用户的全局角色及目标项目中的有效角色。但 `selected_projects` 作用域的 `lou_` Token 即使由全局 `admin` 签发，在全局管理员端点（`/api/users*`、`/api/audit`、`/api/ai/settings`、`POST /api/ai/test`、`POST /api/projects`、`/api/system/error-inbox` 与 `/metrics`）上也会被拒绝（返回 `403 project_forbidden`）。
-- 通知渠道（`/api/channels*`）按项目隔离，允许项目内 `member` 与全局 `admin` 管理及测试。若需允许渠道或测试发送触达内网地址，仍须由实例级 `security.outbound_allowlist` 显式放行，回环、内网、链路本地与云元数据地址默认拦截。
+- 用户 API Token 继承签发用户的全局角色及目标项目中的有效角色。但 `selected_projects` 作用域的 `lou_` Token 即使由全局 `admin` 签发，在全局管理员端点（`/api/users*`、`/api/audit`、`/api/ai/settings`、`/api/ai/agent-tokens*`、`/api/ai/agents`、`POST /api/ai/test`、`POST /api/projects`、`/api/system/error-inbox` 与 `/metrics`）上也会被拒绝（返回 `403 project_forbidden`）。
+- 通知渠道（`/api/channels*`）按项目隔离，允许项目内 `member` 与全局 `admin` 管理及测试。若需允许渠道或测试发送触达非公网地址，仍须由实例级 `security.outbound_allowlist` 显式放行，回环、内网、废弃 IPv4 兼容（`::/96`）、废弃站点本地（`fec0::/10`）、6to4（`2002::/16`）与 Teredo（`2001::/32`）地址默认拦截，链路本地与云元数据地址（含 Azure WireServer `168.63.129.16`、GCP IPv6 `fd20:ce::254` 以及 NAT64 `64:ff9b::/96` / `::/96` 中嵌入的对应 IPv4 地址）以及回环上的平台端口始终拦截。
+- 受管 `vmagent` 抓取目标（`/api/scrape-targets*`，在 `scrape.mode` 为 `auto` 时的 `all-in-one`、配置了 `storage.metrics.ingest_url` 的 `standalone` 以及 `ha` 模式下启用）在保存时与建连时双重执行 `security.outbound_allowlist` 策略。尚未可解析的主机名（例如稍后创建的 Kubernetes Service）仍允许保存；实际抓取时，每条任务的 HTTP 与 HTTPS（`CONNECT`）请求都会经由进程内仅监听回环的转发代理（`127.0.0.1:<随机端口>`），使用每次启动随机生成的密码配合按任务生成的归属用户名鉴权（仅写入 `0600` 权限的 `<data_dir>/scrape/scrape.yml`，不进日志）。每条经代理的任务均开启 `disable_keepalive: true`，使每条连接或隧道只服务单次抓取（以每次 HTTPS 抓取一次 TLS 握手换取可控的连接生命周期与及时槽位释放）。代理单次解析 DNS、逐一校验所有解析出的 IP，并在覆盖解析与所有已解析地址的单次超时预算下直连已校验 IP 以防 DNS 重绑定。链路本地地址（`169.254.0.0/16`、`fe80::/10` 以及链路本地组播 `224.0.0.0/24`、`ff02::/16`）与云元数据地址（`169.254.169.254`、Azure WireServer `168.63.129.16`、`100.100.100.200`、`fd00:ec2::254`、GCP IPv6 `fd20:ce::254`、NAT64 `64:ff9b::/96` 或 `::/96` 中嵌入的对应 IPv4 地址以及元数据主机名）在所有出站功能中始终拦截；非公网网段（回环、内网、CGNAT、NAT64、废弃 IPv4 兼容 `::/96`、废弃站点本地 `fec0::/10`、6to4 `2002::/16`、Teredo `2001::/32`）除非显式加入白名单否则一律拦截。回环上的平台端口在**所有出站功能**（抓取目标、通知渠道与 AI 端点）中均始终拦截，即使已放行 `127.0.0.1` 或 `::1` 也不例外，涵盖网关监听端口、已启用的 OTLP/gRPC 端口、内部回环端口、内嵌 Victoria/`vmagent` 端口（含 `process.component_port_offset` 偏移）、抓取代理随机端口以及外部 VictoriaMetrics/VictoriaLogs/VictoriaTraces 存储 URL 的非标准端口（抓取目标保存校验还会跨主机拦截上述平台端口）。而 VictoriaMetrics/VictoriaLogs/VictoriaTraces 存储 URL 的精确 `host:port` 拦截（含标准 `80`/`443` 端口）**仅作用于抓取目标**（不影响共享同一 `80`/`443` 入口的通知渠道或 AI 端点）；外部 PostgreSQL、Redis/Valkey 与 S3 不在该清单内（若位于非公网网段仍默认受 SSRF 策略拦截，除非显式放行），且位于标准 `80`/`443` 端口的信号存储仅按配置主机名匹配，若经由白名单显式放行的其他别名或裸 IP 访问同一入口则不在此匹配范围内。代理强制执行并发上限：全局 `400`、单项目 `100`、单目标 `2`，超限时返回 `503 Service Unavailable`。进入代理处理器的每类拒绝（`unauthorized`、`policy`、`invalid_target`、`capacity_global`、`capacity_project`、`capacity_target`）均按原因分类独立限频记录告警日志并累加 `/metrics` 上的 `lazy_observe_scrape_egress_blocked_total{reason=...}`（在进入代理处理器前即被 HTTP 解析器以 `400` 拒绝的畸形请求既不记录日志也不计入指标）；被策略拦截或触发并发上限的目标在 `GET /api/scrape-targets/:id/health` 上显示为 `down`，并在执行抓取的节点上返回脱敏后的 `last_error`（后续出现任意非策略结果即清除；代理停止服务时返回代理不可用提示）。抓取目标 URL（含原始值及百分号解码后的路径、主机和查询参数键值）与自定义标签在保存时均拒绝 VictoriaMetrics 的 `%{...}` 环境变量占位符语法（返回 `400`），在配置渲染阶段也会跳过或丢弃含该语法的既有记录；同时受管 `vmagent` 子进程仅继承最小环境变量白名单（按需透传 `PATH`、`TZ`、`SSL_CERT_FILE`、`SSL_CERT_DIR`、`TMPDIR`、`GOMAXPROCS` 与 `GOMEMLIMIT`），不继承网关进程中的任何密钥或配置环境变量。由于受管 `vmagent` 不继承 `HTTP_PROXY`、`HTTPS_PROXY` 或 `NO_PROXY`，在 `standalone` 与 `ha` 部署中向外部 `storage.metrics.ingest_url` 执行 remote-write 需具备直连网络可达性，不能依赖宿主机代理环境变量。
 
 ### Prometheus 兼容查询
 
@@ -448,6 +477,21 @@ helm upgrade --install lazy-observe deploy/helm/lazy-observe \
   --set persistence.size=50Gi
 ```
 
+### 在 Helm 中启用外置 Agent
+
+默认 `standalone-ha` 下，网关 Pod 不运行内嵌 Agent，Chart 也不会自动创建外置 Agent。首次部署后，按上文创建 Token 并执行以下命令。
+
+```sh
+kubectl -n lazy-observe create secret generic issue-ai-agent \
+  --from-file=token=/run/secrets/issue-ai
+helm upgrade lazy-observe deploy/helm/lazy-observe --namespace lazy-observe \
+  --reuse-values --set aiAgent.enabled=true \
+  --set aiAgent.token.existingSecret=issue-ai-agent \
+  --set aiAgent.platformURL=https://observe.example.com
+```
+
+Agent Deployment 复用网关镜像与 digest，只读挂载 `aiAgent.token.key`（默认 `token`）。用 `aiAgent.replicas` 和 `aiAgent.concurrency` 调整容量。若省略平台 URL，Chart 依次使用 `externalURL` 和集群内 HTTP Service。使用 HTTP Service 必须显式设置 `aiAgent.allowInsecureHTTP=true`，否则 Agent 拒绝启动。若模型服务位于内网，可用 `aiAgent.outboundAllowedHosts` 为指定主机或 `host:port` 添加出站例外。
+
 ### 按 digest 固定网关镜像
 
 `image.digest` 接收镜像仓库 digest，格式为 `sha256:` 加 64 位小写十六进制字符。设置后，Chart 会渲染为 `<repository>:<tag>@<digest>`；若 `image.tag` 为空，则渲染为 `<repository>@<digest>`。实际拉取的镜像字节由 digest 而非 tag 决定；若 digest 格式非法，模板渲染直接失败，不会静默回退到可变 tag：
@@ -509,7 +553,7 @@ meta:
   migration_lock_timeout: 60s
 ```
 
-面对空库时，服务端会通过内置的单一 PostgreSQL 基线建表。请为 lazy-observe 分配独立数据库与账号。部署多个应用副本时，还必须配合 Redis 提供共享会话与限流。遥测摄取限流（`ingest_rate_limit` 与内置端点反滥用配额）始终在各副本进程内执行、不访问 Redis，单个项目的有效上限随副本数增长；如需严格的全局摄取配额，请在反向代理、Ingress 或负载均衡器上实施。Issue 批次在缓冲期间保留在各进程内存，落库时在 PostgreSQL 中原子合并。
+面对空库时，服务端会通过内置的单一 PostgreSQL 基线建表。请为 lazy-observe 分配独立数据库与账号。部署多个应用副本时，还必须配合 Redis 提供共享会话、跨副本认证缓存失效与限流。Redis 故障期间，各副本对正常断连立即感知、对静默 TCP 黑洞在约 5–6 秒内感知（1 秒健康检查周期叠加 Redis 客户端默认 3 秒 `ReadTimeout` / 5 秒 `DialTimeout`），随后清空本地用户认证缓存并绕过缓存：`lou_` 用户 API 令牌与项目访问校验会直查 PostgreSQL，而基于会话认证的请求会返回 HTTP `503`（HA 模式下会话保存在 Redis 中）。若仅写入副本与 Redis 失联而其他副本仍连接正常，15 秒本地缓存 TTL 仅约束存储在 PostgreSQL 中的变更（API 令牌吊销、角色与成员调整、用户或项目删除）在失效通知无法送达时的过期上界；凡必须写 Redis 的操作（登出、单条会话吊销以及修改密码中的会话吊销步骤）会在长时间阻塞后（默认客户端配置下可能超过一分钟）返回 HTTP `503` 失败，会话在其他副本上会持续有效直到自然过期或重试成功——运维人员必须重试，切勿假设 15 秒后会话就会失效。遥测摄取限流（`ingest_rate_limit` 与内置端点反滥用配额）始终在各副本进程内执行、不访问 Redis，单个项目的有效上限随副本数增长；如需严格的全局摄取配额，请在反向代理、Ingress 或负载均衡器上实施。Issue 批次在缓冲期间保留在各进程内存，落库时在 PostgreSQL 中原子合并。
 
 启动路径通过 PostgreSQL 咨询锁、有界等待、加锁后重读与带校验和的基线标记来协调建表。出现锁超时、连接中断、解锁失败、校验和漂移或建表失败时，实例会在就绪前中止启动。这套机制确保多副本首次并发启动安全，但不承担跨版本数据库升级。
 

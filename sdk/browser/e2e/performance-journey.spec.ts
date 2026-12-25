@@ -8,7 +8,8 @@ const password = requiredEnv("LO_E2E_ADMIN_PASSWORD");
 interface EndpointStat {
   service: string;
   method: string;
-  route: string;
+  route: string | null;
+  route_unmatched: boolean;
   p95: number;
   error_rate: number;
 }

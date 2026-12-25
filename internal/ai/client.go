@@ -155,30 +155,20 @@ func New(cfg Config) (Client, error) {
 		streamClient:      streamClient,
 		streamIdleTimeout: streamIdle,
 	}
-	switch cfg.Provider {
-	case "openai":
-		if b.baseURL == "" {
-			b.baseURL = "https://api.openai.com"
-		}
-		b.protocol = protocolOpenAI
-	case "deepseek":
-		// DeepSeek exposes an OpenAI-compatible chat completions API.
-		if b.baseURL == "" {
-			b.baseURL = "https://api.deepseek.com"
-		}
-		b.protocol = protocolOpenAI
-	case "anthropic":
-		if b.baseURL == "" {
-			b.baseURL = "https://api.anthropic.com"
-		}
-		b.protocol = protocolAnthropic
-	case "ollama":
-		if b.baseURL == "" {
-			b.baseURL = "http://127.0.0.1:11434"
-		}
-		b.protocol = protocolOllama
-	default:
+	wire, ok := ProviderProtocol(cfg.Provider)
+	if !ok {
 		return nil, fmt.Errorf("unsupported AI provider %q", cfg.Provider)
+	}
+	if b.baseURL == "" {
+		b.baseURL = DefaultProviderBaseURL(cfg.Provider)
+	}
+	switch wire {
+	case ProtocolOpenAICompatible:
+		b.protocol = protocolOpenAI
+	case ProtocolAnthropic:
+		b.protocol = protocolAnthropic
+	case ProtocolOllama:
+		b.protocol = protocolOllama
 	}
 	return b, nil
 }

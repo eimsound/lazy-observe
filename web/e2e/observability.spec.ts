@@ -421,6 +421,127 @@ test("问题：打开 Issue 并检查堆栈与关联入口", async ({ page }) =>
   await expect(page.getByRole("button", { name: "原始 JSON" })).toBeVisible();
 });
 
+test("问题：首次生成分析遇到客户端错误时提示失败并允许重试", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("lo-mock-ai-settings", JSON.stringify({ enabled: true, provider: "ollama", model: "demo" }));
+  });
+  await openFeature(page, "/issues");
+  await page.locator("main ul li button").first().click();
+  const generate = page.getByRole("button", { name: "AI 分析", exact: true });
+  await expect(generate).toBeEnabled();
+  await page.evaluate(() => {
+    crypto.randomUUID = () => { throw new TypeError("private client detail"); };
+  });
+  await generate.click();
+  await expect(page.getByText("生成分析失败", { exact: true })).toBeVisible();
+  await expect(generate).toBeEnabled();
+});
+
+test("问题：异步生成 AI 分析，刷新时保留现有结论", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("lo-mock-ai-settings", JSON.stringify({ enabled: true, provider: "ollama", model: "demo" }));
+  });
+  await openFeature(page, "/issues");
+  await page.locator("main ul li button").first().click();
+  await page.getByRole("button", { name: "AI 分析", exact: true }).click();
+  await expect(page.getByText("正在分析…", { exact: true })).toBeVisible();
+  const summary = page.getByText("概述", { exact: true }).locator("..").locator("p");
+  await expect(summary).toBeVisible();
+  const previous = await summary.innerText();
+  const refresh = page.getByRole("button", { name: "刷新", exact: true });
+  await refresh.click();
+  await expect(page.getByText("正在分析…", { exact: true })).toBeVisible();
+  await expect(refresh).toBeDisabled();
+  await expect(summary).toHaveText(previous);
+  await expect(refresh).toBeEnabled();
+  await expect(summary).toBeVisible();
+  await page.evaluate(() => {
+    crypto.randomUUID = () => { throw new TypeError("private client detail"); };
+  });
+  await refresh.click();
+  await expect(page.getByRole("alert").filter({ hasText: "生成分析失败" })).toBeVisible();
+  await expect(summary).toHaveText(previous);
+});
+
+async function generateIssueAnalysis(page: Page, scenario: string) {
+  await page.addInitScript((value) => {
+    localStorage.setItem("lo-mock-ai-settings", JSON.stringify({ enabled: true, provider: "deepseek", model: "deepseek-chat" }));
+    localStorage.setItem("lo-mock-issue-ai-scenario", value);
+  }, scenario);
+  await openFeature(page, "/issues");
+  await page.locator("main ul li button").first().click();
+  await page.getByRole("button", { name: "AI 分析", exact: true }).click();
+}
+
+test("问题：按需查看已发布分析的思考、用量、调用记录与上下文", async ({ page }) => {
+  await generateIssueAnalysis(page, "");
+  const diagnostics = page.getByRole("button", { name: "分析诊断" });
+  await expect(diagnostics).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("tablist", { includeHidden: true })).toHaveCount(0);
+  await diagnostics.click();
+  const attempts = page.getByRole("tabpanel", { name: "尝试与诊断" });
+  await expect(attempts).toContainText("deepseek-chat");
+  await expect(attempts).toContainText("openai_compatible");
+  await expect(attempts).toContainText("reasoning_effort");
+  await expect(attempts).toContainText("high");
+  await expect(attempts.getByText("缓存创建").locator("..").locator("dd")).toHaveText("—");
+  await expect(attempts.getByText("缓存读取").locator("..").locator("dd")).toHaveText("0");
+  await expect(attempts).not.toContainText(/\$|claim_epoch|claim_owner/);
+  const reasoning = attempts.getByText(/The renderRow stack frame/);
+  await expect(reasoning).toBeHidden();
+  await attempts.getByText("思考过程", { exact: true }).click();
+  await expect(reasoning).toBeVisible();
+  await attempts.getByText("原始用量").click();
+  await expect(attempts).toContainText('{ "prompt_tokens": 128, "completion_tokens": 64 }');
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await attempts.getByRole("button", { name: "查看调用记录" }).click();
+  const sheet = page.getByRole("dialog");
+  await expect(sheet).toContainText("You are an SRE investigating application errors");
+  await expect(sheet).toContainText("CheckoutForm.tsx: renderRow failed to read map");
+  await expect(sheet).toContainText("https://api.deepseek.com");
+  await expect(sheet).toContainText("max_output_tokens");
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await expect(attempts.getByRole("button", { name: "查看调用记录" })).toBeFocused();
+  await page.getByRole("tab", { name: "上下文与省略清单" }).click();
+  const context = page.getByRole("tabpanel", { name: "上下文与省略清单" });
+  await expect(context.getByRole("table")).toContainText("older_occurrences");
+  await expect(context.getByRole("table")).toContainText("budget_exhausted");
+  await expect(context.getByRole("table")).toContainText("trace_and_logs");
+  await expect(context).toContainText("nul_bytes_removed");
+  await context.getByText("上下文原文").click();
+  await expect(context.getByText(/<untrusted_telemetry>/)).toBeVisible();
+});
+
+test("问题：排队等待 Agent 时上下文尚不可用", async ({ page }) => {
+  await generateIssueAnalysis(page, "waiting_for_agent");
+  await expect(page.getByText("等待 Agent（最近 90 秒未收到 Agent 心跳）")).toBeVisible();
+  await page.getByRole("button", { name: "本次运行诊断" }).click();
+  await page.getByRole("tab", { name: "上下文与省略清单" }).click();
+  await expect(page.getByText("上下文快照尚未生成或已过期")).toBeVisible();
+});
+
+test("问题：Agent 不可用时显示 24 小时取消原因", async ({ page }) => {
+  await generateIssueAnalysis(page, "agent_unavailable");
+  await expect(page.getByText("24 小时内未被执行（没有可用 Agent 或排队过长）", { exact: true })).toBeVisible();
+});
+
+test("问题：接管重试失败后保留已发布结论，两次运行可分别诊断", async ({ page }) => {
+  await generateIssueAnalysis(page, "failed_refresh");
+  const summary = page.getByText("概述", { exact: true }).locator("..").locator("p");
+  const previous = await summary.innerText();
+  await page.getByRole("button", { name: "刷新", exact: true }).click();
+  await expect(page.getByText("输出不符合分析格式", { exact: true })).toBeVisible();
+  await expect(summary).toHaveText(previous);
+  await page.getByRole("button", { name: "本次运行诊断" }).click();
+  await expect(page.getByText("租约丢失（已接管）")).toBeVisible();
+  await expect(page.getByText("下次重试")).toBeVisible();
+  await expect(page.getByText("Missing summary")).toBeVisible();
+  await page.getByRole("button", { name: "分析诊断" }).click();
+  await expect(page.getByText("思考过程")).toBeVisible();
+  await expect(summary).toHaveText(previous);
+});
+
 test("回放：筛选错误会话并加载播放器与时间轴标记", async ({ page }) => {
   await openFeature(page, "/replays");
 
@@ -441,6 +562,51 @@ test("性能：展示 Web Vitals 并切换后端端点统计", async ({ page }) 
   await page.getByRole("tab", { name: "后端接口" }).click();
   await expect(page.getByRole("columnheader", { name: "P95" })).toBeVisible();
   await expect(page.getByText("req/s").first()).toBeVisible();
+  await expect(page.getByText("未匹配路由", { exact: true })).toBeVisible();
+});
+
+test("性能到链路：未匹配路由跳转、重复检索、后退与刷新保持单层 JSON tags 且提示可访问", async ({ page }) => {
+  await openFeature(page, "/performance");
+
+  await page.getByRole("tab", { name: "后端接口" }).click();
+  const unmatchedRow = page.getByRole("link", { name: /未匹配路由.*api-gateway|api-gateway.*未匹配路由/ });
+  await expect(unmatchedRow).toBeVisible();
+
+  // HelpTip button exposes accessible explanation (including Express pre-init mount cause) without title-only span.
+  const helpButton = unmatchedRow.getByRole("button", { name: /Express/ });
+  await expect(helpButton).toBeVisible();
+  await expect(unmatchedRow.locator("[title]")).toHaveCount(0);
+
+  await unmatchedRow.click();
+  await expect(page).toHaveURL(/\/traces\?/);
+  const tagsInput = page.locator("#trace-tags");
+  await expect(tagsInput).toHaveValue('{"span.kind":"server"}');
+  await expect(tagsInput).toHaveAttribute(
+    "placeholder",
+    '例如：{"error":"true","http.response.status_code":"500"}',
+  );
+  await expect(page.getByText(/\d+ 条链路/)).toBeVisible();
+
+  // Re-submitting search must keep tags unchanged (not double-encoded) and succeed.
+  const searchButton = page.getByRole("button", { name: "检索" });
+  await searchButton.click();
+  await expect(tagsInput).toHaveValue('{"span.kind":"server"}');
+  await expect(page.getByText(/\d+ 条链路/)).toBeVisible();
+
+  // Second search press still preserves exact JSON string.
+  await searchButton.click();
+  await expect(tagsInput).toHaveValue('{"span.kind":"server"}');
+  await expect(page.getByText(/\d+ 条链路/)).toBeVisible();
+
+  // Browser Back and reload both preserve the exact JSON tags string.
+  await page.goBack();
+  await expect(page).toHaveURL(/\/traces\?/);
+  await expect(tagsInput).toHaveValue('{"span.kind":"server"}');
+  await expect(page.getByText(/\d+ 条链路/)).toBeVisible();
+
+  await page.reload();
+  await expect(tagsInput).toHaveValue('{"span.kind":"server"}');
+  await expect(page.getByText(/\d+ 条链路/)).toBeVisible();
 });
 
 test("持续剖析：渲染火焰图、搜索函数并打开剖析记录", async ({ page }) => {

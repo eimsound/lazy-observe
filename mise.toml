@@ -7,16 +7,16 @@ min_version = "2026.10.13"
 # 任务/命令真正用到时才装，所以每个 CI job 仍然只装自己那份。
 [tools]
 go = "1.27.5"
-node = "26.15.0"
+node = "26.15.1"
 pnpm = "12.29.0"
 jq = "1.8.2"
 # 显式使用 aqua:rhysd/actionlint 后端，消除 mise 短名注册表对 actionlint 的 deprecated 警告并保持上游 MIT 仓库不变。
 "aqua:rhysd/actionlint" = "1.7.12"
 rg = "16.0.0"
-air = "1.67.5"
+air = "1.68.0"
 "go:github.com/golangci/golines" = "0.16.1"
 # uv：check-embedded-artifact.sh、check-release-smoke.sh、e2e-multi-replica.sh 与 sdk-python 任务的受管 Python（scripts/lib/uv-python.sh）。
-uv = { version = "0.13.14", lazy = true }
+uv = { version = "0.14.0", lazy = true }
 golangci-lint = { version = "2.16.0", lazy = true }
 helm = { version = "4.3.3", lazy = true }
 goreleaser = { version = "2.20.6", lazy = true }
@@ -249,6 +249,17 @@ rm -f "$output/query.json" "$output/scale.json"
 LO_E2E_PERF_GATES=1 LO_PERF_OUTPUT_DIR="$output" \
 LO_E2E_BINARY="$binary_path" LO_E2E_STORAGE_BIN_DIR="$storage_path" \
   bash scripts/e2e-multi-replica.sh
+'''
+
+[tasks.e2e-issue-ai]
+description = "Run the embedded durable Issue AI journey with a local provider"
+depends = ["build", "storage-bins"]
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+BINARY=${BINARY:-bin/lazy-observe} \
+STORAGE_BIN_DIR=${STORAGE_BIN_DIR:-$PWD/.cache/storage-bin} \
+  bash scripts/e2e-issue-ai.sh
 '''
 
 [tasks.helm-lint]
@@ -545,7 +556,7 @@ depends = ["build", "storage-bins"]
 run = "bash scripts/e2e-web-real.sh"
 
 [tasks.test-meta-pg]
-description = "Run PostgreSQL metadata tests against the current baseline"
+description = "Run PostgreSQL metadata and Issue AI tests against the current baseline"
 # embedded-postgres v2 从 GitHub（theseus-rs/postgresql-binaries）下载固定的 Postgres 18.6.1 发行包，
 # 放在缓存目录；默认路径保持稳定，避免每次运行都重新下载；CI 用 actions/cache 缓存同一目录。
 # 命中缓存时不会有任何下载，设置 LO_TEST_PG_CACHE 到别处即换一个缓存目录。
@@ -557,6 +568,7 @@ set -euo pipefail
 if [[ -d internal/meta/migrations/postgres ]]; then
   export LO_TEST_PG_CACHE=${LO_TEST_PG_CACHE:-$HOME/.cache/embedded-postgres}
   LO_TEST_PG=1 CGO_ENABLED=0 go test ./internal/meta -count=1
+  LO_TEST_PG=1 CGO_ENABLED=0 go test ./internal/issueai/... -count=1
 else
   printf 'Skipping PostgreSQL tests: internal/meta/migrations/postgres does not exist.\n'
 fi

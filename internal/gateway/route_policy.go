@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"crypto/subtle"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ const (
 	bearerNone bearerKind = iota
 	bearerUserToken
 	bearerUploadToken
+	bearerAgentToken
 	bearerProjectToken
 	bearerOther
 )
@@ -42,6 +44,8 @@ func classifyBearer(c fiber.Ctx) bearerCred {
 		return bearerCred{kind: bearerUserToken, token: token}
 	case strings.HasPrefix(token, meta.SourceMapUploadTokenPrefix):
 		return bearerCred{kind: bearerUploadToken, token: token}
+	case strings.HasPrefix(token, meta.AIAgentTokenPrefix):
+		return bearerCred{kind: bearerAgentToken, token: token}
 	case strings.HasPrefix(token, "lo_"):
 		return bearerCred{kind: bearerProjectToken, token: token}
 	default:
@@ -68,6 +72,7 @@ const (
 	authPublic authMode = iota
 	authProjectToken
 	authUploadToken
+	authAgentToken
 	authMetricsScrapeToken
 	authSessionOnly
 	authUser
@@ -149,8 +154,7 @@ func validateRoutePolicy(method, routePath string, p routePolicy) {
 	if p.allowWhenMustChange && !p.auth.isUserBearing() {
 		panic(fmt.Sprintf("gateway: route %s %s sets allowWhenMustChange without user auth", method, routePath))
 	}
-	if p.projectScope &&
-		(p.auth == authPublic || p.auth == authProjectToken || p.auth == authUploadToken || p.auth == authMetricsScrapeToken) {
+	if p.projectScope && !p.auth.isUserBearing() {
 		panic(fmt.Sprintf("gateway: route %s %s sets projectScope with incompatible auth mode", method, routePath))
 	}
 	if p.projectScope && p.projectIDParam {
@@ -261,16 +265,27 @@ func (g *Gateway) policyMiddleware(policy routePolicy) fiber.Handler {
 		return nil
 	}
 	return func(c fiber.Ctx) error {
+		if (policy.auth == authSessionOnly || policy.auth == authMetricsScrapeToken) &&
+			classifyBearer(c).kind == bearerAgentToken {
+			return agentOnlyToken(c)
+		}
 		switch policy.auth {
 		case authProjectToken:
 			return g.authenticateAndLimitIngest(c, policy)
+		case authAgentToken:
+			return g.agentAuth.Middleware(c)
 		case authUploadToken:
 			return g.uploadAuth.UploadMiddleware(c)
 		case authMetricsScrapeToken:
 			return g.metricsScrapeTokenMiddleware(c)
 		}
 
-		user, subject, authBySession, err := g.authenticateUser(c, policy)
+		authCtx := c.Context()
+		if g.userAuth != nil {
+			authCtx = g.userAuth.BeginRequest(authCtx)
+		}
+
+		user, subject, authBySession, err := g.authenticateUser(c, authCtx, policy)
 		if err != nil {
 			if errors.Is(err, errResponseWritten) {
 				return nil
@@ -306,7 +321,7 @@ func (g *Gateway) policyMiddleware(policy routePolicy) fiber.Handler {
 
 		switch {
 		case policy.projectScope:
-			if err := g.resolveRequestProjectAccessBySlug(c, subject); err != nil {
+			if err := g.resolveRequestProjectAccessBySlug(c, authCtx, subject); err != nil {
 				if errors.Is(err, errResponseWritten) {
 					return nil
 				}
@@ -317,7 +332,7 @@ func (g *Gateway) policyMiddleware(policy routePolicy) fiber.Handler {
 			if !ok {
 				return badRequest(c)
 			}
-			if err := g.resolveRequestProjectAccessByID(c, subject, projectID); err != nil {
+			if err := g.resolveRequestProjectAccessByID(c, authCtx, subject, projectID); err != nil {
 				if errors.Is(err, errResponseWritten) {
 					return nil
 				}
@@ -342,11 +357,12 @@ func isProjectScopedToken(subject account.AccessSubject) bool {
 
 func (g *Gateway) authenticateUser(
 	c fiber.Ctx,
+	authCtx context.Context,
 	policy routePolicy,
 ) (meta.UserInfo, account.AccessSubject, bool, error) {
 	switch policy.auth {
 	case authSessionOnly:
-		u, err := g.authenticateSessionCookie(c)
+		u, err := g.authenticateSessionCookie(c, authCtx)
 		if err != nil {
 			return meta.UserInfo{}, account.AccessSubject{}, true, err
 		}
@@ -358,7 +374,7 @@ func (g *Gateway) authenticateUser(
 		case bearerNone:
 			return meta.UserInfo{}, account.AccessSubject{}, false, unauthorized(c)
 		case bearerUserToken:
-			u, subject, err := g.authenticateScopedUserToken(c, cred.token)
+			u, subject, err := g.authenticateScopedUserToken(c, authCtx, cred.token)
 			return u, subject, false, err
 		default:
 			return meta.UserInfo{}, account.AccessSubject{}, false, rejectNonQueryBearer(c, cred)
@@ -368,10 +384,10 @@ func (g *Gateway) authenticateUser(
 		cred := classifyBearer(c)
 		switch cred.kind {
 		case bearerUserToken:
-			u, subject, err := g.authenticateScopedUserToken(c, cred.token)
+			u, subject, err := g.authenticateScopedUserToken(c, authCtx, cred.token)
 			return u, subject, false, err
 		case bearerNone:
-			u, err := g.authenticateSessionCookie(c)
+			u, err := g.authenticateSessionCookie(c, authCtx)
 			if err != nil {
 				return meta.UserInfo{}, account.AccessSubject{}, true, err
 			}
@@ -387,6 +403,7 @@ func (g *Gateway) authenticateUser(
 
 func (g *Gateway) authenticateScopedUserToken(
 	c fiber.Ctx,
+	authCtx context.Context,
 	token string,
 ) (meta.UserInfo, account.AccessSubject, error) {
 	if g.account == nil {
@@ -394,7 +411,24 @@ func (g *Gateway) authenticateScopedUserToken(
 			JSON(fiber.Map{"error": "authentication temporarily unavailable"})
 		return meta.UserInfo{}, account.AccessSubject{}, errResponseWritten
 	}
-	authTok, err := g.account.AuthenticateScopedUserToken(c.Context(), token)
+	var (
+		user    meta.UserInfo
+		subject account.AccessSubject
+		err     error
+	)
+	if g.userAuth != nil {
+		user, subject, err = g.userAuth.AuthenticateScopedUserToken(
+			authCtx,
+			token,
+			g.account.AuthenticateScopedUserToken,
+		)
+	} else {
+		var authTok account.AuthenticatedToken
+		authTok, err = g.account.AuthenticateScopedUserToken(authCtx, token)
+		if err == nil {
+			user, subject = accountUserInfo(authTok.User), authTok.Subject
+		}
+	}
 	if err != nil {
 		if account.Code(err) == account.CodeInvalidCredentials {
 			return meta.UserInfo{}, account.AccessSubject{}, unauthorized(c)
@@ -403,15 +437,39 @@ func (g *Gateway) authenticateScopedUserToken(
 			JSON(fiber.Map{"error": "authentication temporarily unavailable"})
 		return meta.UserInfo{}, account.AccessSubject{}, errResponseWritten
 	}
-	return accountUserInfo(authTok.User), authTok.Subject, nil
+	return user, subject, nil
 }
 
-func (g *Gateway) authenticateSessionCookie(c fiber.Ctx) (meta.UserInfo, error) {
+func (g *Gateway) authenticateSessionCookie(c fiber.Ctx, authCtx context.Context) (meta.UserInfo, error) {
 	token := strings.TrimSpace(c.Cookies("lo_session"))
 	if token == "" {
 		return meta.UserInfo{}, unauthorized(c)
 	}
-	u, err := g.account.AuthenticateSession(c.Context(), token)
+	var (
+		user meta.UserInfo
+		err  error
+	)
+	if g.userAuth != nil {
+		if withExpiry, ok := g.account.(sessionWithExpiryAuthenticator); ok {
+			user, err = g.userAuth.AuthenticateSession(
+				authCtx,
+				token,
+				withExpiry.AuthenticateSessionWithExpiry,
+			)
+		} else {
+			var u account.User
+			u, err = g.account.AuthenticateSession(authCtx, token)
+			if err == nil {
+				user = accountUserInfo(u)
+			}
+		}
+	} else {
+		var u account.User
+		u, err = g.account.AuthenticateSession(authCtx, token)
+		if err == nil {
+			user = accountUserInfo(u)
+		}
+	}
 	if err != nil {
 		if account.Code(err) == account.CodeUnavailable {
 			_ = c.Status(fiber.StatusServiceUnavailable).
@@ -420,7 +478,7 @@ func (g *Gateway) authenticateSessionCookie(c fiber.Ctx) (meta.UserInfo, error) 
 		}
 		return meta.UserInfo{}, unauthorized(c)
 	}
-	return accountUserInfo(u), nil
+	return user, nil
 }
 
 func (g *Gateway) checkCSRF(c fiber.Ctx) bool {
@@ -455,12 +513,29 @@ func roleSatisfies(actual string, required routeRole) bool {
 }
 
 func rejectNonQueryBearer(c fiber.Ctx, cred bearerCred) error {
-	if cred.kind == bearerUploadToken {
+	switch cred.kind {
+	case bearerAgentToken:
+		_ = agentOnlyToken(c)
+	case bearerUploadToken:
 		_ = uploadOnlyToken(c)
-		return errResponseWritten
+	default:
+		_ = ingestOnlyToken(c)
 	}
-	_ = ingestOnlyToken(c)
 	return errResponseWritten
+}
+
+func agentOnlyToken(c fiber.Ctx) error {
+	return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+		"code":  "agent_only_token",
+		"error": "agent tokens can only access the Issue AI agent port",
+	})
+}
+
+func agentTokenRequired(c fiber.Ctx) error {
+	return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+		"code":  "agent_token_required",
+		"error": "Issue AI agent port requires an agent token (loa_...); create one in AI settings",
+	})
 }
 
 // ingestOnlyToken rejects a project API token on a read route. Project tokens
@@ -499,14 +574,31 @@ func requestedProjectSlug(c fiber.Ctx) string {
 	return slug
 }
 
-func (g *Gateway) resolveRequestProjectAccessBySlug(c fiber.Ctx, subject account.AccessSubject) error {
+func (g *Gateway) resolveRequestProjectAccessBySlug(
+	c fiber.Ctx,
+	authCtx context.Context,
+	subject account.AccessSubject,
+) error {
 	if g.account == nil {
 		_ = c.Status(fiber.StatusServiceUnavailable).
 			JSON(fiber.Map{"error": "project lookup temporarily unavailable"})
 		return errResponseWritten
 	}
 	slug := requestedProjectSlug(c)
-	access, err := g.account.ResolveProjectAccessBySlug(c.Context(), subject, slug)
+	var (
+		access account.ProjectAccess
+		err    error
+	)
+	if g.userAuth != nil {
+		access, err = g.userAuth.ResolveProjectAccessBySlug(
+			authCtx,
+			subject,
+			slug,
+			g.account.ResolveProjectAccessBySlug,
+		)
+	} else {
+		access, err = g.account.ResolveProjectAccessBySlug(authCtx, subject, slug)
+	}
 	if err != nil {
 		return g.writeProjectAccessError(c, "project_slug", slug, err)
 	}
@@ -515,6 +607,7 @@ func (g *Gateway) resolveRequestProjectAccessBySlug(c fiber.Ctx, subject account
 
 func (g *Gateway) resolveRequestProjectAccessByID(
 	c fiber.Ctx,
+	authCtx context.Context,
 	subject account.AccessSubject,
 	projectID int,
 ) error {
@@ -523,7 +616,20 @@ func (g *Gateway) resolveRequestProjectAccessByID(
 			JSON(fiber.Map{"error": "project lookup temporarily unavailable"})
 		return errResponseWritten
 	}
-	access, err := g.account.ResolveProjectAccessByID(c.Context(), subject, projectID)
+	var (
+		access account.ProjectAccess
+		err    error
+	)
+	if g.userAuth != nil {
+		access, err = g.userAuth.ResolveProjectAccessByID(
+			authCtx,
+			subject,
+			projectID,
+			g.account.ResolveProjectAccessByID,
+		)
+	} else {
+		access, err = g.account.ResolveProjectAccessByID(authCtx, subject, projectID)
+	}
 	if err != nil {
 		return g.writeProjectAccessError(c, "project_id", projectID, err)
 	}

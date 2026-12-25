@@ -2,16 +2,24 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/eimsound/lazy-observe/internal/ai"
+	"github.com/eimsound/lazy-observe/internal/errortrack"
+	"github.com/eimsound/lazy-observe/internal/issueai"
 	"github.com/eimsound/lazy-observe/internal/meta"
 	"github.com/eimsound/lazy-observe/internal/outbound"
 	"github.com/eimsound/lazy-observe/internal/secret"
@@ -665,5 +673,504 @@ func TestAISettingsRejectsRetainingStoredKeyAcrossProviderOrBaseURLChange(t *tes
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("rotate key + base_url status=%d body=%s", resp.StatusCode, body)
+	}
+}
+
+func aiSettingsRequest(
+	t *testing.T,
+	gw *Gateway,
+	admin *http.Cookie,
+	payload map[string]any,
+	status int,
+) map[string]any {
+	t.Helper()
+	method := http.MethodPut
+	if payload == nil {
+		method = http.MethodGet
+	}
+	resp, body := requestJSON(t, gw, method, "/api/ai/settings", admin, payload)
+	defer resp.Body.Close()
+	var result map[string]any
+	if resp.StatusCode != status || json.Unmarshal(body, &result) != nil {
+		t.Fatalf("status=%d want=%d body=%s", resp.StatusCode, status, body)
+	}
+	return result
+}
+
+func TestAISettingsIssueAnalysisLimits(t *testing.T) {
+	_, gw, _, admin, _, key := dynamicAITestApp(t)
+	limits := []struct {
+		key      string
+		min, max int
+		initial  any
+	}{
+		{"issue_analysis_retry_count", 0, 5, 1.0},
+		{"issue_analysis_context_budget_bytes", 4096, 1048576, 24576.0},
+		{"issue_analysis_history_retention_days", 1, 365, nil},
+		{"issue_analysis_max_output_tokens", 1024, 1000000, nil},
+		{"issue_analysis_connect_timeout_seconds", 1, 60, 3.0},
+		{"issue_analysis_total_timeout_seconds", 30, 3600, 300.0},
+	}
+	fresh := aiSettingsRequest(t, gw, admin, nil, 200)
+	for _, tc := range limits {
+		if v, ok := fresh[tc.key]; !ok || v != tc.initial {
+			t.Fatalf("fresh %s = %v present=%v", tc.key, v, ok)
+		}
+	}
+	for _, enabled := range []bool{false, true} {
+		aiSettingsRequest(
+			t,
+			gw,
+			admin,
+			map[string]any{"enabled": enabled, "provider": "openai", "model": "test", "api_key": key},
+			200,
+		)
+		for _, tc := range limits {
+			for _, value := range []int{tc.min, tc.max} {
+				got := aiSettingsRequest(t, gw, admin, map[string]any{tc.key: value}, 200)
+				if got[tc.key] != float64(value) {
+					t.Fatalf("%s = %v want %d", tc.key, got[tc.key], value)
+				}
+			}
+			invalid := []any{tc.min - 1, tc.max + 1, false, "1", 1.5}
+			if tc.min > 1 {
+				invalid = append(invalid, 0)
+			}
+			if tc.initial != nil {
+				invalid = append(invalid, nil)
+			}
+			for _, v := range invalid {
+				aiSettingsRequest(t, gw, admin, map[string]any{tc.key: v}, 400)
+			}
+		}
+		got := aiSettingsRequest(t, gw, admin, map[string]any{"max_tokens": 777}, 200)
+		for _, tc := range limits {
+			if got[tc.key] != float64(tc.max) {
+				t.Fatalf("lost %s: %v", tc.key, got)
+			}
+		}
+		aiSettingsRequest(
+			t,
+			gw,
+			admin,
+			map[string]any{"issue_analysis_history_retention_days": nil, "issue_analysis_max_output_tokens": nil},
+			200,
+		)
+		got = aiSettingsRequest(t, gw, admin, nil, 200)
+		for _, tc := range limits {
+			if v, ok := got[tc.key]; tc.initial == nil && (!ok || v != nil) {
+				t.Fatal(got)
+			}
+		}
+		if got["max_tokens"] != 777.0 {
+			t.Fatal(got)
+		}
+		aiSettingsRequest(t, gw, admin, map[string]any{"max_tokens": -1}, 400)
+		for _, v := range []string{"\r", "\n", "\x00", "\t", "\x1f", "\x7f"} {
+			aiSettingsRequest(t, gw, admin, map[string]any{"api_key": key + v}, 400)
+		}
+	}
+}
+
+func TestAISettingsProviderFields(t *testing.T) {
+	_, gw, store, admin, _, _ := dynamicAITestApp(t)
+	got := aiSettingsRequest(t, gw, admin, map[string]any{"provider": " DeepSeek "}, 200)
+	defaults := map[string]any{"thinking.type": "enabled", "reasoning_effort": "high"}
+	specs, ok := got["provider_field_specs"].(map[string]any)
+	if !ok || len(specs) != 4 || len(specs["deepseek"].([]any)) != 2 || !reflect.DeepEqual(specs["openai"], []any{}) ||
+		!reflect.DeepEqual(got["provider_settings"], defaults) {
+		t.Fatal(got)
+	}
+	for _, v := range []any{nil, 1, "{}", []any{}, map[string]any{"thinking.type": "yes"}, map[string]any{"reasoning_effort": true},
+		map[string]any{"thinking.type": "disabled", "reasoning_effort": "medium"}, map[string]any{"other": "max"}} {
+		aiSettingsRequest(t, gw, admin, map[string]any{"provider_settings": v}, 400)
+	}
+	custom := map[string]any{"thinking.type": "disabled", "reasoning_effort": "max"}
+	aiSettingsRequest(t, gw, admin, map[string]any{"provider_settings": custom}, 200)
+	got = aiSettingsRequest(t, gw, admin, map[string]any{"model": "new"}, 200)
+	saved, _, err := store.GetAISettings(t.Context())
+	if err != nil || !reflect.DeepEqual(saved.ProviderSettings, custom) ||
+		!reflect.DeepEqual(got["provider_settings"], custom) {
+		t.Fatal(got, err)
+	}
+	got = aiSettingsRequest(t, gw, admin, map[string]any{"provider": "anthropic"}, 200)
+	if !reflect.DeepEqual(got["provider_settings"], map[string]any{}) {
+		t.Fatal(got)
+	}
+	aiSettingsRequest(t, gw, admin, map[string]any{"provider_settings": custom}, 400)
+	got = aiSettingsRequest(t, gw, admin, map[string]any{"provider": "deepseek"}, 200)
+	if !reflect.DeepEqual(got["provider_settings"], defaults) {
+		t.Fatal(got)
+	}
+}
+
+func TestAISettingsIssuePolicyAudit(t *testing.T) {
+	_, gw, store, admin, _, key := dynamicAITestApp(t)
+	payload := map[string]any{
+		"provider": "deepseek", "api_key": key,
+		"issue_analysis_retry_count": 0, "issue_analysis_context_budget_bytes": 5000,
+		"issue_analysis_history_retention_days": nil, "issue_analysis_max_output_tokens": nil,
+		"issue_analysis_connect_timeout_seconds": 5, "issue_analysis_total_timeout_seconds": 60,
+		"provider_settings": map[string]any{"thinking.type": "disabled"},
+	}
+	aiSettingsRequest(t, gw, admin, payload, 200)
+	events, err := store.ListAudit(t.Context(), meta.AuditListOptions{Action: "ai_settings.update"})
+	if err != nil || len(events) != 1 || !events[0].Success {
+		t.Fatal(events, err)
+	}
+	fields := strings.Split(events[0].ChangedFields, ",")
+	for name := range payload {
+		if !slices.Contains(fields, name) {
+			t.Errorf("missing %s in %v", name, fields)
+		}
+	}
+	data, err := json.Marshal(events)
+	if err != nil || bytes.Contains(data, []byte(key)) || bytes.Contains(data, []byte("thinking.type")) {
+		t.Fatal("audit contains settings values", err)
+	}
+}
+
+type disableTestStore struct {
+	*meta.Store
+	calls    atomic.Int32
+	failures int32
+	err      error
+}
+
+func (s *disableTestStore) CompareAndSwapAISettingsAndCancelIssueAIJobs(
+	ctx context.Context,
+	expected *meta.AISettings,
+	next meta.AISettings,
+	reason string,
+) (bool, meta.CancelAllIssueAIJobsResult, error) {
+	if s.calls.Add(1) <= s.failures {
+		return false, meta.CancelAllIssueAIJobsResult{}, s.err
+	}
+	return s.Store.CompareAndSwapAISettingsAndCancelIssueAIJobs(ctx, expected, next, reason)
+}
+
+type disableTestProvider struct {
+	store            *meta.Store
+	started, stopped chan struct{}
+}
+
+func (p *disableTestProvider) EnsureContextSnapshot(
+	ctx context.Context,
+	job meta.IssueAIJob,
+	owner string,
+	epoch int64,
+) (issueai.EnsureContextSnapshotResult, error) {
+	const text = "test issue"
+	result, err := p.store.SaveIssueAIContextSnapshot(ctx, meta.SaveIssueAIContextSnapshotInput{
+		JobID:      job.ID,
+		Owner:      owner,
+		ClaimEpoch: epoch,
+		Snapshot: meta.IssueAIContextSnapshotInput{
+			ContextText:      text,
+			ContextBytes:     len(text),
+			Digest:           "snapshot",
+			OmissionManifest: json.RawMessage(`{}`),
+		},
+	})
+	return issueai.EnsureContextSnapshotResult{
+		Outcome:  result.Outcome,
+		Snapshot: result.Snapshot,
+		Created:  result.Created,
+	}, err
+}
+
+func (p *disableTestProvider) Execute(ctx context.Context, _ ai.Invocation) (ai.ExecuteResult, error) {
+	close(p.started)
+	<-ctx.Done()
+	close(p.stopped)
+	return ai.ExecuteResult{}, ctx.Err()
+}
+
+func TestAISettingsDisableCAS(t *testing.T) {
+	t.Run("sqlite", func(t *testing.T) { testAISettingsDisableCAS(t, t.TempDir()+"/meta.db") })
+	if os.Getenv("LO_TEST_PG") == "1" {
+		t.Run("postgres", func(t *testing.T) { testAISettingsDisableCAS(t, startEmbeddedPostgresE2E(t)) })
+	}
+}
+
+func testAISettingsDisableCAS(t *testing.T, dbURL string) {
+	ctx := t.Context()
+	open := func() *meta.Store {
+		s, err := meta.OpenStore(ctx, dbURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		return s
+	}
+	s, peer := open(), open()
+	store := &disableTestStore{Store: s, failures: 1, err: meta.ErrIssueAIRetryableDeadlock}
+	g, admin, box := disableTestGateway(t, store)
+	provider := &disableTestProvider{store: s, started: make(chan struct{}), stopped: make(chan struct{})}
+	port, err := issueai.NewPlatformPort(
+		issueai.PlatformPortConfig{
+			Store:     s,
+			Registry:  issueai.NewMetaAgentRegistry(s),
+			Snapshots: provider,
+			Decrypt:   box.Decrypt,
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := issueai.NewAgent(issueai.AgentConfig{Port: port, InstanceID: g.InstanceID(), Executor: provider})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "test-key"
+	if g.AttachIssueAIRuntime(nil) == nil || g.AttachIssueAIRuntime(r) != nil || g.AttachIssueAIRuntime(r) == nil {
+		t.Fatal("runtime attachment")
+	}
+	put := func(body map[string]any, status int) {
+		t.Helper()
+		resp, b := requestJSON(t, g, http.MethodPut, "/api/ai/settings", admin, body)
+		if resp.StatusCode != status {
+			t.Fatal(resp.StatusCode, string(b))
+		}
+	}
+	put(
+		map[string]any{
+			"enabled":  true,
+			"provider": "openai",
+			"model":    "chat",
+			"base_url": "http://127.0.0.1:1",
+			"api_key":  key,
+		}, 200,
+	)
+	p, err := s.CreateProject(ctx, "Disable", "disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now()
+	changes, err := s.ApplyIssueDeltas(
+		ctx,
+		[]errortrack.IssueDelta{
+			{
+				ProjectID:   p.ID,
+				Fingerprint: "disable",
+				Title:       "test",
+				Level:       "error",
+				Count:       1,
+				FirstSeen:   at,
+				LastSeen:    at,
+				LastEventID: "e1",
+				AcceptedAt:  at,
+				AppliedAt:   at,
+			},
+		},
+	)
+	if err != nil || len(changes) != 1 {
+		t.Fatal(changes, err)
+	}
+	created, err := s.CreateManualIssueAIJob(
+		ctx,
+		meta.CreateManualIssueAIJobInput{
+			ProjectID:      p.ID,
+			IssueID:        changes[0].IssueID,
+			Actor:          "admin",
+			IdempotencyKey: "disable",
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Start(ctx)
+	select {
+	case <-provider.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("provider did not start")
+	}
+	check := func(status meta.IssueAIJobStatus, enabled bool, calls int32) {
+		t.Helper()
+		row, ok, err := peer.GetAISettings(ctx)
+		if err != nil || !ok || row.Enabled != enabled || (row.APIKeyCiphertext != "") != enabled ||
+			store.calls.Load() != calls {
+			t.Fatal("settings", err, store.calls.Load())
+		}
+		job, err := peer.GetIssueAIJob(ctx, created.Job.ID)
+		if err != nil || job.Status != status {
+			t.Fatal(job, err)
+		}
+	}
+	put(map[string]any{"enabled": false, "clear_api_key": true, "expected_revision": 9999}, 409)
+	check("running", true, 0)
+	select {
+	case <-provider.stopped:
+		t.Fatal("cancelled before commit")
+	default:
+	}
+	policy := meta.DefaultProjectAIConfig(p.ID)
+	policy.AutomaticIssueAnalysisEnabled = true
+	if _, err := s.UpsertProjectAIConfig(ctx, policy); err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	go func() {
+		<-start
+		_, err := peer.CreateManualIssueAIJob(
+			ctx,
+			meta.CreateManualIssueAIJobInput{
+				ProjectID:      p.ID,
+				IssueID:        created.Job.IssueID,
+				Actor:          "admin",
+				IdempotencyKey: "racing",
+			},
+		)
+		errs <- err
+	}()
+	go func() {
+		<-start
+		_, err := peer.CreateAutomaticIssueAIJob(
+			ctx,
+			meta.CreateAutomaticIssueAIJobInput{ProjectID: p.ID, IssueID: created.Job.IssueID, LifecycleEventID: 123},
+		)
+		errs <- err
+	}()
+	close(start)
+	put(map[string]any{"enabled": false, "clear_api_key": true}, 200)
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case <-provider.stopped:
+	case <-time.After(3 * time.Second):
+		t.Fatal("provider was not interrupted")
+	}
+	check("cancelled", false, 2)
+	put(map[string]any{"enabled": true, "api_key": key}, 200)
+	check("cancelled", true, 2)
+	attempts, err := s.ListIssueAIAttempts(ctx, created.Job.ID)
+	if err != nil || len(attempts) != 1 || attempts[0].Status != "cancelled" || attempts[0].FinishedAt == nil {
+		t.Fatal(attempts, err)
+	}
+	if _, active, err := peer.GetActiveIssueAIJob(ctx, p.ID, created.Job.IssueID); err != nil || active {
+		t.Fatal(active, err)
+	}
+	if err := g.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func disableTestGateway(t *testing.T, store *disableTestStore) (*Gateway, *http.Cookie, *secret.Box) {
+	t.Helper()
+	s := store.Store
+	box, err := secret.LoadOrCreate(t.TempDir() + "/secret.key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := sessionCookie(t, s, "disable-admin", "password", meta.RoleAdmin)
+	g := newMetadataTestGateway(
+		s,
+		Config{
+			Tokens:          s,
+			Store:           s,
+			AISettingsStore: store,
+			AISecretBox:     box,
+			AIBuildClient:   ai.New,
+			OutboundPolicy:  outbound.Policy{AllowPrivate: true},
+		},
+	)
+	t.Cleanup(func() { _ = g.Shutdown() })
+	return g, admin, box
+}
+
+type recordingIssueAIRuntime struct {
+	cancellations, closes atomic.Int32
+}
+
+func (r *recordingIssueAIRuntime) CancelInFlight() { r.cancellations.Add(1) }
+func (*recordingIssueAIRuntime) Wake()             {}
+func (r *recordingIssueAIRuntime) Close(context.Context) error {
+	r.closes.Add(1)
+	return nil
+}
+
+func TestAISettingsDisableCommit(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		failures             int32
+		err                  error
+		status               int
+		calls, cancellations int32
+	}{
+		{"conflict", aiSettingsCASRetries, nil, http.StatusConflict, aiSettingsCASRetries, 0},
+		{"commit failed", 1, errors.New("commit failed"), http.StatusServiceUnavailable, 1, 0},
+		{"deadlock", aiSettingsCASRetries, meta.ErrIssueAIRetryableDeadlock, http.StatusServiceUnavailable, aiSettingsCASRetries, 0},
+		{"committed", 0, nil, http.StatusOK, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &disableTestStore{Store: testStore(t), failures: tc.failures, err: tc.err}
+			g, admin, _ := disableTestGateway(t, store)
+			rt := &recordingIssueAIRuntime{}
+			if err := g.AttachIssueAIRuntime(rt); err != nil {
+				t.Fatal(err)
+			}
+			aiSettingsRequest(t, g, admin, map[string]any{
+				"enabled": true, "provider": "ollama", "model": "chat", "base_url": "http://127.0.0.1:1",
+			}, http.StatusOK)
+			if rt.cancellations.Load() != 0 || store.calls.Load() != 0 {
+				t.Fatal("enabled save triggered disable")
+			}
+			aiSettingsRequest(t, g, admin, map[string]any{"enabled": false}, tc.status)
+			if got := store.calls.Load(); got != tc.calls {
+				t.Fatalf("disable CAS calls = %d, want %d", got, tc.calls)
+			}
+			if got := rt.cancellations.Load(); got != tc.cancellations {
+				t.Fatalf("cancellations = %d, want %d", got, tc.cancellations)
+			}
+		})
+	}
+}
+
+func TestIssueAIRuntimeDrain(t *testing.T) {
+	_, g, _, _, _, _ := dynamicAITestApp(t)
+	rt := &recordingIssueAIRuntime{}
+	if err := g.AttachIssueAIRuntime(rt); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Drain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := rt.closes.Load(); got != 1 {
+		t.Fatalf("runtime closes = %d, want 1", got)
+	}
+}
+
+func TestAISettingsInheritedHistoryRetention(t *testing.T) {
+	for _, tc := range []struct {
+		retention time.Duration
+		seconds   int64
+	}{{0, 1209600}, {-time.Hour, 1209600}, {36*time.Hour + time.Second, 129601}} {
+		t.Run(tc.retention.String(), func(t *testing.T) {
+			store := testStore(t)
+			admin := sessionCookie(t, store, "ai-admin", "password", meta.RoleAdmin)
+			gw := newMetadataTestGateway(store, Config{
+				Tokens: store, Store: store, AISettingsStore: store,
+				DefaultIssueAIHistoryRetention: tc.retention,
+			})
+			t.Cleanup(func() { _ = gw.Shutdown() })
+			for _, method := range []string{http.MethodGet, http.MethodPut} {
+				var payload any
+				if method == http.MethodPut {
+					payload = map[string]any{"issue_analysis_history_retention_days": 30}
+				}
+				resp, body := requestJSON(t, gw, method, "/api/ai/settings", admin, payload)
+				var result struct {
+					Seconds int64 `json:"issue_analysis_inherited_history_retention_seconds"`
+				}
+				if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &result) != nil ||
+					result.Seconds != tc.seconds {
+					t.Fatalf("%s expected %d seconds, got %d %s", method, tc.seconds, resp.StatusCode, body)
+				}
+			}
+		})
 	}
 }

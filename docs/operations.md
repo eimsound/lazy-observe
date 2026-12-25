@@ -97,7 +97,7 @@ When downtime is not acceptable, back up each layer online:
 
 4. Back up embedded signal storage online:
 
-   - Embedded VictoriaMetrics (`127.0.0.1:18428`), VictoriaLogs (`127.0.0.1:19428`), VictoriaTraces (`127.0.0.1:20428`), and `vmagent` (`127.0.0.1:22428`) bind only to loopback and must never be exposed externally.
+   - Embedded VictoriaMetrics (`127.0.0.1:18428`), VictoriaLogs (`127.0.0.1:19428`), VictoriaTraces (`127.0.0.1:20428`), `vmagent` (`127.0.0.1:22428`), and the authenticated scrape egress proxy (`127.0.0.1:<ephemeral>`, when `vmagent` is enabled) bind only to loopback and must never be exposed externally. `<data_dir>/scrape/scrape.yml` is written with mode `0600` because it holds the per-process proxy credential.
    - To back up metrics without downtime, invoke VictoriaMetrics' local snapshot endpoint (`POST http://127.0.0.1:18428/snapshot/create`) together with `vmbackup`, or take an underlying filesystem snapshot (LVM or ZFS). Otherwise schedule a maintenance window for Option A.
 
 ### 2.2 HA mode (PostgreSQL, S3, external Victoria clusters, and Redis)
@@ -141,6 +141,7 @@ In HA mode, each replica's `<data_dir>` is an ephemeral scratch directory used t
 5. Skip Redis or Valkey for consistent backups:
 
    - Redis stores only login sessions, non-ingest rate-limit windows (login, notification, AI), failed-login lockouts, and cross-replica auth cache invalidation messages. That state is volatile and rebuilds on demand.
+   - **Auth cache invalidation during Redis outages (HA):** When Redis is healthy, auth mutations invalidate other replicas within milliseconds over Pub/Sub (with a 1 s periodic revision check as fallback). On a clean Redis disconnect, replicas immediately flush local user-auth caches and bypass the cache; on a silent TCP blackhole, detection takes ~5–6 s (from the 1 s health-check period plus the shared Redis client's default 3 s `ReadTimeout` / 5 s `DialTimeout`, since `ContextTimeoutEnabled` is not enabled). While a replica cannot reach Redis, `lou_` user API token authentication and project-access checks read PostgreSQL directly, whereas session-authenticated requests return HTTP `503` because HA sessions are stored in Redis. If only the mutating replica loses Redis while peer replicas remain connected, the 15 s local cache TTL bounds staleness only for changes stored in PostgreSQL (API token revocation, role and project-membership edits, and user or project deletion) when the invalidation message cannot be delivered. Operations that must write to Redis—logout, single-session revocation, and the session-revocation step of a password change or admin password reset—block (which can take over a minute with default client settings) and fail with HTTP `503`; the Redis session is not deleted and remains valid on peer replicas until it expires or the operation is retried successfully (a retried password change must send the new password as the current password), so operators must retry and must not assume the session is gone after 15 s. A role demotion likewise blocks and fails with HTTP `503` at its session-revocation step, but the role change itself is persisted in PostgreSQL, so the 15 s bound applies to the role; repeating the same role-demotion request returns HTTP `200` and does not revoke existing sessions (because the stored role is already lowered), so to revoke existing sessions, reset that user's password once Redis is reachable.
 
 ## 3. Restore and verification
 
@@ -231,6 +232,12 @@ curl -fsS http://127.0.0.1:3100/api/traces/services \
 ```
 
 `/api/system/info` works for any signed-in user regardless of project membership, while signal query routes require either a global `admin` account or explicit `member`/`viewer` membership on the target project (and a `lou_` token whose scope includes it). With an administrator account, also check `GET /api/system/error-inbox` to confirm there is no unexpected backlog, and spot-check historical Issues, Replay sessions, and Source Map lists in the web UI.
+
+### 3.4 Issue AI
+
+After restoring the metadata database and platform key, check that `GET /api/ai/status` reports the expected `enabled` value. For external agents, an administrator can verify `mode=external` and `alive=true` in `GET /api/ai/agents`. Connectivity tests run from the gateway. If a job reports `waiting_for_agent`, check the agent process, token file, platform URL and heartbeat. The platform cancels jobs still `pending` more than 24 hours after `eligible_at` with reason `agent_unavailable`. Once execution is available again, request a new job manually.
+
+Administrators can set `issue_analysis_history_retention_days` in AI settings to 1–365 days or `null` (inherit `retention.logs`). Shortening retention applies to existing terminal jobs at the next cleanup. Cleanup removes expired jobs, attempts, context and invocation records. It skips jobs awaiting completion notification planning. The latest successful analysis stays on the issue until another analysis succeeds or the issue is deleted. Protect these records as sensitive telemetry in metadata backups.
 
 ## 4. Upgrades and rollbacks
 
@@ -344,7 +351,7 @@ rm -f /run/lazy-observe-new-password
 
 - **Generated password mode.** Omit `--password-file` only for `admin` when `security.admin_password_file` is unset. The CLI writes the new password to `<data_dir>/initial-admin-password` with mode `0600`, prints only the path, and forces a password change on the next sign-in. The gateway deletes that file after the password changes.
 - **Password file mode.** Pass `--password-file` to supply a file. The CLI strips surrounding whitespace, requires at least 8 characters, does not force a password change on next sign-in, and never deletes or overwrites `security.admin_password_file`.
-- **Session revocation and lockout clearing.** The command revokes all active sessions for the target account and records an `auth.password_reset` audit event with `actor=cli`. When Redis is enabled (HA deployments), pass the same `redis.*` configuration so the CLI revokes Redis sessions and clears the Redis failed-login lockout counter. By default, 5 consecutive failures trigger a 15-minute lockout. In a single-process deployment without Redis, the lockout counter lives in gateway memory, which the CLI cannot reach; restart the gateway if the account is locked out.
+- **Session revocation and lockout clearing.** The command revokes all active sessions for the target account (taking effect on the very next request in both single-process and HA deployments) and records an `auth.password_reset` audit event with `actor=cli`. When Redis is enabled (HA deployments), pass the same `redis.*` configuration so the CLI revokes Redis sessions, publishes a cross-replica auth invalidation, and clears the Redis failed-login lockout counter. By default, 5 consecutive failures trigger a 15-minute lockout. In a single-process deployment without Redis, the lockout counter lives in gateway memory, which the CLI cannot reach; restart the gateway if the account is locked out.
 
 ### 5.3 Graceful shutdown and signal handling
 

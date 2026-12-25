@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/eimsound/lazy-observe/internal/ai"
 	"github.com/eimsound/lazy-observe/internal/meta"
+	"github.com/gofiber/fiber/v3"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
@@ -87,14 +89,16 @@ func TestAIStatusTestAndRBAC(t *testing.T) {
 		t.Fatalf("admin test status=%d body=%s", resp.StatusCode, body)
 	}
 	var result struct {
-		Latency int64  `json:"latency_ms"`
-		Model   string `json:"model"`
-		Echo    string `json:"echo"`
+		Latency      int64  `json:"latency_ms"`
+		ExecutedFrom string `json:"executed_from"`
+		Model        string `json:"model"`
+		Echo         string `json:"echo"`
 	}
 	if err := json.Unmarshal(body, &result); err != nil {
 		t.Fatal(err)
 	}
-	if result.Latency < 0 || result.Model != "fake-openai-model" || len([]rune(result.Echo)) != 100 {
+	if result.ExecutedFrom != "gateway" || result.Latency < 0 || result.Model != "fake-openai-model" ||
+		len([]rune(result.Echo)) != 100 {
 		t.Fatalf("result=%#v", result)
 	}
 }
@@ -140,7 +144,8 @@ func TestAIKeyNeverAppearsInErrorResponseOrLogs(t *testing.T) {
 		Config{Tokens: store, Store: store, AIEnabled: true, AIProvider: "openai", AIModel: "test", AIClient: client},
 	).App()
 
-	var logs bytes.Buffer
+	// Background workers from other tests can also write to the default logger.
+	var logs lockedBuffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
@@ -232,5 +237,162 @@ func TestGatewayAIUsageMetricsRecordedInOTel(t *testing.T) {
 	}
 	if gotTokens["input"] != 11 || gotTokens["output"] != 4 || gotTokens["total"] != 15 {
 		t.Fatalf("gateway AI usage tokens=%v want input=11 output=4 total=15", gotTokens)
+	}
+}
+
+func TestAIConnectivityIssuePolicy(t *testing.T) {
+	_, gw, _, admin, _, key := dynamicAITestApp(t)
+	for _, tc := range []struct {
+		provider, model string
+		override        any
+		want            any
+	}{
+		{"deepseek", "deepseek-chat", nil, nil},
+		{"anthropic", "claude", nil, 16384.0},
+		{"anthropic", "claude", 2048, 2048.0},
+		{"openai", "o3-mini", 4096, 4096.0},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+					return
+				}
+				if req["stream"] != false || req["model"] != tc.model {
+					t.Errorf("request=%v", req)
+				}
+				w.Header().Set("X-Request-ID", "request-123")
+				if tc.provider == "anthropic" {
+					if r.URL.Path != "/v1/messages" || r.Header.Get("x-api-key") != key ||
+						req["max_tokens"] != tc.want ||
+						req["thinking"] != nil ||
+						req["reasoning_effort"] != nil {
+						t.Errorf("anthropic request=%v", req)
+					}
+					_, _ = io.WriteString(w, `{"content":[{"type":"text","text":"pong"}],"stop_reason":"end_turn"}`)
+					return
+				}
+				if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer "+key {
+					t.Error("bad path or authorization")
+				}
+				if _, ok := req["max_tokens"]; ok {
+					t.Errorf("legacy max_tokens sent: %v", req)
+				}
+				if tc.provider == "deepseek" {
+					thinking, _ := req["thinking"].(map[string]any)
+					if thinking["type"] != "disabled" || req["reasoning_effort"] != "max" ||
+						req["temperature"] != 0.0 ||
+						req["max_completion_tokens"] != nil {
+						t.Errorf("deepseek request=%v", req)
+					}
+				} else if req["max_completion_tokens"] != tc.want || req["temperature"] != nil {
+					t.Errorf("reasoning request=%v", req)
+				}
+				_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"pong"},"finish_reason":"stop"}]}`)
+			}))
+			defer server.Close()
+			payload := map[string]any{
+				"enabled":                          true,
+				"provider":                         tc.provider,
+				"api_key":                          key,
+				"base_url":                         server.URL,
+				"model":                            tc.model,
+				"max_tokens":                       456,
+				"issue_analysis_max_output_tokens": tc.override,
+			}
+			if tc.provider == "deepseek" {
+				payload["provider_settings"] = map[string]any{"thinking.type": "disabled", "reasoning_effort": "max"}
+			}
+			aiSettingsRequest(t, gw, admin, payload, 200)
+			resp, body := requestJSON(t, gw, http.MethodPost, "/api/ai/test", admin, nil)
+			defer resp.Body.Close()
+			var got map[string]any
+			if resp.StatusCode != 200 || json.Unmarshal(body, &got) != nil || got["executed_from"] != "gateway" ||
+				got["finish_reason"] != "stop" ||
+				got["model"] != tc.model ||
+				got["echo"] != "pong" ||
+				got["provider_request_id"] != "request-123" ||
+				got["latency_ms"] == nil {
+				t.Fatalf("test response %d %s", resp.StatusCode, body)
+			}
+		})
+	}
+}
+
+func TestAIConnectivityFailureLeavesSettingsActive(t *testing.T) {
+	_, gw, _, admin, _, key := dynamicAITestApp(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/slow/v1/chat/completions" {
+			_, _ = io.Copy(io.Discard, r.Body)
+			select {
+			case <-r.Context().Done():
+			case <-time.After(2 * time.Second):
+			}
+			return
+		}
+		http.Error(w, "sensitive provider error "+key, http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	for _, tc := range []struct{ path, kind string }{{"", "http_error"}, {"/slow", "total_timeout"}} {
+		before := aiSettingsRequest(
+			t,
+			gw,
+			admin,
+			map[string]any{"enabled": true, "provider": "deepseek", "model": "m", "base_url": server.URL + tc.path,
+				"api_key": key, "issue_analysis_total_timeout_seconds": 30},
+			200,
+		)
+		// Use a shorter caller deadline to exercise a real timeout without waiting 30 seconds.
+		app := fiber.New()
+		app.Post("/api/ai/test", func(c fiber.Ctx) error {
+			ctx, cancel := context.WithTimeout(c.Context(), 250*time.Millisecond)
+			defer cancel()
+			c.SetContext(ctx)
+			return gw.aiTest(c)
+		})
+		resp, err := app.Test(httptest.NewRequest(http.MethodPost, "/api/ai/test", nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		var got map[string]any
+		if resp.StatusCode != 502 || json.Unmarshal(body, &got) != nil ||
+			got["error"] != "AI connectivity test failed" ||
+			got["kind"] != tc.kind ||
+			got["executed_from"] != "gateway" ||
+			bytes.Contains(body, []byte(key)) ||
+			bytes.Contains(body, []byte("sensitive")) {
+			t.Fatalf("response %d %s", resp.StatusCode, body)
+		}
+		after := aiSettingsRequest(t, gw, admin, nil, 200)
+		if after["enabled"] != true || after["revision"] != before["revision"] || after["has_api_key"] != true {
+			t.Fatal(after)
+		}
+	}
+}
+
+func TestAIConnectivitySavedConnectTimeout(t *testing.T) {
+	_, gw, _, admin, _, key := dynamicAITestApp(t)
+	// Leave the TLS handshake pending. The saved one-second connect budget
+	// expires before either the default three seconds or the total timeout.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	aiSettingsRequest(t, gw, admin, map[string]any{"enabled": true, "provider": "openai", "model": "m", "api_key": key,
+		"base_url": "https://" + listener.Addr().String(), "issue_analysis_connect_timeout_seconds": 1}, 200)
+	req := httptest.NewRequest(http.MethodPost, "/api/ai/test", nil)
+	req.AddCookie(admin)
+	resp, err := gw.App().Test(req, fiber.TestConfig{Timeout: 2500 * time.Millisecond, FailOnTimeout: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 502 || !bytes.Contains(body, []byte(`"kind":"connect_timeout"`)) {
+		t.Fatalf("test %d %s", resp.StatusCode, body)
 	}
 }

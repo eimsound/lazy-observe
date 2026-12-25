@@ -18,7 +18,7 @@ VMSELECT_IMAGE=${LO_E2E_VMSELECT_IMAGE:-quay.io/victoriametrics/vmselect:v1.158.
 # SeaweedFS is Apache-2.0 and provides a real S3-compatible API without adding
 # a copyleft test dependency. Upstream only publishes Alpine-based images, so
 # this one stays Alpine; the digest pin keeps the gate repeatable.
-SEAWEED_IMAGE=${LO_E2E_SEAWEED_IMAGE:-chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f}
+SEAWEED_IMAGE=${LO_E2E_SEAWEED_IMAGE:-chrislusf/seaweedfs:4.58@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168}
 # Valkey is Redis-protocol compatible and BSD-3-Clause. Keep both the version
 # and multi-platform manifest digest fixed so this gate cannot drift to a
 # differently licensed Redis release through a floating image tag.
@@ -405,6 +405,7 @@ security:
   secret_key_file: "$SECRET_KEY_FILE"
   outbound_allowlist:
     - "127.0.0.1:29090"
+    - "127.0.0.1:29092"
 EOF
 }
 write_config "$WORK/replica-a.yaml" 127.0.0.1:23101 http://127.0.0.1:29091 "http://$VMINSERT_1_HOST:8480" 0
@@ -1106,6 +1107,104 @@ DELIVERIES=$(cat "$WORK/webhook.count")
   exit 1
 }
 echo "PASS: database Outbox workers delivered the platform notification exactly once"
+
+# The gateway can reach the fake provider, but only a registered external
+# agent may execute jobs in the HA topology inferred from PostgreSQL, Redis and S3.
+AI_A=http://127.0.0.1:23101
+AI_B=http://127.0.0.1:23102
+AI_ISSUE=$(printf '%s' "$ISSUES" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["issues"][0]["id"])')
+ai_api() {
+  curl -fsS --max-time 10 -b "$WORK/cookies" -H "X-CSRF-Token: $CSRF" \
+    -H 'X-LO-Project: default' -H 'Content-Type: application/json' "$@"
+}
+: >"$WORK/llm.calls"
+"$PY" - "$WORK/llm.calls" >"$WORK/llm.log" 2>&1 <<'PY' &
+import http.server, json, sys
+
+class Provider(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(204)
+        self.end_headers()
+
+    def do_POST(self):
+        with open(sys.argv[1], "a") as calls:
+            calls.write("call\n")
+        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        assert self.path.endswith("/chat/completions") and not req.get("stream")
+        assert self.headers["Authorization"] == "Bearer fake-ha-key"
+        analysis = {"summary": "HA external analysis", "suggested_actions": ["inspect checkout"],
+                    "probable_causes": [{"cause": "timeout", "confidence": "high", "evidence": "checkout"}]}
+        body = json.dumps({"choices": [{"message": {"role": "assistant", "content": json.dumps(analysis)},
+                                        "finish_reason": "stop"}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+http.server.HTTPServer(("127.0.0.1", 29092), Provider).serve_forever()
+PY
+LLM_PID=$!
+PIDS="$PIDS $LLM_PID"
+wait_http http://127.0.0.1:29092 10
+ai_api -X PUT "$AI_A/api/ai/settings" \
+  -d '{"enabled":true,"provider":"openai","model":"ha-test","api_key":"fake-ha-key","base_url":"http://127.0.0.1:29092"}' >/dev/null
+ai_api -X POST "$AI_A/api/issues/$AI_ISSUE/ai-analysis" -H "Idempotency-Key: ha-$RUN_ID" >"$WORK/accepted.json"
+AI_JOB=$(json_field job_id <"$WORK/accepted.json")
+sleep 2
+ai_api "$AI_B/api/issue-ai/jobs/$AI_JOB" >"$WORK/job.json"
+"$PY" -c 'import json,sys; j=json.load(sys.stdin); assert j["status"]=="pending" and j["attempts_used"]==0, j' <"$WORK/job.json"
+[ ! -s "$WORK/llm.calls" ] || { echo "FAIL: gateway executed an Issue AI job" >&2; exit 1; }
+echo "PASS: HA gateways left the job pending with zero provider calls"
+
+# Verify the cleartext guard with a dummy credential, never the issued secret.
+(umask 077; printf 'loa_dummy\n' >"$WORK/agent.token")
+if timeout 5 "$BINARY" agent --platform-url http://example.com --token-file "$WORK/agent.token" >"$WORK/insecure.log" 2>&1; then
+  echo "FAIL: agent accepted remote HTTP" >&2
+  exit 1
+fi
+grep -q 'requires HTTPS' "$WORK/insecure.log"
+ai_api -X POST "$AI_A/api/ai/agent-tokens" -d '{"name":"ha-agent"}' |
+  "$PY" -c 'import json,sys; v=json.load(sys.stdin)["value"]; assert v.startswith("loa_"); print(v)' >"$WORK/agent.token"
+"$BINARY" agent --platform-url "$AI_A" --token-file "$WORK/agent.token" \
+  --name ha-agent --allow-private-outbound >"$WORK/agent.log" 2>&1 &
+AGENT_PID=$!
+PIDS="$PIDS $AGENT_PID"
+count=0
+while [ "$count" -lt 45 ]; do
+  ai_api "$AI_B/api/ai/agents" >"$WORK/agents.json"
+  ai_api "$AI_B/api/issue-ai/jobs/$AI_JOB" >"$WORK/job.json"
+  if "$PY" - "$WORK/agents.json" "$WORK/job.json" <<'PY'
+import json, sys
+agents, job = [json.load(open(path)) for path in sys.argv[1:]]
+alive = any(a["name"]=="ha-agent" and a["mode"]=="external" and a["alive"] for a in agents)
+sys.exit(0 if alive and job["status"]=="succeeded" else 1)
+PY
+  then
+    break
+  fi
+  count=$((count + 1))
+  sleep 1
+done
+if [ "$count" -eq 45 ]; then
+  cat "$WORK/job.json" "$WORK/agent.log" "$WORK/llm.log" >&2
+  exit 1
+fi
+ai_api "$AI_B/api/issues/$AI_ISSUE/ai-analysis" >"$WORK/analysis.json"
+"$PY" - "$AI_JOB" "$WORK/analysis.json" "$WORK/llm.calls" <<'PY'
+import json, sys
+analysis = json.load(open(sys.argv[2]))["analysis"]
+assert analysis["job_id"] == int(sys.argv[1]) and analysis["summary"] == "HA external analysis"
+llm_calls = len(open(sys.argv[3]).readlines())
+assert llm_calls == 1, llm_calls
+PY
+kill -TERM "$AGENT_PID"
+wait "$AGENT_PID"
+forget_pid "$AGENT_PID"
+kill -TERM "$LLM_PID"
+wait "$LLM_PID" || true
+forget_pid "$LLM_PID"
+echo "PASS: external agent alive, job succeeded and published across replicas, llm_calls == 1, clean SIGTERM"
 
 curl -fsS -b "$WORK/cookies" -H "X-CSRF-Token: $CSRF" -H 'X-LO-Project: default' -H 'Content-Type: application/json' \
   -d "{\"name\":\"HA native metric\",\"signal\":\"metrics\",\"expr\":\"ha_cluster_metric > 0\",\"for\":\"0s\",\"severity\":\"critical\",\"channel_ids\":[\"$CHANNEL_ID\"]}" \

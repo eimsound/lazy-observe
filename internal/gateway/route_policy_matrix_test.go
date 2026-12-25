@@ -126,6 +126,38 @@ func TestRoutePolicyValidationPanicsOnInvalidCombinations(t *testing.T) {
 		path   string
 		policy routePolicy
 	}{
+		{"agent with role", fiber.MethodPost, "/bad/:id", routePolicy{auth: authAgentToken, role: roleAdmin}},
+		{"agent with csrf", fiber.MethodPost, "/bad/:id", routePolicy{auth: authAgentToken, csrf: true}},
+		{
+			"agent with projectScope",
+			fiber.MethodPost,
+			"/bad/:id",
+			routePolicy{auth: authAgentToken, projectScope: true},
+		},
+		{
+			"agent with projectIDParam",
+			fiber.MethodPost,
+			"/bad/:id",
+			routePolicy{auth: authAgentToken, projectIDParam: true},
+		},
+		{
+			"agent with allowWhenMustChange",
+			fiber.MethodPost,
+			"/bad/:id",
+			routePolicy{auth: authAgentToken, allowWhenMustChange: true},
+		},
+		{
+			"agent with browserIngestCORS",
+			fiber.MethodPost,
+			"/bad/:id",
+			routePolicy{auth: authAgentToken, browserIngestCORS: true},
+		},
+		{
+			"agent with hasIngestSignal",
+			fiber.MethodPost,
+			"/bad/:id",
+			routePolicy{auth: authAgentToken, hasIngestSignal: true},
+		},
 		{
 			name:   "role on public route",
 			method: fiber.MethodGet,
@@ -327,6 +359,10 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 		t.Fatal(err)
 	}
 
+	_, agentToken, err := store.CreateAIAgentToken(ctx, "matrix-agent", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
 	viewerCookie := projectSessionCookie(t, store, project.ID, "matrix-viewer", "password-123", meta.ProjectRoleViewer)
 	memberCookie := projectSessionCookie(t, store, project.ID, "matrix-member", "password-123", meta.ProjectRoleMember)
 	unassignedCookie := sessionCookie(t, store, "matrix-unassigned", "password-123", meta.RoleUser)
@@ -518,6 +554,7 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 				code == "password_change_required" ||
 				code == "ingest_only_token" ||
 				code == "upload_only_token" ||
+				code == "agent_only_token" || code == "agent_token_required" ||
 				code == "source_map_upload_token_required" ||
 				code == "project_forbidden" ||
 				strings.Contains(body, `"forbidden"`)) {
@@ -544,12 +581,44 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 			// 1. Anonymous request
 			status, code, body := doReq(method, target, nil)
 			if policy.auth == authPublic {
+				agentStatus, agentCode, _ := doReq(method, target, withBearer(agentToken, ""))
+				if agentStatus != status || agentCode != code {
+					t.Errorf(
+						"public route with agent token: got %d %q, anonymous %d %q",
+						agentStatus,
+						agentCode,
+						status,
+						code,
+					)
+				}
 				if reg.path != "/api/auth/login" {
 					assertPassedPolicy(t, "anonymous", status, code, body)
 				}
 				return
 			}
 			assertDenied(t, "anonymous", status, code, body, http.StatusUnauthorized, "")
+
+			status, code, body = doReq(method, target, withBearer(agentToken, "default"))
+			switch policy.auth {
+			case authAgentToken:
+				assertPassedPolicy(t, "agent token", status, code, body)
+				for _, token := range []string{projectToken, uploadToken, adminToken, viewerToken, adminScopedToken} {
+					status, code, body = doReq(method, target, withBearer(token, "default"))
+					assertDenied(t, "non-agent token", status, code, body, http.StatusForbidden, "agent_token_required")
+				}
+				status, code, body = doReq(method, target, withSession(adminCookie, true, "default"))
+				assertDenied(t, "admin cookie", status, code, body, http.StatusUnauthorized, "")
+				return
+			case authSessionOnly,
+				authMetricsScrapeToken,
+				authProjectToken,
+				authUploadToken,
+				authUser,
+				authUserTokenOnly:
+				assertDenied(t, "agent token", status, code, body, http.StatusForbidden, "agent_only_token")
+			default:
+				t.Fatalf("unhandled authMode %v", policy.auth)
+			}
 
 			// 2. Project API token (lo_...)
 			status, code, body = doReq(method, target, withBearer(projectToken, "default"))

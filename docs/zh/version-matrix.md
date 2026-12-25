@@ -31,6 +31,7 @@
 | OTLP / logs (gRPC) | `opentelemetry.proto.collector.logs.v1.LogsService/Export` | 原生 OTLP/gRPC 摄入（默认地址 `:4317`），转发至 VictoriaLogs `insert/opentelemetry/v1/logs` |
 | 私有 ingest | `POST /api/events/errors` | 错误事件上报 |
 | 私有 ingest | `POST /api/events/vitals` | Web Vitals 上报；未知指标名跳过并计数（第 5 节），响应含 `rejected`；支持可选低基数设备与地理维度字段（见下方说明） |
+| 私有查询 | `GET /api/v1/performance/endpoints` | 项目隔离的后端 HTTP 接口延迟、吞吐与错误率聚合查询（源自 `http.server.request.duration`）；每行返回 `route`（`string \| null`）与 `route_unmatched`（布尔值） |
 | 私有查询 | `GET /api/v1/performance/vitals` | 项目隔离的 Web Vitals 聚合与维度分解查询（`by_page`、`by_device`、`by_browser`、`by_os`、`by_country`），支持 `page`/`device_type`/`browser_family`/`os_family`/`country` 筛选 |
 | 私有 ingest | `POST /api/events/diagnostics` | SDK 诊断信息上报；未知 `signal` / `reason` 跳过并计数（第 5 节），响应含 `rejected` |
 | 私有 ingest | `POST /api/replay/segments` | 会话回放分段上报；采用固定路径并通过 `X-LO-Replay-Session` 与 `X-LO-Replay-Seq` 请求头传递元数据（保留 `session_id` / `seq` query 兼容回退，同时存在且不一致时返回 `400`，CORS 放行这两个请求头）；对单层单 member 且无尾随数据的 `Content-Encoding: gzip`（`x-gzip`）负载强制 5 MiB 解压上限并在 `len(rawGzip) < len(decoded)` 且 `<= 5 MiB` 时跳过二次重压缩直接透传保存原始 gzip，同时保留基于解码明文字节的 `sha256` 去重与 `ingest_rate_limit` 计数 |
@@ -46,6 +47,7 @@
 | 控制台管理 | `GET /api/projects/:id/members`、`PUT`/`DELETE /api/projects/:id/members/:userID` | 仅限全局 `admin`（变更需 `X-CSRF-Token`）。管理项目级显式 `member`/`viewer` 成员关系（支持为 `lazy-observe` 授予协作排障权限，禁止把全局 `admin` 加入成员表）；`GET` 返回 `{"members":[...]}`、`PUT` 返回成员对象、`DELETE` 返回 `204`，并写入 `project_member.upsert` / `project_member.delete` 审计记录 |
 | 控制台管理 | `GET`/`POST /api/auth/tokens`、`DELETE /api/auth/tokens/:tokenID` | 仅限浏览器会话（`POST` 与 `DELETE` 需 `X-CSRF-Token`）。`POST` 可选传入 `project_scope`（默认 `all_accessible`，可选 `selected_projects`）与 `project_ids`；`selected_projects` 须至少指定 1 个调用者可访问的项目且不可扩容，绑定项目全部删除后降为 0 个项目（fail-closed）；`GET` 返回每个 Token 的 `project_scope` 与 `project_ids` |
 | 控制台管理 | `GET`/`POST /api/channels`、`PATCH`/`PUT`/`DELETE /api/channels/:id`、`POST /api/channels/:id/test` | 项目隔离的通知渠道管理：按 `X-LO-Project` 校验并要求项目内 `member` 或全局 `admin` 角色（`viewer` 返回 `403`，未授权返回 `403 project_forbidden`，项目不存在返回 `404 project_not_found`；需会话 Cookie 或用户 API Token，拒绝项目 API Token）。响应中的 `config` 密钥字段始终脱敏（`[REDACTED]`），渠道名称按项目唯一，跨项目 ID 返回 `404`，`alert-rules` / `alert-config` 绑定非本项目渠道返回 `400` |
+| 控制台管理 | `GET`/`POST /api/scrape-targets`、`GET /api/scrape-targets/health`、`GET`/`PATCH`/`PUT`/`DELETE /api/scrape-targets/:id`、`GET /api/scrape-targets/:id/health` | 项目隔离的受管 `vmagent` 抓取目标管理：需 `X-LO-Project` 与会话 Cookie 或用户 API Token（`lou_...`；项目 API Token 返回 `403 ingest_only_token`）。读取支持项目 `viewer`/`member` 或全局 `admin`，写入需项目 `member` 或全局 `admin`（`viewer` 返回 `403`，未授权返回 `403 project_forbidden`，项目不存在返回 `404 project_not_found`，会话写入需 `X-CSRF-Token`）；抓取功能关闭或未配置 `storage.metrics.ingest_url` 时返回 `503`。`GET /api/scrape-targets/:id/health` 返回 `{ status, last_scrape_at, scrape_job, last_error? }`，其中可选字段 `last_error`（当 `status` 为 `"up"` 或未记录出站错误时省略）在抓取代理拒绝目标（策略拦截或触发并发上限）或代理未就绪时返回脱敏后的原因。`GET /api/scrape-targets/health` 返回按 `target_id` 升序排列的 `{ items: [{ target_id, status, last_scrape_at, scrape_job, last_error? }] }`：已禁用的目标直接返回 `status: "unknown"`、`last_scrape_at: null` 并省略 `last_error`，不查询指标存储；已启用目标复用与 `GET /api/scrape-targets/:id/health` 相同的序列归约和可选 `last_error` 语义（向后兼容新增端点与可选字段，协议版本仍为 **v0**） |
 
 `POST /api/events/diagnostics` 的枚举值当前为：
 
@@ -84,14 +86,101 @@
 
 后端三端 SDK（Go / Node / Python）的 OTLP/HTTP 载荷压缩默认保持 `"none"`，可通过显式 `Compression` / `compression` 配置或标准 `OTEL_EXPORTER_OTLP_COMPRESSION`、`OTEL_EXPORTER_OTLP_<SIGNAL>_COMPRESSION` 环境变量按信号启用 `"gzip"`（优先级：显式配置 > 信号级环境变量 > 全局环境变量 > `"none"`）。网关对未压缩、池化解压与流式透传三种路径统一强制 52 MiB 解压体上限，并统一按解压后的明文字节数计入 `ingest_rate_limit`。
 
+**后端 SDK HTTP 服务端遥测契约。** 三个后端 SDK（Go Fiber、Node Express、Python Django WSGI/ASGI 与 DRF）统一上报 `http.server.request.duration`（秒级直方图）与 `http.server.active_requests`（上下计数器）两项 HTTP 服务端指标；原 Express 独有的请求计数 Counter 已移除，请求数统一从 `http.server.request.duration_count` 推导。遵循 OpenTelemetry HTTP 语义约定：
+
+- **路由模板**：命中带字符串模板的路由（含 Go Fiber 路由组、在 `init()` / `lo.express()` 之后注册的 Express 固定段数静态/参数化/嵌套字符串挂载，以及 Django `include` 挂载）时，将 `http.route` 设为低基数路由模板并将服务端 Span 命名为 `<METHOD> <route>`，绝不泄露具体请求路径、`req.baseUrl` 或请求大小写。未匹配路由，或命中无固定段数字符串模板的路由/挂载（如 Express 正则、数组或变长段路由/挂载、在 `init()` / `lo.express()` 之前完成挂载的路由，以及仅挂载在子路由内部的 `lo.express()`）时，不在 Span、指标和错误事件标签上设置 `http.route`，Span 名称仅保留方法段（取代此前各 SDK 各自使用的 `"_unmatched"`、`"/*"` 与 `"unmatched"` 占位符，且不做历史兼容映射；既有 PromQL 查询与告警规则请改用 `http.route=""` 匹配未命中路由的序列）。
+- **方法规范化**：标准 HTTP 方法（`CONNECT`、`DELETE`、`GET`、`HEAD`、`OPTIONS`、`PATCH`、`POST`、`PUT`、`TRACE`）按原值记录；其余进入中间件的方法在 Span、指标和错误事件标签中统一记为 `http.request.method="_OTHER"`，仅在 Span 上记录 `http.request.method_original`，并将 Span 名称的方法段设为 `"HTTP"`（`HTTP` 或 `HTTP <route>`）。（默认 Fiber 在进入中间件前对非标准方法直接返回 `501`，除非通过 `RequestMethods` 显式放行；Node HTTP 解析器会在进入 Express 前对 `FOO123` 等非法方法返回 `400`，但会放行 `PROPFIND` 等扩展方法进入中间件。）
+- **性能接口与滚动升级提示**：`GET /api/v1/performance/endpoints` 不再丢弃缺失 `http.route` 的序列，也不使用魔数字符串，而是以 `{ route: null, route_unmatched: true }` 显式表示未匹配路由（已匹配路由返回 `{ route: "<模板>", route_unmatched: false }`）。由于 Web 控制台会严格校验该响应结构，在多副本滚动升级期间，若新版前端资源访问到旧版网关（或已打开的旧版标签页收到 `route: null`），「性能 → 后端接口」查询会暂时进入错误态，待全部副本完成升级并刷新页面后恢复正常。
+
+#### Issue AI 设置与连接测试
+
+已登录用户可通过 `GET /api/ai/status` 读取 `enabled`、`provider` 和 `model`。设置响应使用 `has_api_key` 表示是否已保存密钥。管理员可写入 `api_key`，或用 `clear_api_key: true` 清除密钥。更新时可将读取到的 `revision` 作为 `expected_revision` 发送，版本冲突返回 `409`。
+
+管理员通过 `GET /api/ai/settings` 读取设置，通过 `PUT /api/ai/settings` 更新设置。PUT 省略字段时保留原值，两个可空字段可用 `null` 清除。共享的 `max_tokens` 与 Issue AI 输出上限分别配置。
+
+| 字段 | 默认值 | 允许值 |
+| --- | --- | --- |
+| `issue_analysis_retry_count` | 1 | 重试 0–5 次 |
+| `issue_analysis_context_budget_bytes` | 24576 | 4096–1048576 字节 |
+| `issue_analysis_history_retention_days` | `null` | 1–365 天，`null` 表示继承 `retention.logs` |
+| `issue_analysis_inherited_history_retention_seconds` | `1209600` | GET 与 PUT 响应中的只读字段，表示全局日志保留秒数 |
+| `issue_analysis_max_output_tokens` | `null` | 1024–1000000 个 token 或 `null` |
+| `issue_analysis_connect_timeout_seconds` | 3 | 1–60 秒，涵盖 DNS、TCP 与 TLS |
+| `issue_analysis_total_timeout_seconds` | 300 | 30–3600 秒，计至读完 HTTP 响应体 |
+
+`provider_settings` 是对象。省略时，同一供应商保留原设置，切换供应商则恢复新供应商的默认值。显式提交对象时整体替换，缺失的键使用默认值。DeepSeek 支持两个独立的字符串键，`thinking.type` 可选 `enabled`（默认）或 `disabled`，`reasoning_effort` 可选 `low`、`high`（默认）或 `max`。关闭思考仍保留已配置的强度。OpenAI、Anthropic 和 Ollama 仅接受 `{}`。即使 AI 已关闭，未知键、无效值或将对象设为 `null` 都会返回 HTTP 400。响应中的 `provider_field_specs` 按供应商列出字段名、类型、选项、默认值和说明。
+
+`POST /api/ai/test` 由网关使用已保存并启用的 Issue AI 思考、输出上限和超时设置，同步发起一次非流式请求。输出上限为空时，Anthropic 使用 `max_tokens: 16384`，OpenAI、DeepSeek 和 Ollama 省略输出上限。成功响应含 `executed_from: "gateway"`、`latency_ms`、`model`、`echo` 和 `finish_reason`，有请求 ID 时还会返回 `provider_request_id`。AI 关闭时返回 HTTP 409。供应商调用失败时返回 HTTP 502、诊断类别 `kind` 和 `executed_from`，不回显供应商错误原文或凭据，不回滚设置或禁用 AI。
+
+#### Issue AI 分析与任务状态
+
+成员和管理员通过 `POST /api/issues/:id/ai-analysis` 生成或刷新分析。每次操作须提供新的 `Idempotency-Key`，重试同一操作时复用原键。缺失、空白或非法的键返回 `400`。键去除首尾空白后最多 255 个 UTF-8 字节，不能含控制字符。
+
+- `202 Accepted` 返回 `{job_id, status, coalesced}` 和 `Location: /api/issue-ai/jobs/:job_id`。同一 Issue 已有活动任务时，请求合并到该任务。同一操作者在同一项目对同一 Issue 重放原键会得到原任务 ID，即使 AI 随后被禁用。
+- AI 禁用时新请求返回 `409 ai_disabled`。同一操作者在同一项目为其他 Issue 复用原键返回 `409 idempotency_key_conflict`。
+- 每个网关进程独立限流，每名操作者跨项目每分钟 6 次，每个项目跨操作者每分钟 10 次。超限返回 `429 rate_limited`，`Retry-After` 给出等待秒数。
+
+有项目读取权限的用户（含查看者）可以使用以下接口。
+
+- `GET /api/issues/:id/ai-analysis` 返回 `200 OK` 和 `{analysis, active_job}`，两项都可为 `null`。最近成功的分析含 `summary`、`probable_causes`、`suggested_actions`、`ai_analysis_at`、可选的 `job_id` 和 `stale`（分析后是否有新事件）。刷新期间、失败或取消后仍可读取上次成功结果。
+- `GET /api/issue-ai/jobs/:job_id` 在任务不存在或属于其他项目时返回 `404`。`status` 为 `pending` 或 `running` 时可轮询，进入 `succeeded`、`failed` 或 `cancelled` 后停止。可读字段包括任务、项目与 Issue ID、触发方式、请求者、状态、终止原因、时间戳、尝试次数与上限、准备失败次数和上下文预算。不返回所有者、纪元、租约或凭据。
+- `GET /api/issues/:id` 和 `GET /api/v1/issues/:id` 在任务活动期间可通过可选字段 `active_ai_job` 返回相同的任务对象。
+- `GET /api/issue-ai/jobs/:job_id/attempts` 返回 `{job_id, attempts}`，按尝试序号排列，首次尝试前返回空数组。每条记录包含模型配置、响应正文、供应商提供的非流式思考内容 `response_reasoning`、时间和诊断信息。`raw_usage` 以字符串保留供应商的原始 JSON，未知的 token 计数为 `null`。
+- `GET /api/issue-ai/jobs/:job_id/attempts/:seq/invocation` 返回指定尝试的系统提示词、消息、公开模型参数、端点和请求限制。序号不存在时返回 `404`。
+- `GET /api/issue-ai/jobs/:job_id/context` 返回不可变快照的 `context_text`、`context_bytes`、SHA-256 摘要 `digest`、创建时间和带版本号的省略清单 `omission_manifest`。清单按证据类别列出条目数、字节数和省略原因。快照尚未保存时返回 `404`。
+
+上述读取均使用非流式 REST 响应，不消耗 AI 容量。Issue AI 不提供 SSE 端点。任务不存在或属于其他项目时，所有子资源均返回 `404`。
+
+只有任务处于 `pending`、已到 `eligible_at` 且按数据库时钟计算最近 90 秒内没有任何 Agent 心跳时，任务字段 `waiting_for_agent` 才为真。恰好 90 秒前的心跳仍算存活。
+
+网关无法创建任务、读取任务数据或校验已保存的省略清单时，相应接口返回 `503 service_unavailable`。活动任务查询失败时，Issue 详情仍可读取，响应中省略 `active_ai_job`。仅 Agent 存活检查失败时，详情保留活动任务并返回 `waiting_for_agent: false`。
+
+#### 项目自动 Issue AI 分析
+
+有项目访问权限的查看者、成员和管理员可通过 `GET /api/projects/:id/ai-config` 读取配置。响应包含 `project_id`、`automatic_issue_analysis_enabled`（默认 `false`）、`automatic_daily_limit`（整数 1–10000，默认 `20`）、`notify_on_automatic_analysis`（布尔值，默认 `false`），有更新记录时还会返回 `updated_at` 和 `updated_by`。
+
+仅管理员可通过 `PUT /api/projects/:id/ai-config` 更新配置。JSON 请求体可包含 `automatic_issue_analysis_enabled`、`automatic_daily_limit` 和 `notify_on_automatic_analysis` 的任意组合。省略的字段保留原值。未知字段、空值、类型错误或超出范围的上限返回 HTTP 400。响应返回保存后的配置。元数据数据库持久保存配置，重启后仍生效，并按最近 24 小时统计自动任务数。仅当全局 AI 和 `automatic_issue_analysis_enabled` 均开启时，新 Issue 才会触发自动分析。
+
+自动任务的 `eligible_at` 与 `context_cutoff_at` 均为 `created_at` 后 10 秒，手工任务的两个时间点均等于 `created_at`。首次调用前，平台最多等待 5 秒让索引可见。重试复用同一份上下文。关闭项目开关只阻止未来的自动任务，重新开启不会补跑。关闭全局 AI 会取消待处理和运行中的任务，重新启用不会恢复这些任务。
+
+#### Issue AI Agent 凭据与注册表
+
+以下端点仅限实例管理员。启用 CSRF 防护时，使用会话创建或吊销令牌还需通过 CSRF 校验。
+
+| 端点 | 结果 |
+| --- | --- |
+| `POST /api/ai/agent-tokens` | 发送 `{"name":"runner"}`，名称非空且最多 128 个字符。`201` 响应在元数据之外仅此一次通过 `value` 返回明文。 |
+| `GET /api/ai/agent-tokens` | 列出令牌前缀、创建者、最近使用和吊销时间等元数据。 |
+| `DELETE /api/ai/agent-tokens/:tokenID` | 按数字 ID 吊销，返回 `204`。重复吊销保留首次吊销时间。 |
+| `GET /api/ai/agents` | 按最近心跳从新到旧列出已注册的 Agent。按数据库时钟计算，最近一次心跳距今不超过 90 秒时 `alive` 为真。 |
+
+除这六个端点外，受保护的 HTTP 路由对 `loa_` 返回 `403 agent_only_token`，OTLP/gRPC 返回 `Unauthenticated`。Agent 端口对 `lo_`、`los_`、`lou_` 返回 `403 agent_token_required`，对缺失、无效、已吊销的凭据或仅带会话的请求返回 `401`。每次鉴权直接查库，吊销提交后各副本立即生效。
+
+#### Issue AI Agent HTTP 端口
+
+每次请求使用 `Authorization: Bearer loa_…` 和 JSON 字段 `protocol_version: "issue-ai-agent/v1"`。正文上限 20 MiB，拒绝未知字段。所有响应带 `Cache-Control: no-store`。最后四项都需要 `job_id`、`owner` 和 `claim_epoch`。
+
+| 端点 | 行为 |
+| --- | --- |
+| `POST /api/ai/agent-port/register` | 注册或心跳。平台从凭据确定 Token ID，强制使用 `external`。 |
+| `POST /api/ai/agent-port/claim` | 用 `owner` 和 `limit` 领取任务，返回接管纪元及 `lease_duration_ms`。 |
+| `POST /api/ai/agent-port/start-attempt` | 返回固定的模型请求、凭据与 `attempt_id`。同纪元重放不会新增尝试。 |
+| `POST /api/ai/agent-port/renew-lease` | 续租并返回剩余时间，或报告取消、纪元陈旧。 |
+| `POST /api/ai/agent-port/complete-attempt` | 提交一次 Provider 结果或错误。重复提交返回原结算结果。 |
+| `POST /api/ai/agent-port/release` | 关闭时归还尚未开始尝试的任务。 |
+
+操作返回 HTTP 200 时仍需检查业务结果。版本不匹配返回 `409 protocol_mismatch`、`retryable: true` 与 `expected_protocol_version`。遇到版本不匹配、网络故障、响应体读取失败、HTTP 408、429 或 5xx（含 `503 transient`）时，Agent 在租约内保留同一模型响应，暂停领取并重试结算。`400 invalid_request`、`422 rejected`、401、403 或陈旧纪元会终止该次提交。
+
+`ai.agent.mode` 默认 `auto`，在 HA 下解析为 `external`，其他拓扑解析为 `embedded`。`ai.agent.concurrency` 默认 1（1–64，SQLite 每个实例最多持有 8 个任务），`ai.agent.lease_duration` 默认 30s，`ai.agent.lease_renew_interval` 默认 10s。外置进程使用 `lazy-observe agent --platform-url https://observe.example.com --token-file /run/secrets/agent`。Token 仅从文件读取，非回环地址默认要求 HTTPS。连接测试由网关发起，另见[部署指南](deployment.md)。
+
 #### 告警通知载荷
 
 当服务端配置了 `external_url`（`LO_EXTERNAL_URL`）时，出站告警通知会在发送阶段派生绝对控制台链接（未配置 `external_url` 时省略所有链接字段，载荷与既有 **v0** 完全一致；新增可选字段向后兼容，协议版本保持 **v0**）：
 
 - **Webhook JSON**：顶层可选字符串字段 `url` 与每条告警可选字符串字段 `alerts[].url`（未配置 `external_url` 时省略；风暴与渠道测试通知不填 `alerts[].url`）。Issue 告警既有的相对路径字段 `annotations.link` 与 `annotations.issue` 保持不变。
-- **Email（`smtp`）**：邮件正文为缩进 JSON 载荷，编码时不做 HTML 转义（`&`、`<`、`>` 保持原样）。存在顶层 `url` 时，正文首行为 `View in lazy-observe: <url>`，随后接 `\r\n\r\n` 与 JSON。
+- **Email（`smtp`）**：`issue_ai_analysis` 的正文仅含一行 `AI analysis: <ai_summary>`，可在上方附控制台链接。其他通知的正文为缩进 JSON 载荷，编码时不做 HTML 转义（`&`、`<`、`>` 保持原样）。存在顶层 `url` 时，正文首行为 `View in lazy-observe: <url>`，随后接 `\r\n\r\n` 与 JSON。
 - **渲染后的注解**：原生规则告警携带评估期渲染后的注解（渲染失败时为模板原文），Webhook `alerts[].annotations`、SMTP JSON 正文、IM 渠道与控制台告警事件看到的是同一份结果。`resolved` 告警复用最后一次 firing 评估时渲染的注解。
-- **Issue AI 分析**：自动 Issue AI 分析已完成时，`new_issue` 告警可携带 `annotations.ai_summary`（单行，最多 500 字符）。不再输出 `ai_probable_causes` 与 `ai_suggested_actions`，`regression` 告警不带任何 AI 注解；完整分析仍在控制台的 Issue 详情中展示。
+- **Issue AI 分析**：若发布时 `notify_on_automatic_analysis` 为 `true`，自动任务成功后会触发 `issue_ai_analysis` 通知，携带该任务的 `annotations.ai_summary` 和已配置的控制台链接。手工任务不触发此通知。自动 Issue AI 分析已完成时，`new_issue` 告警可携带 `annotations.ai_summary`（单行，最多 500 字符）。不再输出 `ai_probable_causes` 与 `ai_suggested_actions`，`regression` 告警不带任何 AI 注解；完整分析仍在控制台的 Issue 详情中展示。
 - **邮件主题**：`Subject` 与 IM 渠道使用同一标题（如 `[FIRING][CRITICAL] <project> / <summary> (+2 more)`），含非 ASCII 字符时按 RFC 2047 编码。
 - **控制台深链查询参数**：控制台链接基于 `<external_url>` 构造，任意控制台路由均支持 `project=<slug>`，`/alerts` 页面还支持 `fingerprint`、`rule` 与 `status` 查询参数（例如 `/alerts?fingerprint=<fp>&project=<slug>`、`/alerts?project=<slug>&rule=<rule>`、`/alerts?project=<slug>&status=firing`、`/issues/<id>?project=<slug>`、`/issues?project=<slug>` 与 `/alerts/channels?project=<slug>`）。当前登录用户无法打开链接中的 `project`（已删除、已改名或无权限）时，控制台显示错误页，不会回落到其他项目。
 
@@ -109,7 +198,7 @@ http(s)://<host>/p/<project-slug>@<token>[/]
 
 项目 API Token 只能摄取：SDK DSN 里的 Token 只用于第 2.1 节列出的摄取端点。所有读路由（含 `/mcp`、`/api/system/info`）收到项目 Token 时返回 `403`，响应体 `code` 为 `ingest_only_token`；读操作只接受会话 Cookie（新签发会话令牌使用 `lss_...` 前缀，与 `los_...` 上传令牌隔离，存量会话按摘要平滑兼容），或用户 API Token（`lou_...`）加 `X-LO-Project` 请求头（以及 `/api/projects/:id*` 路径参数）。
 
-全局账号角色收口为 `admin` 与 `user` 两档。所有项目（包括 `default` 与受保护的自观测项目 `lazy-observe`）对 `user` 均采用显式授权：须由管理员通过 `/api/projects/:id/members/:userID` 分配项目级 `member` 或 `viewer`。请求目标项目不存在返回 `404 project_not_found`，无权限访问返回 `403 project_forbidden`（绝不返回 `401`）；`GET /api/system/info` 在已登录且无项目权限时仍可读。用户 API Token（`lou_...`）默认 `project_scope: "all_accessible"`，创建时（`POST /api/auth/tokens`）可选设置为 `project_scope: "selected_projects"` 与 `project_ids`；实际生效始终取用户当前可访问项目与 `project_ids` 的交集（含全局 `admin` 持有的范围限定 Token），当绑定项目全部被删除时严格降为 0 个可访问项目（fail-closed）。此外，`selected_projects` 作用域的 `lou_` Token 即使归属全局 `admin`，在全局管理员端点（包括 `/api/users*`、`/api/audit`、`/api/ai/settings`、`POST /api/ai/test`、`POST /api/projects`、`/api/system/error-inbox` 以及 `/metrics`）上也会被拒绝（返回 `403` 与 `code: project_forbidden`）。
+全局账号角色收口为 `admin` 与 `user` 两档。所有项目（包括 `default` 与受保护的自观测项目 `lazy-observe`）对 `user` 均采用显式授权：须由管理员通过 `/api/projects/:id/members/:userID` 分配项目级 `member` 或 `viewer`。请求目标项目不存在返回 `404 project_not_found`，无权限访问返回 `403 project_forbidden`（绝不返回 `401`）；`GET /api/system/info` 在已登录且无项目权限时仍可读。用户 API Token（`lou_...`）默认 `project_scope: "all_accessible"`，创建时（`POST /api/auth/tokens`）可选设置为 `project_scope: "selected_projects"` 与 `project_ids`；实际生效始终取用户当前可访问项目与 `project_ids` 的交集（含全局 `admin` 持有的范围限定 Token），当绑定项目全部被删除时严格降为 0 个可访问项目（fail-closed）。此外，`selected_projects` 作用域的 `lou_` Token 即使归属全局 `admin`，在全局管理员端点（包括 `/api/users*`、`/api/audit`、`/api/ai/settings`、`/api/ai/agent-tokens*`、`/api/ai/agents`、`POST /api/ai/test`、`POST /api/projects`、`/api/system/error-inbox` 以及 `/metrics`）上也会被拒绝（返回 `403` 与 `code: project_forbidden`）。
 
 Source Map 上传使用独立的项目级保密凭据 Source Map 上传 Token（`los_...`）。DSN 形状不变（`http(s)://<host>/p/<project-slug>@<los_...>[/]`），bundler-plugin 与 `lazy-observe-sourcemaps` CLI 照常解析 DSN，只是其中放的是上传 Token；它只放进 CI secret，不下发给浏览器。admin（全局角色，与项目 API Token 的管理权限相同）在 Web UI“系统 → 项目 → 管理令牌”创建与吊销（`GET|POST /api/projects/:id/source-map-upload-tokens`、`DELETE /api/projects/:id/source-map-upload-tokens/:tokenID`，均需 admin；值只在创建响应里返回一次，创建与吊销写审计 `source_map_upload_token.create` / `source_map_upload_token.revoke`）。鉴权规则如下：
 

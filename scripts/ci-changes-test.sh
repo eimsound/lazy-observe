@@ -114,6 +114,7 @@ expect_flag 'internal/db/ent/client.go' go build e2e ha meta_pg sdk_journeys
 expect_flag 'internal/meta/store.go' go build e2e ha meta_pg sdk_journeys
 expect_flag 'internal/meta/migrations/postgres/0001_baseline.sql' go build e2e ha meta_pg sdk_journeys
 expect_flag 'internal/embeddedpg/pg.go' go build e2e ha meta_pg sdk_journeys
+expect_flag 'internal/issueai/snapshot_builder.go' go build e2e ha meta_pg sdk_journeys
 expect_flag 'entc.mod' go build e2e ha meta_pg sdk_journeys
 expect_flag 'entc.sum' go build e2e ha meta_pg sdk_journeys
 expect_flag 'tools/entgen/main.go' go build e2e ha meta_pg sdk_journeys
@@ -148,6 +149,7 @@ expect_flag 'sdk/python/lazy_observe/__init__.py' sdk_python sdk_journeys
 expect_flag 'sdk/scripts/sdk-publish.sh' go sdk_go sdk_node sdk_browser sdk_python sdk_journeys
 expect_flag 'sdk/testdata/dsn/cases.json' go sdk_go sdk_node sdk_browser sdk_python sdk_journeys
 expect_flag 'sdk/testdata/vitals/ua_cases.json' go sdk_go sdk_node sdk_browser sdk_python sdk_journeys
+expect_flag 'sdk/testdata/http/route_contract.json' go web sdk_go sdk_node sdk_browser sdk_python sdk_journeys
 expect_flag 'scripts/sdk-journeys.sh' go sdk_journeys
 expect_flag 'scripts/e2e-web-self-monitoring.mjs' go sdk_journeys
 

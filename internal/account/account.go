@@ -96,6 +96,14 @@ func Stage(err error) string {
 	return "account"
 }
 
+// AuthenticatedSession pairs a verified session user with the session's
+// absolute expiry timestamp so short-lived local caches can clamp entry
+// lifetimes and never serve a session past its expiry.
+type AuthenticatedSession struct {
+	User      User
+	ExpiresAt time.Time
+}
+
 type User struct {
 	ID          int        `json:"id"`
 	Username    string     `json:"username"`
@@ -327,21 +335,41 @@ func (m *Manager) invalidLogin(ctx context.Context, username string, facts Audit
 }
 
 func (m *Manager) AuthenticateSession(ctx context.Context, token string) (User, error) {
-	userID, err := m.sessions.Authenticate(ctx, strings.TrimSpace(token), m.now())
+	authenticated, err := m.AuthenticateSessionWithExpiry(ctx, token)
+	if err != nil {
+		return User{}, err
+	}
+	return authenticated.User, nil
+}
+
+// AuthenticateSessionWithExpiry verifies token and returns both the current
+// user record and the session's absolute expiration time.
+func (m *Manager) AuthenticateSessionWithExpiry(ctx context.Context, token string) (AuthenticatedSession, error) {
+	trimmed := strings.TrimSpace(token)
+	var (
+		userID    int
+		expiresAt time.Time
+		err       error
+	)
+	if withExpiry, ok := m.sessions.(expirySessions); ok {
+		userID, expiresAt, err = withExpiry.AuthenticateWithExpiry(ctx, trimmed, m.now())
+	} else {
+		userID, err = m.sessions.Authenticate(ctx, trimmed, m.now())
+	}
 	if err != nil {
 		if errors.Is(err, ErrSessionNotFound) {
-			return User{}, &Error{Code: CodeInvalidCredentials, Cause: err}
+			return AuthenticatedSession{}, &Error{Code: CodeInvalidCredentials, Cause: err}
 		}
-		return User{}, unavailable("session_authenticate", AuditFacts{}, err)
+		return AuthenticatedSession{}, unavailable("session_authenticate", AuditFacts{}, err)
 	}
 	stored, err := m.metadata.GetUser(ctx, userID)
 	if err != nil {
 		if meta.IsNotFound(err) {
-			return User{}, &Error{Code: CodeInvalidCredentials, Cause: err}
+			return AuthenticatedSession{}, &Error{Code: CodeInvalidCredentials, Cause: err}
 		}
-		return User{}, unavailable("current_user", AuditFacts{}, err)
+		return AuthenticatedSession{}, unavailable("current_user", AuditFacts{}, err)
 	}
-	return userFromMeta(stored), nil
+	return AuthenticatedSession{User: userFromMeta(stored), ExpiresAt: expiresAt}, nil
 }
 
 func (m *Manager) AuthenticateUserToken(ctx context.Context, token string) (User, error) {

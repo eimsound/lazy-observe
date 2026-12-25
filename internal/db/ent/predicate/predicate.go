@@ -33,9 +33,6 @@ type Issue func(*sql.Selector)
 // IssueAIAttempt is the predicate function for issueaiattempt builders.
 type IssueAIAttempt func(*sql.Selector)
 
-// IssueAIAttemptEvent is the predicate function for issueaiattemptevent builders.
-type IssueAIAttemptEvent func(*sql.Selector)
-
 // IssueAIContextSnapshot is the predicate function for issueaicontextsnapshot builders.
 type IssueAIContextSnapshot func(*sql.Selector)
 

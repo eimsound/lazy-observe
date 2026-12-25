@@ -1,6 +1,7 @@
 package scrape
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -20,23 +21,56 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const emptyScrapeConfigYAML = "scrape_configs: []\n"
+const (
+	emptyScrapeConfigYAML = "scrape_configs: []\n"
+	envTemplatePrefix     = "%{"
+)
+
+func containsEnvTemplate(s string) bool {
+	return strings.Contains(s, envTemplatePrefix)
+}
+
+func queryContainsEnvTemplate(values url.Values) bool {
+	for k, vals := range values {
+		if containsEnvTemplate(k) {
+			return true
+		}
+		for _, v := range vals {
+			if containsEnvTemplate(v) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ErrProxyRequired is returned when enabled scrape targets are rendered without
+// egress proxy settings, preventing accidental fail-open direct scraping.
+var ErrProxyRequired = errors.New("scrape egress proxy settings are required to render enabled targets")
 
 type vmagentConfig struct {
 	ScrapeConfigs []scrapeConfig `yaml:"scrape_configs"`
 }
 
+type proxyBasicAuthConfig struct {
+	Username string `yaml:"username"`
+	Password string `yaml:"password"`
+}
+
 type scrapeConfig struct {
-	JobName         string              `yaml:"job_name"`
-	ScrapeInterval  string              `yaml:"scrape_interval"`
-	ScrapeTimeout   string              `yaml:"scrape_timeout"`
-	FollowRedirects bool                `yaml:"follow_redirects"`
-	SampleLimit     int                 `yaml:"sample_limit"`
-	LabelLimit      int                 `yaml:"label_limit"`
-	Scheme          string              `yaml:"scheme"`
-	MetricsPath     string              `yaml:"metrics_path"`
-	Params          map[string][]string `yaml:"params,omitempty"`
-	StaticConfigs   []staticConfig      `yaml:"static_configs"`
+	JobName          string                `yaml:"job_name"`
+	ScrapeInterval   string                `yaml:"scrape_interval"`
+	ScrapeTimeout    string                `yaml:"scrape_timeout"`
+	FollowRedirects  bool                  `yaml:"follow_redirects"`
+	DisableKeepAlive bool                  `yaml:"disable_keepalive"`
+	SampleLimit      int                   `yaml:"sample_limit"`
+	LabelLimit       int                   `yaml:"label_limit"`
+	ProxyURL         string                `yaml:"proxy_url,omitempty"`
+	ProxyBasicAuth   *proxyBasicAuthConfig `yaml:"proxy_basic_auth,omitempty"`
+	Scheme           string                `yaml:"scheme"`
+	MetricsPath      string                `yaml:"metrics_path"`
+	Params           map[string][]string   `yaml:"params,omitempty"`
+	StaticConfigs    []staticConfig        `yaml:"static_configs"`
 }
 
 type staticConfig struct {
@@ -47,15 +81,18 @@ type staticConfig struct {
 // JobName returns the deterministic vmagent scrape job name for a target.
 func JobName(t meta.ScrapeTargetView) string { return fmt.Sprintf("scrape-%d", t.ID) }
 
-// Render is a pure function that deterministically renders enabled scrape
-// targets into vmagent YAML configuration without accessing storage or disk.
-// Corrupt target rows are skipped and disallowed labels are dropped so a single
-// malformed record cannot poison global scraping.
-func Render(targets []meta.ScrapeTargetView) ([]byte, error) {
-	return renderTargets(targets, nil)
+// RenderWithProxy deterministically renders enabled scrape targets with the
+// given local egress proxy settings attached to every job. Corrupt target rows
+// are skipped and disallowed labels are dropped so a single malformed record
+// cannot poison global scraping.
+func RenderWithProxy(targets []meta.ScrapeTargetView, proxy ProxySettings) ([]byte, error) {
+	return renderTargets(targets, proxy, nil)
 }
 
-func renderTargets(targets []meta.ScrapeTargetView, logger *slog.Logger) ([]byte, error) {
+func renderTargets(targets []meta.ScrapeTargetView, proxy ProxySettings, logger *slog.Logger) ([]byte, error) {
+	if err := proxy.Validate(); err != nil {
+		return nil, err
+	}
 	ordered := append([]meta.ScrapeTargetView(nil), targets...)
 	sort.Slice(ordered, func(i, j int) bool {
 		if ordered[i].ID != ordered[j].ID {
@@ -78,6 +115,33 @@ func renderTargets(targets []meta.ScrapeTargetView, logger *slog.Logger) ([]byte
 					"skipping scrape target without project slug while rendering config",
 					"target_id",
 					target.ID,
+					"project_id",
+					target.Project.ID,
+				)
+			}
+			continue
+		}
+		if containsEnvTemplate(target.Project.Slug) {
+			if logger != nil {
+				logger.Warn(
+					"skipping scrape target with disallowed placeholder in project slug while rendering config",
+					"target_id",
+					target.ID,
+					"project_id",
+					target.Project.ID,
+				)
+			}
+			continue
+		}
+		proxyUsername := FormatProxyUsername(target.Project.ID, target.ID)
+		if proxyUsername == "" {
+			if logger != nil {
+				logger.Warn(
+					"skipping scrape target without valid project/target ids while rendering config",
+					"target_id",
+					target.ID,
+					"project_id",
+					target.Project.ID,
 				)
 			}
 			continue
@@ -89,8 +153,8 @@ func renderTargets(targets []meta.ScrapeTargetView, logger *slog.Logger) ([]byte
 					"skipping invalid scrape target URL while rendering config",
 					"target_id",
 					target.ID,
-					"project",
-					target.Project.Slug,
+					"project_id",
+					target.Project.ID,
 					"error",
 					err,
 				)
@@ -104,8 +168,8 @@ func renderTargets(targets []meta.ScrapeTargetView, logger *slog.Logger) ([]byte
 					"skipping scrape target with invalid interval while rendering config",
 					"target_id",
 					target.ID,
-					"project",
-					target.Project.Slug,
+					"project_id",
+					target.Project.ID,
 					"error",
 					err,
 				)
@@ -119,17 +183,15 @@ func renderTargets(targets []meta.ScrapeTargetView, logger *slog.Logger) ([]byte
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			if !isAllowedCustomLabelName(k) || len(target.Labels[k]) > maxLabelValueLen ||
-				strings.ContainsAny(target.Labels[k], "\r\n\x00") {
+			if containsEnvTemplate(k) || !isAllowedCustomLabelName(k) || len(target.Labels[k]) > maxLabelValueLen ||
+				strings.ContainsAny(target.Labels[k], "\r\n\x00") || containsEnvTemplate(target.Labels[k]) {
 				if logger != nil {
 					logger.Warn(
 						"dropping disallowed scrape target label while rendering config",
 						"target_id",
 						target.ID,
-						"project",
-						target.Project.Slug,
-						"label",
-						k,
+						"project_id",
+						target.Project.ID,
 					)
 				}
 				continue
@@ -142,34 +204,67 @@ func renderTargets(targets []meta.ScrapeTargetView, logger *slog.Logger) ([]byte
 		for k, values := range u.Query() {
 			params[k] = values
 		}
+		if containsEnvTemplate(u.Host) || containsEnvTemplate(u.Path) || queryContainsEnvTemplate(params) {
+			if logger != nil {
+				logger.Warn(
+					"skipping scrape target with disallowed placeholder while rendering config",
+					"target_id",
+					target.ID,
+					"project_id",
+					target.Project.ID,
+				)
+			}
+			continue
+		}
+		var proxyAuth *proxyBasicAuthConfig
+		if !proxy.IsZero() {
+			proxyAuth = &proxyBasicAuthConfig{
+				Username: proxyUsername,
+				Password: proxy.Password,
+			}
+		}
 		cfg.ScrapeConfigs = append(
 			cfg.ScrapeConfigs,
 			scrapeConfig{
-				JobName:         job,
-				ScrapeInterval:  intervalLiteral,
-				ScrapeTimeout:   scrapeTimeoutForInterval(intervalDur),
-				FollowRedirects: false,
-				SampleLimit:     defaultSampleLimit,
-				LabelLimit:      defaultLabelLimit,
-				Scheme:          u.Scheme,
-				MetricsPath:     u.Path,
-				Params:          params,
-				StaticConfigs:   []staticConfig{{Targets: []string{u.Host}, Labels: labels}},
+				JobName:          job,
+				ScrapeInterval:   intervalLiteral,
+				ScrapeTimeout:    scrapeTimeoutForInterval(intervalDur),
+				FollowRedirects:  false,
+				DisableKeepAlive: !proxy.IsZero(),
+				SampleLimit:      defaultSampleLimit,
+				LabelLimit:       defaultLabelLimit,
+				ProxyURL:         proxy.URL,
+				ProxyBasicAuth:   proxyAuth,
+				Scheme:           u.Scheme,
+				MetricsPath:      u.Path,
+				Params:           params,
+				StaticConfigs:    []staticConfig{{Targets: []string{u.Host}, Labels: labels}},
 			},
 		)
 	}
-	return yaml.Marshal(cfg)
+	if len(cfg.ScrapeConfigs) > 0 && proxy.IsZero() {
+		return nil, ErrProxyRequired
+	}
+	out, err := yaml.Marshal(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if bytes.Contains(out, []byte(envTemplatePrefix)) {
+		return nil, errors.New("rendered scrape config contains disallowed environment variable placeholder")
+	}
+	return out, nil
 }
 
-func WriteConfig(ctx context.Context, store *meta.Store, path string) error {
-	return WriteConfigWithLogger(ctx, store, path, slog.Default())
-}
-
-// WriteConfigWithLogger renders enabled scrape targets to path atomically,
-// skipping corrupt rows with a warning so one bad record cannot poison global
-// vmagent scraping or prevent startup.
-func WriteConfigWithLogger(ctx context.Context, store *meta.Store, path string, logger *slog.Logger) error {
-	data, err := renderConfig(ctx, store, logger)
+// WriteConfigWithProxy renders enabled scrape targets with egress proxy
+// settings to path atomically with owner-only (0600) file permissions.
+func WriteConfigWithProxy(
+	ctx context.Context,
+	store *meta.Store,
+	path string,
+	proxy ProxySettings,
+	logger *slog.Logger,
+) error {
+	data, err := renderConfigWithProxy(ctx, store, proxy, logger)
 	if err != nil {
 		return err
 	}
@@ -180,7 +275,12 @@ func WriteEmptyConfig(path string) error {
 	return writeAtomicFile(path, []byte(emptyScrapeConfigYAML))
 }
 
-func renderConfig(ctx context.Context, store *meta.Store, logger *slog.Logger) ([]byte, error) {
+func renderConfigWithProxy(
+	ctx context.Context,
+	store *meta.Store,
+	proxy ProxySettings,
+	logger *slog.Logger,
+) ([]byte, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -188,12 +288,12 @@ func renderConfig(ctx context.Context, store *meta.Store, logger *slog.Logger) (
 	if err != nil {
 		return nil, err
 	}
-	return renderTargets(targets, logger)
+	return renderTargets(targets, proxy, logger)
 }
 
 func writeAtomicFile(path string, data []byte) error {
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	tmpFile, err := os.CreateTemp(dir, ".scrape-*.yml.tmp")
@@ -218,7 +318,7 @@ func writeAtomicFile(path string, data []byte) error {
 	if err := tmpFile.Close(); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmpPath, 0o644); err != nil {
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
@@ -233,7 +333,7 @@ func validateLabels(labels map[string]string) error {
 		return fmt.Errorf("%w: at most %d custom labels are allowed", ErrInvalidTarget, maxCustomLabelsPerTarget)
 	}
 	for key, val := range labels {
-		if !isAllowedCustomLabelName(key) {
+		if containsEnvTemplate(key) || !isAllowedCustomLabelName(key) {
 			return fmt.Errorf("%w: invalid or reserved label %q", ErrInvalidTarget, key)
 		}
 		if len(val) > maxLabelValueLen {
@@ -241,6 +341,13 @@ func validateLabels(labels map[string]string) error {
 		}
 		if strings.ContainsAny(val, "\r\n\x00") {
 			return fmt.Errorf("%w: label %q value contains control characters", ErrInvalidTarget, key)
+		}
+		if containsEnvTemplate(val) {
+			return fmt.Errorf(
+				"%w: label %q value must not contain '%%{' environment variable placeholder syntax",
+				ErrInvalidTarget,
+				key,
+			)
 		}
 	}
 	return nil
@@ -322,7 +429,11 @@ func scrapeTimeoutForInterval(interval time.Duration) string {
 }
 
 func parseTargetURL(raw string) (*url.URL, int, error) {
-	u, err := url.Parse(strings.TrimSpace(raw))
+	trimmed := strings.TrimSpace(raw)
+	if containsEnvTemplate(trimmed) {
+		return nil, 0, errors.New("url must not contain '%{' environment variable placeholder syntax")
+	}
+	u, err := url.Parse(trimmed)
 	if err != nil {
 		return nil, 0, errors.New("invalid url")
 	}
@@ -330,6 +441,9 @@ func parseTargetURL(raw string) (*url.URL, int, error) {
 	if (scheme != "http" && scheme != "https") || u.Opaque != "" || u.Hostname() == "" || u.User != nil ||
 		u.Fragment != "" {
 		return nil, 0, errors.New("url must be http(s)://host:port/metrics")
+	}
+	if hasIPZone(u.Hostname()) {
+		return nil, 0, errors.New("IPv6 zone identifiers are not allowed")
 	}
 	rawPort := u.Port()
 	if rawPort == "" {
@@ -344,29 +458,16 @@ func parseTargetURL(raw string) (*url.URL, int, error) {
 	if u.Path == "" {
 		u.Path = "/metrics"
 	}
+	if containsEnvTemplate(u.Host) || containsEnvTemplate(u.Path) || queryContainsEnvTemplate(u.Query()) {
+		return nil, 0, errors.New("url must not contain '%{' environment variable placeholder syntax")
+	}
 	return u, port, nil
 }
 
-func normalizeHostPortKey(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return ""
+func hasIPZone(host string) bool {
+	if strings.Contains(host, "%") {
+		return true
 	}
-	host, rawPort, err := net.SplitHostPort(raw)
-	if err != nil {
-		return ""
-	}
-	port, _, err := outbound.NormalizePort(rawPort)
-	if err != nil {
-		return ""
-	}
-	return hostPortKey(host, port)
-}
-
-func hostPortKey(host string, port int) string {
-	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	if addr, err := netip.ParseAddr(host); err == nil {
-		host = addr.Unmap().String()
-	}
-	return net.JoinHostPort(host, strconv.Itoa(port))
+	addr, err := netip.ParseAddr(host)
+	return err == nil && addr.Zone() != ""
 }

@@ -63,8 +63,12 @@ func (g *Gateway) changePassword(c fiber.Ctx) error {
 	)
 	g.auditAccountFacts(c, facts)
 	if err != nil {
+		if account.Stage(err) == "session_revoke_others" || shouldInvalidateOnAccountError(err) {
+			g.notifyAuthInvalidation(c.Context())
+		}
 		return accountAPIError(c, err)
 	}
+	g.notifyAuthInvalidation(c.Context())
 	g.removeInitialAdminPasswordFile(u.Username)
 	return c.SendStatus(fiber.StatusNoContent)
 }
@@ -108,6 +112,10 @@ func (g *Gateway) updateMe(c fiber.Ctx) error {
 	if err != nil {
 		return accountAPIError(c, err)
 	}
+	// updateMe only modifies non-auth profile fields (display_name, email), and
+	// GET /api/auth/me reads the authoritative user row from the database. Skip
+	// auth-cache invalidation so a signed-in user cannot flush every replica's
+	// caches by looping PUT /api/auth/me.
 	return c.JSON(updated)
 }
 
@@ -130,9 +138,24 @@ func (g *Gateway) deleteMySession(c fiber.Ctx) error {
 	facts, err := g.account.RevokeSession(c.Context(), accountUser(u), id)
 	g.auditAccountFacts(c, facts)
 	if err != nil {
+		if shouldInvalidateOnAccountError(err) {
+			g.notifyAuthInvalidation(c.Context())
+		}
 		return accountAPIError(c, err)
 	}
+	g.notifyAuthInvalidation(c.Context())
 	return c.SendStatus(fiber.StatusNoContent)
+}
+
+// shouldInvalidateOnAccountError reports whether an account-mutation error may
+// have occurred after the database committed (for example a lost commit ACK),
+// in which case caches must still be flushed and remote replicas notified.
+func shouldInvalidateOnAccountError(err error) bool {
+	if err == nil {
+		return false
+	}
+	code := account.Code(err)
+	return code == account.CodeUnavailable || code == ""
 }
 
 func accountAPIError(c fiber.Ctx, err error) error {

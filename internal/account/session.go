@@ -34,6 +34,14 @@ type Sessions interface {
 	RevokeOthers(context.Context, int, string) error
 }
 
+type expirySessions interface {
+	AuthenticateWithExpiry(context.Context, string, time.Time) (int, time.Time, error)
+}
+
+type metadataSessionExpiryStore interface {
+	AuthenticateAccountSessionWithExpiry(context.Context, string, time.Time) (int, time.Time, error)
+}
+
 type metadataSessionStore interface {
 	CreateAccountSession(context.Context, meta.AccountSession) error
 	AuthenticateAccountSession(context.Context, string, time.Time) (int, error)
@@ -65,11 +73,27 @@ func (s *metadataSessions) Create(
 }
 
 func (s *metadataSessions) Authenticate(ctx context.Context, token string, now time.Time) (int, error) {
+	userID, _, err := s.AuthenticateWithExpiry(ctx, token, now)
+	return userID, err
+}
+
+func (s *metadataSessions) AuthenticateWithExpiry(
+	ctx context.Context,
+	token string,
+	now time.Time,
+) (int, time.Time, error) {
+	if withExpiry, ok := s.store.(metadataSessionExpiryStore); ok {
+		userID, expiresAt, err := withExpiry.AuthenticateAccountSessionWithExpiry(ctx, token, now)
+		if err != nil && (meta.IsNotFound(err) || meta.IsInvalidCredentials(err)) {
+			return 0, time.Time{}, ErrSessionNotFound
+		}
+		return userID, expiresAt, err
+	}
 	userID, err := s.store.AuthenticateAccountSession(ctx, token, now)
 	if err != nil && (meta.IsNotFound(err) || meta.IsInvalidCredentials(err)) {
-		return 0, ErrSessionNotFound
+		return 0, time.Time{}, ErrSessionNotFound
 	}
-	return userID, err
+	return userID, time.Time{}, err
 }
 
 func (s *metadataSessions) Delete(ctx context.Context, token string) error {
@@ -126,12 +150,24 @@ func (s *stateSessions) Create(
 	return token, nil
 }
 
-func (s *stateSessions) Authenticate(ctx context.Context, token string, _ time.Time) (int, error) {
+func (s *stateSessions) Authenticate(ctx context.Context, token string, now time.Time) (int, error) {
+	userID, _, err := s.AuthenticateWithExpiry(ctx, token, now)
+	return userID, err
+}
+
+func (s *stateSessions) AuthenticateWithExpiry(
+	ctx context.Context,
+	token string,
+	_ time.Time,
+) (int, time.Time, error) {
 	session, err := s.store.Get(ctx, token)
 	if errors.Is(err, state.ErrNotFound) {
-		return 0, ErrSessionNotFound
+		return 0, time.Time{}, ErrSessionNotFound
 	}
-	return session.UserID, err
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	return session.UserID, session.ExpiresAt.UTC(), nil
 }
 
 func (s *stateSessions) Delete(ctx context.Context, token string) error {

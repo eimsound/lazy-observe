@@ -159,8 +159,12 @@ The example configuration lists canonical path-shaped environment variable names
 | `security.trusted_proxies` | `[]` | Reverse proxy IPs or CIDRs trusted for `X-Forwarded-For` client IP rate limiting |
 | `security.secret_key_file` | empty | Platform AES-256-GCM key file path; empty uses `<data_dir>/secret.key` |
 | `security.admin_password_file` | empty | Operator-managed initial `admin` password file path |
-| `security.outbound_allowlist` | `[]` | Explicit CIDRs, hosts, or `host:port` entries exempted from outbound SSRF private/loopback blocking for scrape targets, alert channels (managed and tested by project `member` and `admin` users), and AI endpoints; link-local and cloud metadata addresses remain blocked |
+| `security.outbound_allowlist` | `[]` | Explicit CIDRs, hosts, or `host:port` entries exempted from outbound SSRF non-public address blocking (loopback, RFC 1918/ULA private, CGNAT, NAT64, deprecated IPv4-compatible `::/96`, deprecated site-local `fec0::/10`, 6to4 `2002::/16`, Teredo `2001::/32`, multicast, and reserved ranges) for scrape targets (enforced at both save time and scrape dial time through an authenticated loopback egress proxy), alert channels (managed and tested by project `member` and `admin` users), and AI endpoints; link-local (`169.254.0.0/16`, `fe80::/10`, and link-local multicast `224.0.0.0/24`, `ff02::/16`) and cloud metadata addresses (`169.254.169.254`, Azure WireServer `168.63.129.16`, `100.100.100.200`, `fd00:ec2::254`, GCP IPv6 `fd20:ce::254`, embedded IPv4 forms under NAT64 `64:ff9b::/96` or `::/96`, and metadata hostnames) remain blocked. Entries containing IPv6 zone identifiers (such as `fc00::1%eth0` or `[::1%lo]:9100`) are rejected during configuration validation |
 | `ai.pricing_file` | empty | Optional static LLM token pricing override file path |
+| `ai.agent.mode` | `auto` | Gateways resolve the topology or honor an explicit `embedded` or `external` |
+| `ai.agent.concurrency` | `1` | Concurrent jobs per agent, 1–64 with a SQLite cap of 8 |
+| `ai.agent.lease_duration` | `30s` | Lease issued by the platform, minimum 1ms |
+| `ai.agent.lease_renew_interval` | `10s` | Positive interval, capped at one third of the issued lease |
 
 ### First admin password
 
@@ -180,7 +184,7 @@ lazy-observe admin reset-password --username operator --password-file /run/secre
 
 The command targets `admin` by default. Pass `--username` to choose another account. Only the `admin` account can use a generated password, and only when `security.admin_password_file` is unset. In generated mode, the command writes the password to `<data_dir>/initial-admin-password` with mode `0600`, prints only the path, and sets `must_change_password`. If that file already exists, the command prints `replacing existing <path>` before overwriting it and never prints its contents.
 
-Every other account, and every deployment that sets `security.admin_password_file` (including all HA deployments), must pass `--password-file`. The command refuses to generate a password rather than modify a deployer-owned file. A file passed to `--password-file` follows the same rules as `security.admin_password_file`. The CLI ignores surrounding whitespace, requires at least 8 characters, and does not force a password change. The command connects directly to the metadata database, revokes every session for that account, and exits non-zero if the account does not exist. When `redis.enabled` is true, pass the same `redis.*` configuration so the CLI revokes Redis sessions as well. It also records an `auth.password_reset` audit event with actor `cli`.
+Every other account, and every deployment that sets `security.admin_password_file` (including all HA deployments), must pass `--password-file`. The command refuses to generate a password rather than modify a deployer-owned file. A file passed to `--password-file` follows the same rules as `security.admin_password_file`. The CLI ignores surrounding whitespace, requires at least 8 characters, and does not force a password change. The command connects directly to the metadata database, revokes every session for that account (taking effect on the very next request even without Redis), and exits non-zero if the account does not exist. When `redis.enabled` is true, pass the same `redis.*` configuration so the CLI revokes Redis sessions and publishes a cross-replica auth invalidation as well. It also records an `auth.password_reset` audit event with actor `cli`.
 
 With `redis.enabled`, the command also clears the Redis-backed login lockout for that account so the new password works after repeated failed sign-ins. A single-process deployment holds the lockout counter in gateway memory, which the CLI cannot reach. Restart the gateway if that account is locked out.
 
@@ -263,9 +267,32 @@ Back up the key with the same care as the metadata database, because losing it m
 
 ### Optional AI access layer
 
-AI is disabled by default. Administrators configure the provider (`openai`, `anthropic`, `deepseek`, or `ollama`), optional `base_url`, model, and API key exclusively in **System > AI settings**. The server stores provider settings and the API key in metadata, encrypts the API key with `security.secret_key_file`, and never returns the key to the browser. There is no server YAML or `LO_AI_*` interface for provider configuration or API keys. Only static LLM token pricing overrides live in server configuration under `ai.pricing_file` (`LO_AI_PRICING_FILE`).
+AI is disabled by default. Administrators configure the provider (`openai`, `anthropic`, `deepseek`, or `ollama`), optional `base_url`, model, and API key in **System > AI settings** or with `PUT /api/ai/settings`. The server stores provider settings and the API key in metadata, encrypts the API key with `security.secret_key_file`, and never returns the key to the browser. There is no server YAML or `LO_AI_*` interface for provider configuration or API keys. Static LLM token pricing overrides live in server configuration under `ai.pricing_file` (`LO_AI_PRICING_FILE`).
 
-When enabled, the gateway supports admin connectivity testing, natural-language MetricsQL and LogsQL generation and explanation, and asynchronous analysis for new Issues. Generated queries run through the project-isolated gateway with response and time limits. Issue analysis gathers bounded cross-signal evidence and never delays error ingestion. Prompt and completion content is not collected unless an SDK opts in.
+With global AI enabled, administrators can test connectivity and users can generate and explain MetricsQL and LogsQL. Generated queries run through the project-isolated gateway with response and time limits. Project members and administrators can request Issue analysis manually. For automatic analysis of future issues, an administrator must also enable `automatic_issue_analysis_enabled` for that project. Error ingestion and alert delivery proceed without waiting for the model.
+
+**Data sent to the model.** The server aggregates error events, stacks, related traces and logs, release information and service metrics. It sends the evidence retained after size trimming as-is to the configured AI provider. The context budget controls size and relevance. It does not redact sensitive data. Configure collection and redaction in your SDK or client to control what reaches the server. Collecting raw prompts and completions for LLM observability is a separate SDK opt-in.
+
+Set `issue_analysis_history_retention_days` to 1–365 days or leave it at `null` to inherit `retention.logs`. See [history cleanup](operations.md#34-issue-ai) and the [API and settings reference](version-matrix.md).
+
+To verify a source checkout, run `mise run e2e-issue-ai`. It uses a disposable instance, real Victoria storage, a local mock provider and a webhook. No external API key is needed. The core `mise run e2e` journey runs with global AI disabled.
+
+### HA and external Issue AI agents
+
+With `ai.agent.mode` (`LO_AI_AGENT_MODE` or `--ai-agent-mode`) set to `auto`, `all-in-one` and `standalone` run an embedded agent. **HA needs a separate agent by default.** Plan for this when upgrading. In external mode every gateway manages jobs and sweeps expired leases. Only agents call models for Issue analysis. Without an agent, jobs remain `pending` and are cancelled after more than 24 hours of eligibility.
+
+As an administrator, create a credential with `POST /api/ai/agent-tokens` and save the one-time `value` in a file with mode `0600`. A `loa_` holder can read eligible jobs’ telemetry across projects and obtain the provider API key. Restrict access to the file and Kubernetes Secret. The agent accepts the token only from a file. Keep plaintext out of arguments and environment variables. The file must contain one token with at most one trailing LF or CRLF.
+
+```sh
+lazy-observe agent --platform-url https://observe.example.com \
+  --token-file /run/secrets/issue-ai --name worker-east --concurrency 2
+```
+
+The required options can also come from `LO_AI_AGENT_PLATFORM_URL` and `LO_AI_AGENT_TOKEN_FILE`. URLs must omit user information, queries and fragments. The client refuses redirects and requires HTTPS outside loopback by default. Only use `--allow-insecure-http` on an isolated trusted network where exposing credentials in transit is acceptable.
+
+Each running process needs a unique `--instance-id` (random by default). The display `--name` defaults to that ID. Agents poll every `3s` (`--poll-interval`) and send heartbeats every `30s` (`--heartbeat-interval`). Adjust `--concurrency` and `--lease-renew-interval` as needed. These options and the insecure HTTP switch also accept environment variables formed by prefixing the uppercase option name with `LO_AI_AGENT_` and replacing hyphens with underscores. Check `GET /api/ai/agents` for `mode=external` and `alive=true`. To rotate, replace the file and restart the agent, verify registration, then revoke the old token. SIGTERM and SIGINT cancel in-flight requests.
+
+An optional `--config` YAML file supplies `ai.agent.concurrency`, `ai.agent.lease_renew_interval`, the `outbound.allowed_hosts` list and `outbound.allow_private_destinations`. Flags override environment variables, which override file values. The external process has its own outbound policy. Prefer specific provider hosts and ports via `--outbound-allowed-hosts` (`LO_OUTBOUND_ALLOWED_HOSTS`). The broader `--allow-private-outbound` (`LO_OUTBOUND_ALLOW_PRIVATE_DESTINATIONS`) permits private destinations. Saving settings also requires the gateway allowlist. The **gateway** runs `POST /api/ai/test`. Verify agent connectivity with a manual analysis.
 
 ### Console links in alert notifications
 
@@ -273,7 +300,7 @@ Set `external_url` (`LO_EXTERNAL_URL` or `--external-url`; Helm value `externalU
 
 Link targets by notification type:
 
-- **Issue alerts (`new_issue`, `regression`).** `<external_url>/issues/<id>?project=<slug>`
+- **Issue alerts (`new_issue`, `regression`, `issue_ai_analysis`).** `<external_url>/issues/<id>?project=<slug>`
 - **Rule alerts.** `<external_url>/alerts?fingerprint=<fp>&project=<slug>`, or `<external_url>/alerts?project=<slug>&rule=<rule>` for grouped multi-alert notifications
 - **Alert storm.** `<external_url>/alerts?project=<slug>&status=firing`
 - **Error rate spike.** `<external_url>/issues?project=<slug>`
@@ -284,14 +311,15 @@ Per-channel rendering:
 - **Feishu.** Primary card action button (`View in lazy-observe`).
 - **DingTalk and WeCom.** Markdown link `[View in lazy-observe](...)`.
 - **Slack.** `mrkdwn` link `<url|View in lazy-observe>`.
-- **Email (`smtp`).** `View in lazy-observe: <url>` on the first line of the message body, followed by the JSON payload.
+- **Email (`smtp`).** `View in lazy-observe: <url>` on the first line of the message body, followed by the JSON payload or the short summary for `issue_ai_analysis`.
 - **Webhook.** Optional `url` and `alerts[].url` JSON fields.
 
 IM messages (Feishu, DingTalk, WeCom, Slack) stay short. A grouped notification shows one representative alert plus `(+N more)`. The representative is chosen by severity in descending order (`critical` or `fatal`, then `error`, then `warning`, then `info`), followed by the longest-running alert, and then the smallest fingerprint. The console link lists the rest.
 
 - When the rule sets `annotations.summary`, the rendered summary is the title, for example `[FIRING][CRITICAL] prod / node-1 disk usage 95% (+11 more)` or `[RESOLVED] prod / node-1 disk usage 95%`, and the body lists no labels.
 - Without a summary, the title falls back to the rule name, for example `[FIRING][WARNING] prod / DiskFull (+11 more)`, followed by one `k=v` line of the representative alert's labels. Labels already shown in the title (`alertname`, `project`, `project_id`, `source`, `kind`, and the severity) are omitted.
-- Issue alerts are titled `new_issue: <issue title>` or `regression: <issue title>`. New-issue alerts add one `AI analysis:` line when automatic Issue AI analysis has already finished.
+- Issue alerts are titled `new_issue: <issue title>` or `regression: <issue title>`. `new_issue` alerts go out immediately without waiting for automatic AI analysis. They can include a summary if one is already available. Regression alerts omit past analysis.
+- Enable `notify_on_automatic_analysis` in the project AI configuration to send a separate `issue_ai_analysis` notification after a successful automatic analysis. This setting defaults to off and works independently of the `new_issue` switch. The notification uses the same enabled project channels, silences, inhibition rules and rate limits, and stays separate from alert storms. Chat and email bodies contain only `AI analysis: <ai_summary>` and the configured console link. Webhooks carry the summary in `alerts[].annotations.ai_summary`.
 - Feishu card headers are colored by state: green for resolved, red for critical, error, and alert storms, orange for warning, and blue for info.
 
 Opening a link switches the browser tab to the linked project. If that project does not exist or the user cannot access it, the console shows an error page instead of another project's data.
@@ -337,7 +365,7 @@ The gateway uses one storage interface in both modes. In standalone mode, it rou
 
 VictoriaLogs and VictoriaTraces traffic uses their documented single-node paths, and the gateway replaces incoming `AccountID` and `ProjectID` headers with the authenticated project tenant on both writes and reads.
 
-External storage owns metrics, logs, and traces retention in standalone mode, so `retention.metrics`, `retention.logs`, and `retention.traces` only apply to embedded storage and are ignored here. Platform retention still cleans replay, source maps, alert events, profiles, and closed Issues. The gateway also prunes completed error receipts after `error_inbox.receipt_retention` (default: `retention.logs`); set it to the external VictoriaLogs `-retentionPeriod` so the error deduplication window matches how long the raw error events stay queryable. Startup logs a warning with the effective value.
+External storage owns metrics, logs, and traces retention in standalone mode, so `retention.metrics`, `retention.logs`, and `retention.traces` do not change external storage settings. `retention.logs` still supplies the default Issue AI history retention. Platform retention still cleans replay, source maps, alert events, profiles, and closed Issues. The gateway also prunes completed error receipts after `error_inbox.receipt_retention` (default: `retention.logs`); set it to the external VictoriaLogs `-retentionPeriod` so the error deduplication window matches how long the raw error events stay queryable. Startup logs a warning with the effective value.
 
 ## Query API, MCP, and Grafana
 
@@ -353,8 +381,9 @@ Global account roles are `admin` and `user`. Every project (including `default` 
 Create a user API token in **Account settings > Personal API tokens** (top-right user menu, `/account`); the secret displays once. The HTTP equivalent is `POST /api/auth/tokens` with a session cookie and `X-CSRF-Token`:
 
 - Pass `project_scope: "selected_projects"` and `project_ids` to restrict a token to a subset of projects the caller can access. Effective access is always the intersection, failing closed to zero projects if all bound projects are deleted.
-- A user API token inherits the issuing user's global role and target project's effective role. Tokens scoped to `selected_projects` are denied (`403 project_forbidden`) on instance-wide admin endpoints (`/api/users*`, `/api/audit`, `/api/ai/settings`, `POST /api/ai/test`, `POST /api/projects`, `/api/system/error-inbox`, and `/metrics`), even when issued by a global `admin`.
-- Project notification channels (`/api/channels*`) are project-scoped and manageable by project `member` and global `admin` roles. Any private network endpoints allowed for channel delivery or test sends are governed globally by `security.outbound_allowlist`; loopback, private, link-local, and cloud metadata destinations remain blocked by default.
+- A user API token inherits the issuing user's global role and target project's effective role. Tokens scoped to `selected_projects` are denied (`403 project_forbidden`) on instance-wide admin endpoints (`/api/users*`, `/api/audit`, `/api/ai/settings`, `/api/ai/agent-tokens*`, `/api/ai/agents`, `POST /api/ai/test`, `POST /api/projects`, `/api/system/error-inbox`, and `/metrics`), even when issued by a global `admin`.
+- Project notification channels (`/api/channels*`) are project-scoped and manageable by project `member` and global `admin` roles. Any non-public network endpoints allowed for channel delivery or test sends are governed globally by `security.outbound_allowlist`; loopback, private, deprecated IPv4-compatible (`::/96`), deprecated site-local (`fec0::/10`), 6to4 (`2002::/16`), and Teredo (`2001::/32`) destinations remain blocked by default, and link-local and cloud metadata addresses (including Azure WireServer `168.63.129.16`, GCP IPv6 `fd20:ce::254`, and embedded IPv4 forms under NAT64 `64:ff9b::/96` or `::/96`) as well as platform ports on loopback are always blocked.
+- Managed `vmagent` scrape targets (`/api/scrape-targets*`, active in `all-in-one`, `standalone` with `storage.metrics.ingest_url`, and `ha` modes when `scrape.mode` is `auto`) enforce `security.outbound_allowlist` at both save time and connection time. Hostnames that do not resolve yet (such as Kubernetes Services created later) can still be saved; at scrape time every job routes plain HTTP and HTTPS (`CONNECT`) connections through an in-process, loopback-only forward proxy (`127.0.0.1:<ephemeral>`) authenticated with a per-process random password and a per-job accounting username written only to `<data_dir>/scrape/scrape.yml` (mode `0600`). Every proxied job sets `disable_keepalive: true` so each connection or tunnel serves a single scrape (trading one TLS handshake per HTTPS scrape for bounded connection lifetimes and prompt slot release). The proxy resolves DNS once, checks every resolved IP against `security.outbound_allowlist`, and dials the validated IP directly under one deadline covering lookup and all resolved addresses to prevent DNS rebinding. Link-local (`169.254.0.0/16`, `fe80::/10`, and link-local multicast `224.0.0.0/24`, `ff02::/16`) and cloud metadata addresses (`169.254.169.254`, Azure WireServer `168.63.129.16`, `100.100.100.200`, `fd00:ec2::254`, GCP IPv6 `fd20:ce::254`, embedded IPv4 forms under NAT64 `64:ff9b::/96` or `::/96`, and metadata hostnames) are always blocked across all outbound features; non-public ranges (loopback, private, CGNAT, NAT64, deprecated IPv4-compatible `::/96`, deprecated site-local `fec0::/10`, 6to4 `2002::/16`, Teredo `2001::/32`) are blocked unless explicitly allowlisted. Across all outbound features (scrape targets, alert channels, and AI endpoints), platform ports on loopback — gateway, OTLP/gRPC (when enabled), internal loopback, embedded Victoria/`vmagent` (including `process.component_port_offset` shifts), scrape egress proxy, and non-standard external VictoriaMetrics/VictoriaLogs/VictoriaTraces ports — remain blocked even when loopback is allowlisted (and scrape target save-time validation rejects those platform ports regardless of host). For scrape targets only (not alert channels or AI endpoints), the platform additionally blocks the exact configured `host:port` (including standard ports `80` and `443`) of VictoriaMetrics, VictoriaLogs, and VictoriaTraces storage URLs so alert webhooks and AI endpoints can still share an ingress on `80`/`443`; PostgreSQL, Redis/Valkey, and S3 endpoints are not part of that list (they stay blocked by default only when on non-public networks unless allowlisted), and signal storage on standard port `80` or `443` is matched by configured host only so a separately allowlisted alias or IP pointing at the same ingress is not covered. The proxy enforces simultaneous exchange caps of `400` global, `100` per project, and `2` per target, returning `503 Service Unavailable` when any cap is reached. Every refusal handled by the proxy (`unauthorized`, `policy`, `invalid_target`, `capacity_global`, `capacity_project`, `capacity_target`) emits a per-reason rate-limited warning log and increments `lazy_observe_scrape_egress_blocked_total{reason=...}` on `/metrics` (malformed requests rejected with `400` by the HTTP parser before the proxy handler runs are neither logged nor counted); blocked or capacity-refused targets surface as `down` on `GET /api/scrape-targets/:id/health` with a sanitized `last_error` on the node handling the scrape (cleared on any subsequent non-policy outcome, and showing a proxy-unavailable message if the proxy stops serving). Scrape target URLs (raw and percent-decoded path, host, and query keys/values) and custom labels reject VictoriaMetrics `%{...}` environment-variable placeholder syntax at save time (`400`) and are skipped or dropped during config rendering, while managed `vmagent` runs with a minimal allowlisted environment (`PATH`, `TZ`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `TMPDIR`, `GOMAXPROCS`, and `GOMEMLIMIT` when set) instead of inheriting gateway secrets. Because managed `vmagent` does not inherit `HTTP_PROXY`, `HTTPS_PROXY`, or `NO_PROXY`, external `storage.metrics.ingest_url` remote writes in `standalone` and `ha` deployments require direct network connectivity rather than host proxy environment variables.
 
 ### Prometheus-compatible queries
 
@@ -448,6 +477,21 @@ helm upgrade --install lazy-observe deploy/helm/lazy-observe \
   --set persistence.size=50Gi
 ```
 
+### Enable an external agent with Helm
+
+In the default `standalone-ha` mode gateway pods run no embedded agent. The chart leaves the agent Deployment disabled. After installing the gateway, issue a token as described above and run the following commands.
+
+```sh
+kubectl -n lazy-observe create secret generic issue-ai-agent \
+  --from-file=token=/run/secrets/issue-ai
+helm upgrade lazy-observe deploy/helm/lazy-observe --namespace lazy-observe \
+  --reuse-values --set aiAgent.enabled=true \
+  --set aiAgent.token.existingSecret=issue-ai-agent \
+  --set aiAgent.platformURL=https://observe.example.com
+```
+
+The Deployment uses the gateway image and digest and mounts `aiAgent.token.key` (default `token`) read-only. Scale with `aiAgent.replicas` and `aiAgent.concurrency`. If the platform URL is empty, the chart falls back to `externalURL`, then the in-cluster HTTP Service. Using that Service requires explicit `aiAgent.allowInsecureHTTP=true` or the agent refuses to start. For private model endpoints, use `aiAgent.outboundAllowedHosts` to add outbound exceptions for specific hosts or `host:port` pairs.
+
 ### Pinning the gateway image by digest
 
 `image.digest` accepts a registry digest formatted as `sha256:` followed by 64 lowercase hexadecimal characters. When set, the chart renders `<repository>:<tag>@<digest>`, or `<repository>@<digest>` when `image.tag` is empty. The digest selects the exact image bytes that run. A malformed digest fails template rendering rather than silently falling back to a mutable tag:
@@ -509,7 +553,7 @@ meta:
   migration_lock_timeout: 60s
 ```
 
-On an empty database, the server creates the schema from one embedded PostgreSQL baseline. Use a dedicated database and credential. Running multiple application replicas also requires Redis for shared sessions and rate limits. Telemetry ingest limits (`ingest_rate_limit` and the built-in endpoint anti-abuse quotas) stay process-local on each replica and never call Redis, so a project's effective ceiling grows with the replica count. Enforce strict global ingest quotas at the reverse proxy, Ingress, or load balancer. Issue batches stay process-local while pending and merge atomically in PostgreSQL on flush.
+On an empty database, the server creates the schema from one embedded PostgreSQL baseline. Use a dedicated database and credential. Running multiple application replicas also requires Redis for shared sessions, cross-replica auth cache invalidation, and rate limits. During a Redis outage, replicas detect clean disconnects immediately and silent TCP blackholes in ~5–6 s (1 s health-check interval plus the Redis client's default 3 s `ReadTimeout` / 5 s `DialTimeout`), then flush local user-auth caches and bypass the cache: `lou_` user API tokens and project-access checks read PostgreSQL directly, while session-authenticated requests return HTTP `503` because HA sessions live in Redis. If only the mutating replica loses Redis while peer replicas remain connected, the 15 s local cache TTL bounds staleness only for database-stored changes (API token revocation, role and membership edits, and user or project deletion) when the invalidation message cannot be delivered; operations that must write to Redis (logout, single-session revocation, and the session-revocation step of a password change) block (which can take over a minute with default client settings) and fail with HTTP `503`, leaving the session valid on peer replicas until it expires or the operation is retried successfully—operators must retry and must not assume it is gone after 15 s. Telemetry ingest limits (`ingest_rate_limit` and the built-in endpoint anti-abuse quotas) stay process-local on each replica and never call Redis, so a project's effective ceiling grows with the replica count. Enforce strict global ingest quotas at the reverse proxy, Ingress, or load balancer. Issue batches stay process-local while pending and merge atomically in PostgreSQL on flush.
 
 Startup coordinates schema initialization using a PostgreSQL advisory lock, bounded waiting, a post-lock re-read, and a checksummed baseline marker. Lock timeout, connection loss, unlock failure, checksum drift, or baseline creation failure aborts startup before readiness becomes `200`. This coordination makes concurrent first starts safe but does not perform version-to-version schema upgrades.
 

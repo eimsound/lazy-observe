@@ -37,6 +37,50 @@
     }
   },
   "properties": {
+    "ai": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "mode": { "enum": ["auto", "embedded", "external"] } }
+        }
+      }
+    },
+    "aiAgent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "replicas", "concurrency", "token", "resources"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "replicas": { "type": "integer", "minimum": 1 },
+        "name": { "type": "string", "maxLength": 255 },
+        "concurrency": { "type": "integer", "minimum": 1, "maximum": 64 },
+        "pollInterval": { "$ref": "#/definitions/duration" },
+        "leaseRenewInterval": { "$ref": "#/definitions/duration" },
+        "heartbeatInterval": { "$ref": "#/definitions/duration" },
+        "platformURL": { "type": "string" },
+        "allowInsecureHTTP": { "type": "boolean" },
+        "outboundAllowedHosts": { "type": "array", "items": { "type": "string" } },
+        "token": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["key"],
+          "properties": {
+            "existingSecret": { "type": "string" },
+            "key": { "$ref": "#/definitions/nonEmptyString" }
+          }
+        },
+        "resources": {
+          "type": "object",
+          "required": ["limits"],
+          "properties": {
+            "limits": { "type": "object", "required": ["ephemeral-storage"] }
+          }
+        }
+      }
+    },
     "global": {
       "type": "object"
     },

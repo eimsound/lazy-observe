@@ -124,6 +124,9 @@ func (a *Authenticator) Middleware(c fiber.Ctx) error {
 
 func (a *Authenticator) authenticateIngest(c fiber.Ctx) (meta.ProjectInfo, bool, error) {
 	cred := classifyBearer(c)
+	if cred.kind == bearerAgentToken {
+		return meta.ProjectInfo{}, false, agentOnlyToken(c)
+	}
 	if cred.kind == bearerUploadToken {
 		return meta.ProjectInfo{}, false, uploadOnlyToken(c)
 	}
@@ -131,10 +134,12 @@ func (a *Authenticator) authenticateIngest(c fiber.Ctx) (meta.ProjectInfo, bool,
 }
 
 // UploadMiddleware authenticates the source map upload route. Only a source map
-// upload token is accepted; project API tokens and user tokens get 403 with
-// source_map_upload_token_required, anything else 401.
+// upload token is accepted. Other recognized bearer kinds get a 403.
 func (a *Authenticator) UploadMiddleware(c fiber.Ctx) error {
 	cred := classifyBearer(c)
+	if cred.kind == bearerAgentToken {
+		return agentOnlyToken(c)
+	}
 	if cred.kind == bearerProjectToken || cred.kind == bearerUserToken {
 		return sourceMapUploadTokenRequired(c)
 	}

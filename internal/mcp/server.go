@@ -3,12 +3,14 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/eimsound/lazy-observe/internal/query"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -453,28 +455,94 @@ func registerProfileTools(server *sdkmcp.Server, api QueryClient) {
 	)
 }
 
+type requestQueryClientKey struct{}
+
+// contextQueryClient resolves the per-request QueryClient from the incoming
+// context so a single sdkmcp.Server (and its 14 compiled tool schemas) can be
+// safely shared across concurrent HTTP requests without holding any
+// caller-scoped state on the server.
+type contextQueryClient struct{}
+
+func withRequestQueryClient(ctx context.Context, client QueryClient) context.Context {
+	return context.WithValue(ctx, requestQueryClientKey{}, client)
+}
+
+func requestQueryClient(ctx context.Context) (QueryClient, error) {
+	client, ok := ctx.Value(requestQueryClientKey{}).(QueryClient)
+	if !ok || client == nil {
+		return nil, errors.New("missing request-scoped MCP query client")
+	}
+	return client, nil
+}
+
+func (contextQueryClient) JSON(ctx context.Context, path string, query url.Values) (any, error) {
+	client, err := requestQueryClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return client.JSON(ctx, path, query)
+}
+
+func (contextQueryClient) Metrics(ctx context.Context, path string, query url.Values) (map[string]any, error) {
+	client, err := requestQueryClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return client.Metrics(ctx, path, query)
+}
+
+func (contextQueryClient) Logs(ctx context.Context, query url.Values, requested int) (map[string]any, error) {
+	client, err := requestQueryClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return client.Logs(ctx, query, requested)
+}
+
 func NewHTTPHandler(baseURL string, client *http.Client) http.Handler {
+	return newHTTPHandler(baseURL, client, NewServerWithClient)
+}
+
+func newHTTPHandler(
+	baseURL string,
+	client *http.Client,
+	buildServer func(QueryClient) *sdkmcp.Server,
+) http.Handler {
 	if client == nil {
 		client = defaultHTTPClient()
 	}
-	return sdkmcp.NewStreamableHTTPHandler(func(req *http.Request) *sdkmcp.Server {
+	if buildServer == nil {
+		buildServer = NewServerWithClient
+	}
+	trimmedBaseURL := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	// Build the shared MCP server lazily on first request so constructing the
+	// HTTP handler (and gateway.New) does not pay tool-schema compilation up
+	// front when MCP is unused.
+	sharedServer := sync.OnceValue(func() *sdkmcp.Server {
+		return buildServer(contextQueryClient{})
+	})
+	streamHandler := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server {
+		return sharedServer()
+	}, &sdkmcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// The gateway mounts this handler through fasthttpadaptor, whose
 		// net/http header values borrow fasthttp's reusable request buffer even
-		// when Fiber runs Immutable. The API client keeps the credential and
-		// project for every tool call, so it must own copies of them.
+		// when Fiber runs Immutable. Clone the credential and project header
+		// values into a per-request API client carried only in req.Context().
 		authorization := strings.Clone(strings.TrimSpace(req.Header.Get("Authorization")))
 		scheme, token, _ := strings.Cut(authorization, " ")
 		if !strings.EqualFold(scheme, "Bearer") {
 			token = ""
 		}
-		api, err := NewAPIClient(baseURL, strings.TrimSpace(token), client)
+		api, err := NewAPIClient(trimmedBaseURL, strings.TrimSpace(token), client)
 		if err != nil {
 			// Authentication middleware rejects missing credentials before this.
-			api = &APIClient{BaseURL: baseURL, Token: "invalid", HTTP: client}
+			api = &APIClient{BaseURL: trimmedBaseURL, Token: "invalid", HTTP: client}
 		}
 		api.Project = strings.Clone(strings.TrimSpace(req.Header.Get("X-LO-Project")))
-		return NewServer(api)
-	}, &sdkmcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+		streamHandler.ServeHTTP(w, req.WithContext(withRequestQueryClient(req.Context(), api)))
+	})
 }
 
 func RunStdio(ctx context.Context, api *APIClient) error {

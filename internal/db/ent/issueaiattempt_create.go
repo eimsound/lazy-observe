@@ -12,7 +12,6 @@ import (
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattempt"
-	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattemptevent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijob"
 )
 
@@ -337,20 +336,6 @@ func (_c *IssueAIAttemptCreate) SetNillableParseError(v *string) *IssueAIAttempt
 	return _c
 }
 
-// SetEventsIncomplete sets the "events_incomplete" field.
-func (_c *IssueAIAttemptCreate) SetEventsIncomplete(v bool) *IssueAIAttemptCreate {
-	_c.mutation.SetEventsIncomplete(v)
-	return _c
-}
-
-// SetNillableEventsIncomplete sets the "events_incomplete" field if the given value is not nil.
-func (_c *IssueAIAttemptCreate) SetNillableEventsIncomplete(v *bool) *IssueAIAttemptCreate {
-	if v != nil {
-		_c.SetEventsIncomplete(*v)
-	}
-	return _c
-}
-
 // SetStartedAt sets the "started_at" field.
 func (_c *IssueAIAttemptCreate) SetStartedAt(v time.Time) *IssueAIAttemptCreate {
 	_c.mutation.SetStartedAt(v)
@@ -388,21 +373,6 @@ func (_c *IssueAIAttemptCreate) SetNillableNextRetryAt(v *time.Time) *IssueAIAtt
 // SetJob sets the "job" edge to the IssueAIJob entity.
 func (_c *IssueAIAttemptCreate) SetJob(v *IssueAIJob) *IssueAIAttemptCreate {
 	return _c.SetJobID(v.ID)
-}
-
-// AddEventIDs adds the "events" edge to the IssueAIAttemptEvent entity by IDs.
-func (_c *IssueAIAttemptCreate) AddEventIDs(ids ...int64) *IssueAIAttemptCreate {
-	_c.mutation.AddEventIDs(ids...)
-	return _c
-}
-
-// AddEvents adds the "events" edges to the IssueAIAttemptEvent entity.
-func (_c *IssueAIAttemptCreate) AddEvents(v ...*IssueAIAttemptEvent) *IssueAIAttemptCreate {
-	ids := make([]int64, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _c.AddEventIDs(ids...)
 }
 
 // Mutation returns the IssueAIAttemptMutation object of the builder.
@@ -443,10 +413,6 @@ func (_c *IssueAIAttemptCreate) defaults() {
 	if _, ok := _c.mutation.Status(); !ok {
 		v := issueaiattempt.DefaultStatus
 		_c.mutation.SetStatus(v)
-	}
-	if _, ok := _c.mutation.EventsIncomplete(); !ok {
-		v := issueaiattempt.DefaultEventsIncomplete
-		_c.mutation.SetEventsIncomplete(v)
 	}
 }
 
@@ -578,9 +544,6 @@ func (_c *IssueAIAttemptCreate) check() error {
 		if err := issueaiattempt.CacheCreationTokensValidator(v); err != nil {
 			return &ValidationError{Name: "cache_creation_tokens", err: fmt.Errorf(`ent: validator failed for field "IssueAIAttempt.cache_creation_tokens": %w`, err)}
 		}
-	}
-	if _, ok := _c.mutation.EventsIncomplete(); !ok {
-		return &ValidationError{Name: "events_incomplete", err: errors.New(`ent: missing required field "IssueAIAttempt.events_incomplete"`)}
 	}
 	if _, ok := _c.mutation.StartedAt(); !ok {
 		return &ValidationError{Name: "started_at", err: errors.New(`ent: missing required field "IssueAIAttempt.started_at"`)}
@@ -734,10 +697,6 @@ func (_c *IssueAIAttemptCreate) createSpec() (*IssueAIAttempt, *sqlgraph.CreateS
 		_spec.SetField(issueaiattempt.FieldParseError, field.TypeString, value)
 		_node.ParseError = &value
 	}
-	if value, ok := _c.mutation.EventsIncomplete(); ok {
-		_spec.SetField(issueaiattempt.FieldEventsIncomplete, field.TypeBool, value)
-		_node.EventsIncomplete = value
-	}
 	if value, ok := _c.mutation.StartedAt(); ok {
 		_spec.SetField(issueaiattempt.FieldStartedAt, field.TypeTime, value)
 		_node.StartedAt = value
@@ -765,22 +724,6 @@ func (_c *IssueAIAttemptCreate) createSpec() (*IssueAIAttempt, *sqlgraph.CreateS
 			edge.Target.Nodes = append(edge.Target.Nodes, k)
 		}
 		_node.JobID = nodes[0]
-		_spec.Edges = append(_spec.Edges, edge)
-	}
-	if nodes := _c.mutation.EventsIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   issueaiattempt.EventsTable,
-			Columns: []string{issueaiattempt.EventsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(issueaiattemptevent.FieldID, field.TypeInt64),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
 		_spec.Edges = append(_spec.Edges, edge)
 	}
 	return _node, _spec

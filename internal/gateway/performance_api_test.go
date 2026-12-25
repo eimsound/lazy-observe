@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -118,7 +119,8 @@ func TestPerformanceEndpointsUsesHistogramMetricsAndPreservesContract(t *testing
 		t.Fatalf("response=%s", body)
 	}
 	checkout := got.Endpoints[0]
-	if checkout.Service != "checkout" || checkout.Method != "POST" || checkout.Route != "/orders/:id" ||
+	if checkout.Service != "checkout" || checkout.Method != "POST" ||
+		checkout.Route == nil || *checkout.Route != "/orders/:id" || checkout.RouteUnmatched ||
 		!closeFloat(checkout.Throughput, 3.0/120.0) || checkout.P50 != 30 || checkout.P95 != 48 ||
 		!closeFloat(checkout.P99, 49.6) || !closeFloat(checkout.ErrorRate, 2.0/3.0) ||
 		len(checkout.Series) != 2 {
@@ -482,7 +484,8 @@ func TestPerformanceEndpointsIsolationTopkFallbackAndErrorSanitization(t *testin
 		t.Fatal(err)
 	}
 	if len(out.Endpoints) != 2 || out.Endpoints[0].Service != "checkout" || out.Endpoints[0].Method != "POST" ||
-		out.Endpoints[0].Route != "/orders/:id" || out.Endpoints[0].P50 != 30 || out.Endpoints[0].P95 != 48 {
+		out.Endpoints[0].Route == nil || *out.Endpoints[0].Route != "/orders/:id" || out.Endpoints[0].RouteUnmatched ||
+		out.Endpoints[0].P50 != 30 || out.Endpoints[0].P95 != 48 {
 		t.Fatalf("unexpected performance response: %+v", out)
 	}
 
@@ -574,6 +577,321 @@ func TestPerformanceEndpointsIsolationTopkFallbackAndErrorSanitization(t *testin
 			if strings.Contains(string(raw), forbidden) {
 				t.Fatalf("performance error leaked %q: %s", forbidden, raw)
 			}
+		}
+	})
+}
+
+func TestPerformanceEndpointsSharedHTTPRouteContract(t *testing.T) {
+	rawFixture, err := os.ReadFile("../../sdk/testdata/http/route_contract.json")
+	if err != nil {
+		t.Fatalf("read shared route contract fixture: %v", err)
+	}
+	var contract struct {
+		Attributes struct {
+			HTTPRoute  string `json:"http_route"`
+			HTTPMethod string `json:"http_method"`
+		} `json:"attributes"`
+		Cases []struct {
+			Name   string `json:"name"`
+			Method string `json:"method"`
+			Expect struct {
+				HTTPMethod       string  `json:"http_method"`
+				HasHTTPRoute     bool    `json:"has_http_route"`
+				HTTPRoute        *string `json:"http_route"`
+				GatewayMethod    string  `json:"gateway_method"`
+				GatewayRoute     *string `json:"gateway_route"`
+				GatewayUnmatched bool    `json:"gateway_unmatched"`
+			} `json:"expect"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(rawFixture, &contract); err != nil {
+		t.Fatalf("parse shared route contract fixture: %v", err)
+	}
+	if len(contract.Cases) == 0 {
+		t.Fatal("empty route contract cases")
+	}
+
+	type uniqueSeriesKey struct {
+		method   string
+		hasRoute bool
+		route    string
+	}
+	uniqueCases := make([]struct {
+		method   string
+		hasRoute bool
+		route    string
+	}, 0, len(contract.Cases))
+	seenSeries := map[uniqueSeriesKey]bool{}
+	for _, tc := range contract.Cases {
+		r := ""
+		if tc.Expect.HasHTTPRoute && tc.Expect.HTTPRoute != nil {
+			r = *tc.Expect.HTTPRoute
+		}
+		k := uniqueSeriesKey{method: tc.Expect.HTTPMethod, hasRoute: tc.Expect.HasHTTPRoute, route: r}
+		if seenSeries[k] {
+			continue
+		}
+		seenSeries[k] = true
+		uniqueCases = append(uniqueCases, struct {
+			method   string
+			hasRoute bool
+			route    string
+		}{method: tc.Expect.HTTPMethod, hasRoute: tc.Expect.HasHTTPRoute, route: r})
+	}
+
+	start := time.Date(2026, 7, 18, 10, 0, 0, 0, time.UTC)
+	end := start.Add(2 * time.Minute)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		expression := r.URL.Query().Get("query")
+		resultType := "vector"
+		if r.URL.Path == "/api/v1/query_range" {
+			resultType = "matrix"
+		}
+		result := make([]map[string]any, 0, len(uniqueCases))
+		for idx, series := range uniqueCases {
+			labels := map[string]string{
+				"service.name":                 "checkout",
+				contract.Attributes.HTTPMethod: series.method,
+			}
+			if series.hasRoute {
+				labels[contract.Attributes.HTTPRoute] = series.route
+			}
+			val := fmt.Sprint(0.01 * float64(idx+1))
+			switch {
+			case strings.Contains(expression, "histogram_quantiles"):
+				labels["quantile"] = "0.95"
+			case strings.Contains(expression, `5..`):
+				val = "0"
+			default:
+				val = "1.5"
+			}
+			item := map[string]any{"metric": labels}
+			if resultType == "matrix" {
+				item["values"] = [][]any{{start.Unix(), val}}
+			} else {
+				item["value"] = []any{end.Unix(), val}
+			}
+			result = append(result, item)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "success",
+			"data":   map[string]any{"resultType": resultType, "result": result},
+		})
+	}))
+	defer upstream.Close()
+
+	app := newTestGateway(Config{
+		Tokens:  &fakeTokens{project: meta.ProjectInfo{ID: 42, Slug: "alpha"}},
+		Metrics: upstream.URL,
+		Now:     func() time.Time { return end },
+	}).App()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/performance/endpoints?"+url.Values{
+		"start": {fmt.Sprint(start.Unix())},
+		"end":   {fmt.Sprint(end.Unix())},
+		"step":  {"60"},
+	}.Encode(), nil)
+	req.Header.Set("Authorization", "Bearer lou_valid")
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.StatusCode, body)
+	}
+
+	var wire struct {
+		Endpoints []struct {
+			Service        string  `json:"service"`
+			Method         string  `json:"method"`
+			Route          *string `json:"route"`
+			RouteUnmatched bool    `json:"route_unmatched"`
+			Throughput     float64 `json:"throughput"`
+		} `json:"endpoints"`
+	}
+	if err := json.Unmarshal(body, &wire); err != nil {
+		t.Fatalf("unmarshal response: %v body=%s", err, body)
+	}
+	if len(wire.Endpoints) != len(uniqueCases) {
+		t.Fatalf("endpoints=%d want=%d body=%s", len(wire.Endpoints), len(uniqueCases), body)
+	}
+
+	for _, tc := range contract.Cases {
+		matched := false
+		for _, ep := range wire.Endpoints {
+			if ep.Service != "checkout" || ep.Method != tc.Expect.GatewayMethod {
+				continue
+			}
+			if ep.RouteUnmatched != tc.Expect.GatewayUnmatched {
+				continue
+			}
+			if tc.Expect.GatewayRoute == nil && ep.Route == nil {
+				matched = true
+				break
+			}
+			if tc.Expect.GatewayRoute != nil && ep.Route != nil && *ep.Route == *tc.Expect.GatewayRoute {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			t.Errorf("case %s: missing expected endpoint (method=%s unmatched=%v route=%v) in %s",
+				tc.Name, tc.Expect.GatewayMethod, tc.Expect.GatewayUnmatched, tc.Expect.GatewayRoute, body)
+		}
+	}
+
+	t.Run("merges unmatched series with normalized method collisions", func(t *testing.T) {
+		mergeUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			expr := r.URL.Query().Get("query")
+			resultType := "vector"
+			if r.URL.Path == "/api/v1/query_range" {
+				resultType = "matrix"
+			}
+			makeSeries := func(method string, val float64) map[string]any {
+				item := map[string]any{
+					"metric": map[string]string{
+						"service.name":        "checkout",
+						"http.request.method": method,
+					},
+				}
+				if resultType == "matrix" {
+					item["values"] = [][]any{{start.Unix(), fmt.Sprint(val)}}
+				} else {
+					item["value"] = []any{end.Unix(), fmt.Sprint(val)}
+				}
+				return item
+			}
+			var result []map[string]any
+			switch {
+			case strings.Contains(expr, "histogram_quantiles"):
+				for _, pair := range []struct {
+					method string
+					val    float64
+				}{{"get", 0.015}, {"GET", 0.040}} {
+					item := makeSeries(pair.method, pair.val)
+					item["metric"].(map[string]string)["quantile"] = "0.95"
+					result = append(result, item)
+				}
+			case strings.Contains(expr, `5..`):
+				result = []map[string]any{makeSeries("get", 0.25), makeSeries("GET", 0.0)}
+			default:
+				result = []map[string]any{makeSeries("get", 1.0), makeSeries("GET", 3.0)}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "success",
+				"data":   map[string]any{"resultType": resultType, "result": result},
+			})
+		}))
+		defer mergeUpstream.Close()
+
+		mergeApp := newTestGateway(Config{
+			Tokens:  &fakeTokens{project: meta.ProjectInfo{ID: 42, Slug: "alpha"}},
+			Metrics: mergeUpstream.URL,
+			Now:     func() time.Time { return end },
+		}).App()
+		mReq := httptest.NewRequest(http.MethodGet, "/api/v1/performance/endpoints?"+url.Values{
+			"start": {fmt.Sprint(start.Unix())},
+			"end":   {fmt.Sprint(end.Unix())},
+			"step":  {"60"},
+		}.Encode(), nil)
+		mReq.Header.Set("Authorization", "Bearer lou_valid")
+		mResp, err := mergeApp.Test(mReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer mResp.Body.Close()
+		var merged performanceResponse
+		if err := json.NewDecoder(mResp.Body).Decode(&merged); err != nil {
+			t.Fatal(err)
+		}
+		if len(merged.Endpoints) != 1 {
+			t.Fatalf("endpoints=%#v want 1 merged unmatched endpoint", merged.Endpoints)
+		}
+		ep := merged.Endpoints[0]
+		if !ep.RouteUnmatched || ep.Route != nil || ep.Method != "GET" ||
+			!closeFloat(ep.Throughput, 4.0) || !closeFloat(ep.ErrorRate, 0.0625) || !closeFloat(ep.P95, 40.0) {
+			t.Fatalf("merged unmatched endpoint=%+v", ep)
+		}
+	})
+
+	t.Run("merges absent and whitespace-only http.route series without overwriting", func(t *testing.T) {
+		wsUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			expr := r.URL.Query().Get("query")
+			resultType := "vector"
+			if r.URL.Path == "/api/v1/query_range" {
+				resultType = "matrix"
+			}
+			makeSeries := func(route *string, val float64) map[string]any {
+				labels := map[string]string{
+					"service.name":        "checkout",
+					"http.request.method": "GET",
+				}
+				if route != nil {
+					labels["http.route"] = *route
+				}
+				item := map[string]any{"metric": labels}
+				if resultType == "matrix" {
+					item["values"] = [][]any{{start.Unix(), fmt.Sprint(val)}}
+				} else {
+					item["value"] = []any{end.Unix(), fmt.Sprint(val)}
+				}
+				return item
+			}
+			spaces := "   "
+			var result []map[string]any
+			switch {
+			case strings.Contains(expr, "histogram_quantiles"):
+				for _, pair := range []struct {
+					route *string
+					val   float64
+				}{{nil, 0.025}, {&spaces, 0.060}} {
+					item := makeSeries(pair.route, pair.val)
+					item["metric"].(map[string]string)["quantile"] = "0.95"
+					result = append(result, item)
+				}
+			case strings.Contains(expr, `5..`):
+				result = []map[string]any{makeSeries(nil, 1.0), makeSeries(&spaces, 0.0)}
+			default:
+				result = []map[string]any{makeSeries(nil, 1.0), makeSeries(&spaces, 3.0)}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "success",
+				"data":   map[string]any{"resultType": resultType, "result": result},
+			})
+		}))
+		defer wsUpstream.Close()
+
+		wsApp := newTestGateway(Config{
+			Tokens:  &fakeTokens{project: meta.ProjectInfo{ID: 42, Slug: "alpha"}},
+			Metrics: wsUpstream.URL,
+			Now:     func() time.Time { return end },
+		}).App()
+		wReq := httptest.NewRequest(http.MethodGet, "/api/v1/performance/endpoints?"+url.Values{
+			"start": {fmt.Sprint(start.Unix())},
+			"end":   {fmt.Sprint(end.Unix())},
+			"step":  {"60"},
+		}.Encode(), nil)
+		wReq.Header.Set("Authorization", "Bearer lou_valid")
+		wResp, err := wsApp.Test(wReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer wResp.Body.Close()
+		var merged performanceResponse
+		if err := json.NewDecoder(wResp.Body).Decode(&merged); err != nil {
+			t.Fatal(err)
+		}
+		if len(merged.Endpoints) != 1 {
+			t.Fatalf("endpoints=%#v want 1 merged unmatched endpoint", merged.Endpoints)
+		}
+		ep := merged.Endpoints[0]
+		// Throughput = 1 + 3 = 4; weighted error rate = (1*1.0 + 3*0.0) / 4 = 0.25; P95 = max(25, 60) = 60.
+		if !ep.RouteUnmatched || ep.Route != nil || ep.Method != "GET" ||
+			!closeFloat(ep.Throughput, 4.0) || !closeFloat(ep.ErrorRate, 0.25) || !closeFloat(ep.P95, 60.0) {
+			t.Fatalf("merged absent+whitespace endpoint=%+v want throughput=4 errorRate=0.25 p95=60", ep)
 		}
 	})
 }

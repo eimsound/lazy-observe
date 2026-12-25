@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sort"
@@ -19,7 +20,25 @@ const (
 	metricsInstantQueryTimeout  = storagepkg.DefaultMetricsQueryTimeout
 	metricsInstantQueryMaxBytes = storagepkg.DefaultMetricsQueryMaxBytes
 	metricsBodyDrainLimit       = storagepkg.DefaultMetricsQueryBodyDrainSize
+	batchScrapeUpExpr           = `up{scrape_job=~"scrape-[0-9]+"}`
+	batchScrapeTimestampExpr    = `timestamp(up{scrape_job=~"scrape-[0-9]+"})`
 )
+
+type scrapeTargetHealthResponse struct {
+	Status       string     `json:"status"`
+	LastScrapeAt *time.Time `json:"last_scrape_at"`
+	ScrapeJob    string     `json:"scrape_job"`
+	LastError    string     `json:"last_error,omitempty"`
+}
+
+type scrapeTargetBatchHealthItem struct {
+	TargetID int `json:"target_id"`
+	scrapeTargetHealthResponse
+}
+
+type scrapeTargetBatchHealthResponse struct {
+	Items []scrapeTargetBatchHealthItem `json:"items"`
+}
 
 type scrapeTargetResponse struct {
 	ID       string            `json:"id"`
@@ -218,33 +237,17 @@ func metricSeriesFingerprint(labels map[string]string) string {
 	return b.String()
 }
 
-func (g *Gateway) scrapeTargetHealth(c fiber.Ctx) error {
-	id, ok := pathID(c, "id")
-	if !ok {
-		return nil
-	}
-	if g.scrapeUnavailable(c) {
-		return nil
-	}
-	slug, ok := sessionProjectSlug(c)
-	if !ok {
-		return nil
-	}
-	target, err := g.scrapes.Get(c.Context(), slug, id)
-	if err != nil {
-		return apiError(c, err)
-	}
-	job := scrape.JobName(target)
-	upExpr := fmt.Sprintf(`up{scrape_job=%q}`, job)
-	tsExpr := fmt.Sprintf(`timestamp(up{scrape_job=%q})`, job)
-
+func (g *Gateway) queryScrapeHealthSeries(
+	ctx context.Context,
+	slug, upExpr, tsExpr string,
+) ([]storagepkg.MetricsVectorSample, []storagepkg.MetricsVectorSample, error) {
 	mc := g.metricsQueryClient()
 	opts := storagepkg.MetricsQueryOptions{
 		Timeout:  metricsInstantQueryTimeout,
 		MaxBytes: metricsInstantQueryMaxBytes,
 	}
 	var upSamples, tsSamples []storagepkg.MetricsVectorSample
-	eg, queryCtx := errgroup.WithContext(c.Context())
+	eg, queryCtx := errgroup.WithContext(ctx)
 	eg.Go(func() error {
 		var qErr error
 		upSamples, qErr = mc.QueryVector(queryCtx, slug, upExpr, opts)
@@ -256,9 +259,16 @@ func (g *Gateway) scrapeTargetHealth(c fiber.Ctx) error {
 		return qErr
 	})
 	if err := eg.Wait(); err != nil {
-		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{"error": err.Error()})
+		return nil, nil, err
 	}
+	return upSamples, tsSamples, nil
+}
 
+func (g *Gateway) buildScrapeTargetHealth(
+	target meta.ScrapeTargetView,
+	upSamples, tsSamples []storagepkg.MetricsVectorSample,
+) scrapeTargetHealthResponse {
+	job := scrape.JobName(target)
 	timestamps := make(map[string]float64, len(tsSamples))
 	for _, s := range tsSamples {
 		fp := metricSeriesFingerprint(s.Metric)
@@ -290,7 +300,140 @@ func (g *Gateway) scrapeTargetHealth(c fiber.Ctx) error {
 			}
 		}
 	}
-	return c.JSON(fiber.Map{"status": status, "last_scrape_at": last, "scrape_job": job})
+	response := scrapeTargetHealthResponse{
+		Status:       status,
+		LastScrapeAt: last,
+		ScrapeJob:    job,
+	}
+	if status != "up" {
+		if reason := g.scrapes.TargetHealthError(target.ID, target.URL); reason != "" {
+			response.LastError = reason
+		}
+	}
+	return response
+}
+
+func classifyScrapeHealthQueryError(err error) string {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, storagepkg.ErrMetricsTimeout) || errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, storagepkg.ErrMetricsResponseTooLarge):
+		return "response_too_large"
+	case errors.Is(err, storagepkg.ErrInvalidTenant):
+		return "invalid_tenant"
+	case errors.Is(err, storagepkg.ErrMetricsBackend):
+		return "backend_error"
+	default:
+		return "query_error"
+	}
+}
+
+func (g *Gateway) scrapeTargetHealth(c fiber.Ctx) error {
+	id, ok := pathID(c, "id")
+	if !ok {
+		return nil
+	}
+	if g.scrapeUnavailable(c) {
+		return nil
+	}
+	slug, ok := sessionProjectSlug(c)
+	if !ok {
+		return nil
+	}
+	target, err := g.scrapes.Get(c.Context(), slug, id)
+	if err != nil {
+		return apiError(c, err)
+	}
+	job := scrape.JobName(target)
+	upExpr := fmt.Sprintf(`up{scrape_job=%q}`, job)
+	tsExpr := fmt.Sprintf(`timestamp(up{scrape_job=%q})`, job)
+
+	upSamples, tsSamples, err := g.queryScrapeHealthSeries(c.Context(), slug, upExpr, tsExpr)
+	if err != nil {
+		g.logger.Warn(
+			"scrape target health query failed",
+			"project", slug,
+			"target_id", id,
+			"reason", classifyScrapeHealthQueryError(err),
+		)
+		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{"error": "scrape target health query failed"})
+	}
+	return c.JSON(g.buildScrapeTargetHealth(target, upSamples, tsSamples))
+}
+
+func (g *Gateway) scrapeTargetsHealth(c fiber.Ctx) error {
+	if g.scrapeUnavailable(c) {
+		return nil
+	}
+	slug, ok := sessionProjectSlug(c)
+	if !ok {
+		return nil
+	}
+	targets, err := g.scrapes.List(c.Context(), slug)
+	if err != nil {
+		return apiError(c, err)
+	}
+	ordered := append([]meta.ScrapeTargetView(nil), targets...)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].ID < ordered[j].ID })
+
+	hasEnabled := false
+	for _, target := range ordered {
+		if target.Enabled {
+			hasEnabled = true
+			break
+		}
+	}
+
+	var upByJob, tsByJob map[string][]storagepkg.MetricsVectorSample
+	if hasEnabled {
+		upSamples, tsSamples, err := g.queryScrapeHealthSeries(
+			c.Context(),
+			slug,
+			batchScrapeUpExpr,
+			batchScrapeTimestampExpr,
+		)
+		if err != nil {
+			g.logger.Warn(
+				"scrape targets batch health query failed",
+				"project", slug,
+				"reason", classifyScrapeHealthQueryError(err),
+			)
+			return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{"error": "scrape target health query failed"})
+		}
+		upByJob = make(map[string][]storagepkg.MetricsVectorSample, len(ordered))
+		for _, s := range upSamples {
+			if job := s.Metric["scrape_job"]; job != "" {
+				upByJob[job] = append(upByJob[job], s)
+			}
+		}
+		tsByJob = make(map[string][]storagepkg.MetricsVectorSample, len(ordered))
+		for _, s := range tsSamples {
+			if job := s.Metric["scrape_job"]; job != "" {
+				tsByJob[job] = append(tsByJob[job], s)
+			}
+		}
+	}
+
+	items := make([]scrapeTargetBatchHealthItem, 0, len(ordered))
+	for _, target := range ordered {
+		var health scrapeTargetHealthResponse
+		if !target.Enabled {
+			health = scrapeTargetHealthResponse{
+				Status:    "unknown",
+				ScrapeJob: scrape.JobName(target),
+			}
+		} else {
+			job := scrape.JobName(target)
+			health = g.buildScrapeTargetHealth(target, upByJob[job], tsByJob[job])
+		}
+		items = append(items, scrapeTargetBatchHealthItem{
+			TargetID:                   target.ID,
+			scrapeTargetHealthResponse: health,
+		})
+	}
+	return c.JSON(scrapeTargetBatchHealthResponse{Items: items})
 }
 
 type hostDTO struct {

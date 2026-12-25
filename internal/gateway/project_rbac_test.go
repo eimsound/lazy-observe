@@ -65,7 +65,11 @@ func TestUnassignedUserProjectIsolationAndReadOnlyEndpoints(t *testing.T) {
 		RepeatInterval: time.Hour,
 	})
 	t.Cleanup(alerts.Close)
-	scrapes := scrape.NewService(scrape.Config{Store: store, ConfigPath: filepath.Join(t.TempDir(), "scrape.yml")})
+	scrapes := scrape.NewService(scrape.Config{
+		Store:         store,
+		ConfigPath:    filepath.Join(t.TempDir(), "scrape.yml"),
+		ProxySettings: testScrapeProxySettings,
+	})
 	fakeAI := &assistantFakeAI{responses: []string{`{"signal":"metrics","query":"up","explanation":"ok"}`}}
 
 	gw := newMetadataTestGateway(store, Config{
@@ -164,12 +168,19 @@ func TestUnassignedUserProjectIsolationAndReadOnlyEndpoints(t *testing.T) {
 		{http.MethodGet, "/api/v1/logs/query?query=*", ""},
 		{http.MethodGet, "/api/traces/services", ""},
 		{http.MethodGet, "/api/issues", ""},
+		{http.MethodGet, "/api/issue-ai/jobs/1", ""},
+		{http.MethodGet, "/api/issue-ai/jobs/1/attempts", ""},
+		{http.MethodGet, "/api/issue-ai/jobs/1/attempts/1/invocation", ""},
+		{http.MethodGet, "/api/issue-ai/jobs/1/context", ""},
+		{http.MethodGet, "/api/issues/1/ai-analysis", ""},
+		{http.MethodPost, "/api/issues/1/ai-analysis", ""},
 		{http.MethodGet, "/api/replay/sessions", ""},
 		{http.MethodGet, "/api/profiles", ""},
 		{http.MethodGet, "/api/v1/performance/endpoints", ""},
 		{http.MethodGet, "/api/v1/performance/vitals", ""},
 		{http.MethodGet, "/api/hosts", ""},
 		{http.MethodGet, "/api/scrape-targets", ""},
+		{http.MethodGet, "/api/scrape-targets/health", ""},
 		{http.MethodGet, "/api/alerts", ""},
 		{http.MethodGet, "/api/channels", ""},
 		{http.MethodPost, "/api/ai/assistant/query", `{"question":"q"}`},
@@ -294,7 +305,7 @@ func TestProjectMembershipAPIAndLazyObserveAccess(t *testing.T) {
 		Management:  management.New(store),
 		Alerts:      alerts,
 		AIEnabled:   true,
-		AIClient:    &issueAIFake{output: `{"summary":"ok","probable_causes":[],"suggested_actions":[]}`},
+		AIClient:    &assistantFakeAI{},
 		RequireCSRF: true,
 	})
 	t.Cleanup(func() { _ = gw.Shutdown() })
@@ -439,7 +450,7 @@ func TestProjectMembershipAPIAndLazyObserveAccess(t *testing.T) {
 	if status, _, _ = send(
 		http.MethodPut,
 		"/api/projects/"+strconv.Itoa(selfProj.ID)+"/ai-config",
-		"", `{"auto_analysis_enabled":false,"daily_budget":3}`, bobCookie, true,
+		"", `{"automatic_issue_analysis_enabled":false,"automatic_daily_limit":3}`, bobCookie, true,
 	); status != http.StatusForbidden {
 		t.Fatalf("bob viewer PUT ai-config status=%d want=403", status)
 	}
@@ -459,8 +470,8 @@ func TestProjectMembershipAPIAndLazyObserveAccess(t *testing.T) {
 	if status, _, body = send(
 		http.MethodPut,
 		"/api/projects/"+strconv.Itoa(selfProj.ID)+"/ai-config",
-		"", `{"auto_analysis_enabled":false,"daily_budget":3}`, bobCookie, true,
-	); status != http.StatusOK {
+		"", `{"automatic_issue_analysis_enabled":false,"automatic_daily_limit":3}`, bobCookie, true,
+	); status != http.StatusForbidden {
 		t.Fatalf("bob member PUT ai-config status=%d body=%s", status, body)
 	}
 	if status, _, body = send(
@@ -1213,6 +1224,10 @@ func TestProjectRBACScopedAdminTokenDeniedOnInstanceWideEndpoints(t *testing.T) 
 		{"put promote user", http.MethodPut, "/api/users/" + targetUserIDStr, "", `{"role":"admin"}`},
 		{"delete user", http.MethodDelete, "/api/users/" + targetUserIDStr, "", ""},
 		{"list audit", http.MethodGet, "/api/audit", "", ""},
+		{"list agent tokens", http.MethodGet, "/api/ai/agent-tokens", "", ""},
+		{"create agent token", http.MethodPost, "/api/ai/agent-tokens", "", `{"name":"test"}`},
+		{"revoke agent token", http.MethodDelete, "/api/ai/agent-tokens/1", "", ""},
+		{"list agents", http.MethodGet, "/api/ai/agents", "", ""},
 		{"get ai settings", http.MethodGet, "/api/ai/settings", "", ""},
 		{"put ai settings", http.MethodPut, "/api/ai/settings", "", `{"enabled":false}`},
 		{"post ai test", http.MethodPost, "/api/ai/test", "", `{}`},

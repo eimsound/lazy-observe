@@ -114,3 +114,17 @@ test("normalizes non-canonical SDK levels such as fatal, warn, and debug without
     /issue level is invalid/,
   );
 });
+
+test("issue detail normalizes optional active AI job", () => {
+  const at = "2026-12-24T02:02:00Z";
+  const detail: IssueDetailDTO = {
+    ...summary, culprit: "checkout", events: [],
+    active_ai_job: {
+      id: 7, project_id: 1, issue_id: 42, trigger: "automatic", status: "pending",
+      context_cutoff_at: at, max_attempts: 2, context_budget_bytes: 24576, attempts_used: 0,
+      prepare_failures: 0, eligible_at: at, created_at: at, updated_at: at,
+    },
+  };
+  assert.deepEqual(normalizeIssueDetail(detail).active_ai_job, detail.active_ai_job);
+  assert.throws(() => normalizeIssueDetail({ ...detail, active_ai_job: {} as never }));
+});

@@ -1,13 +1,17 @@
 package meta
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"sync"
 	"testing"
 	"time"
 
+	dbent "github.com/eimsound/lazy-observe/internal/db/ent"
+	"github.com/eimsound/lazy-observe/internal/db/ent/issue"
 	"github.com/eimsound/lazy-observe/internal/errortrack"
 )
 
@@ -421,4 +425,47 @@ func TestPostgresIssueWritesBypassProcessIssueMutexAndAvoidMultiDeltaDeadlock(t 
 			}
 		}
 	})
+}
+
+func TestSaveIssueAnalysisClearsJobID(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, store *Store) {
+		ctx := t.Context()
+		p, err := store.CreateProject(ctx, "Projection", "projection")
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().UTC().Truncate(time.Second)
+		id := seedIssueForAITest(t, store, p.ID, "projection", issue.StatusOpen, now)
+		jobID, _ := seedFullIssueAIJobGraph(t, store, p.ID, id, "projection", nil, now)
+		save := func(at time.Time) {
+			t.Helper()
+			if _, err := store.SaveIssueAnalysis(ctx, p.ID, id, map[string]any{"summary": "manual"}, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// The succeeded job published at now + 1s.
+		save(now)
+		row, err := store.client.Issue.Get(ctx, id)
+		if err != nil || row.AiAnalysisJobID == nil || *row.AiAnalysisJobID != jobID ||
+			row.AiAnalysis["summary"] != "null deref" {
+			t.Fatalf("stale write changed the projection: %+v err=%v", row, err)
+		}
+		save(now.Add(2 * time.Second))
+		row, err = store.client.Issue.Get(ctx, id)
+		if err != nil || row.AiAnalysisJobID != nil || row.AiAnalysis["summary"] != "manual" {
+			t.Fatalf("manual projection should have no job: %+v err=%v", row, err)
+		}
+	})
+}
+
+func TestIssueViewAIAnalysisJobID(t *testing.T) {
+	id := 73
+	for _, jobID := range []*int{nil, &id} {
+		view := issueView(&dbent.Issue{AiAnalysisJobID: jobID})
+		data, err := json.Marshal(view)
+		if err != nil || (jobID == nil && bytes.Contains(data, []byte("ai_analysis_job_id"))) ||
+			(jobID != nil && (view.AIAnalysisJobID == nil || *view.AIAnalysisJobID != id || !bytes.Contains(data, []byte(`"ai_analysis_job_id":73`)))) {
+			t.Fatalf("jobID=%v view=%s err=%v", jobID, data, err)
+		}
+	}
 }

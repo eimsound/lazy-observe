@@ -1,8 +1,11 @@
 package scrape
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -15,6 +18,13 @@ import (
 	"github.com/eimsound/lazy-observe/internal/meta"
 	"github.com/eimsound/lazy-observe/internal/outbound"
 )
+
+func testProxySettings() ProxySettings {
+	return ProxySettings{
+		URL:      "http://127.0.0.1:43210",
+		Password: "unit-test-proxy-secret",
+	}
+}
 
 func openTestStore(t *testing.T) *meta.Store {
 	t.Helper()
@@ -49,7 +59,7 @@ func TestWriteConfigMultipleProjectsAndLabels(t *testing.T) {
 		ProjectSlug: "p2", Name: "off", URL: "http://example.test:9100/metrics", Interval: "30s", Enabled: &disabled,
 	})
 	path := filepath.Join(t.TempDir(), "scrape.yml")
-	if err := WriteConfig(ctx, store, path); err != nil {
+	if err := WriteConfigWithProxy(ctx, store, path, testProxySettings(), nil); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
@@ -169,8 +179,8 @@ func TestWriteConfigSetsFollowRedirectsFalseLimitsAndSkipsCorruptRow(t *testing.
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "scrape.yml")
-	if err := WriteConfig(ctx, store, path); err != nil {
-		t.Fatalf("corrupt row must not block WriteConfig: %v", err)
+	if err := WriteConfigWithProxy(ctx, store, path, testProxySettings(), nil); err != nil {
+		t.Fatalf("corrupt row must not block WriteConfigWithProxy: %v", err)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -220,6 +230,7 @@ func TestServiceQuotaRollbackConcurrentPatchAndDNSBlocking(t *testing.T) {
 		MaxTargetsPerProject: 2,
 		Resolver:             resolver,
 		OutboundPolicy:       outbound.Policy{},
+		ProxySettings:        testProxySettings(),
 		Reload: func() error {
 			if failReload {
 				return errors.New("reload failed")
@@ -303,8 +314,9 @@ func TestServiceConcurrentSyncIsSerializedAndLeavesNoTempFiles(t *testing.T) {
 	path := filepath.Join(dir, "scrape.yml")
 	var reloads atomic.Int32
 	svc := NewService(Config{
-		Store:      store,
-		ConfigPath: path,
+		Store:         store,
+		ConfigPath:    path,
+		ProxySettings: testProxySettings(),
 		Reload: func() error {
 			reloads.Add(1)
 			return nil
@@ -384,17 +396,20 @@ func TestRenderPureFunctionDeterministicAndFiltersDisabledOrCorrupt(t *testing.T
 		},
 	}
 
-	first, err := Render(input)
+	first, err := RenderWithProxy(input, testProxySettings())
 	if err != nil {
-		t.Fatalf("Render: %v", err)
+		t.Fatalf("RenderWithProxy: %v", err)
 	}
 	// Verify caller slice was not mutated and output is deterministic.
 	if input[0].ID != 20 {
-		t.Fatalf("Render mutated input slice order: first ID=%d want=20", input[0].ID)
+		t.Fatalf("RenderWithProxy mutated input slice order: first ID=%d want=20", input[0].ID)
 	}
-	second, err := Render([]meta.ScrapeTargetView{input[1], input[0], input[2], input[3], input[4]})
+	second, err := RenderWithProxy(
+		[]meta.ScrapeTargetView{input[1], input[0], input[2], input[3], input[4]},
+		testProxySettings(),
+	)
 	if err != nil {
-		t.Fatalf("second Render: %v", err)
+		t.Fatalf("second RenderWithProxy: %v", err)
 	}
 	if string(first) != string(second) {
 		t.Fatalf("Render is non-deterministic:\nfirst:\n%s\nsecond:\n%s", first, second)
@@ -407,27 +422,33 @@ func TestRenderPureFunctionDeterministicAndFiltersDisabledOrCorrupt(t *testing.T
 	}
 	for _, want := range []string{
 		"follow_redirects: false",
+		"disable_keepalive: true",
+		"username: p1-t10",
+		"username: p2-t20",
 		"project_id: alpha",
 		"project_id: beta",
 		"env: staging",
 		"role: db",
 	} {
 		if !strings.Contains(rendered, want) {
-			t.Fatalf("Render output missing %q:\n%s", want, rendered)
+			t.Fatalf("RenderWithProxy output missing %q:\n%s", want, rendered)
 		}
+	}
+	if strings.Count(rendered, "disable_keepalive: true") != 2 {
+		t.Fatalf("expected disable_keepalive: true on every proxied job:\n%s", rendered)
 	}
 	for _, forbidden := range []string{"disabled.example.com", "orphan.example.com", "__address__", "spoof"} {
 		if strings.Contains(rendered, forbidden) {
-			t.Fatalf("Render output leaked %q:\n%s", forbidden, rendered)
+			t.Fatalf("RenderWithProxy output leaked %q:\n%s", forbidden, rendered)
 		}
 	}
 
-	empty, err := Render(nil)
+	empty, err := RenderWithProxy(nil, ProxySettings{})
 	if err != nil {
-		t.Fatalf("Render(nil): %v", err)
+		t.Fatalf("RenderWithProxy(nil, ProxySettings{}): %v", err)
 	}
 	if string(empty) != emptyScrapeConfigYAML {
-		t.Fatalf("Render(nil)=%q want=%q", empty, emptyScrapeConfigYAML)
+		t.Fatalf("RenderWithProxy(nil, ProxySettings{})=%q want=%q", empty, emptyScrapeConfigYAML)
 	}
 }
 
@@ -454,6 +475,7 @@ func TestReconcilerEventDrivenWakeupBackoffRetryAndClosedLoopStatus(t *testing.T
 	svc := NewService(Config{
 		Store:          store,
 		ConfigPath:     cfgPath,
+		ProxySettings:  testProxySettings(),
 		RetryBaseDelay: 10 * time.Millisecond,
 		RetryMaxDelay:  40 * time.Millisecond,
 		Now:            func() time.Time { return fixedNow },
@@ -572,6 +594,7 @@ func TestReconcilerRecoversFromPanicAndRetries(t *testing.T) {
 	svc := NewService(Config{
 		Store:          store,
 		ConfigPath:     cfgPath,
+		ProxySettings:  testProxySettings(),
 		RetryBaseDelay: 15 * time.Millisecond,
 		RetryMaxDelay:  50 * time.Millisecond,
 		Reload: func() error {
@@ -639,9 +662,10 @@ func TestUpdateWithoutURLChangeSkipsDNSAndURLChangeResolvesOutsideDBTx(t *testin
 	}
 	res := &blockingTestResolver{}
 	svc := NewService(Config{
-		Store:      store,
-		ConfigPath: filepath.Join(t.TempDir(), "scrape.yml"),
-		Resolver:   res,
+		Store:         store,
+		ConfigPath:    filepath.Join(t.TempDir(), "scrape.yml"),
+		ProxySettings: testProxySettings(),
+		Resolver:      res,
 	})
 	created, err := svc.Create(ctx, "dns-proj", Input{
 		Name: "app", URL: "http://metrics.example.com:9100/metrics", Interval: "15s",
@@ -696,5 +720,423 @@ func TestUpdateWithoutURLChangeSkipsDNSAndURLChangeResolvesOutsideDBTx(t *testin
 	close(res.release)
 	if uErr := <-updateDone; uErr != nil {
 		t.Fatalf("Update URL failed: %v", uErr)
+	}
+}
+
+func TestTargetValidationEnvTemplatePlaceholders(t *testing.T) {
+	service := NewService(Config{PlatformPorts: []int{43123}})
+
+	rejected := []struct {
+		name  string
+		input Input
+	}{
+		{"raw-path", Input{Name: "a", URL: "http://exporter.example.com:9100/metrics/%{SECRET}"}},
+		{"encoded-path", Input{Name: "a", URL: "http://exporter.example.com:9100/metrics/%25%7BSECRET%7D"}},
+		{"mixed-encoded-path", Input{Name: "a", URL: "http://exporter.example.com:9100/metrics/%25{SECRET}"}},
+		{"lowercase-encoded-path", Input{Name: "a", URL: "http://exporter.example.com:9100/metrics/%25%7bSECRET%7d"}},
+		{"raw-query-value", Input{Name: "a", URL: "http://exporter.example.com:9100/metrics?token=%{SECRET}"}},
+		{"raw-query-key", Input{Name: "a", URL: "http://exporter.example.com:9100/metrics?%{SECRET}=1"}},
+		{
+			"encoded-query-value",
+			Input{Name: "a", URL: "http://exporter.example.com:9100/metrics?token=%25%7BSECRET%7D"},
+		},
+		{"encoded-query-key", Input{Name: "a", URL: "http://exporter.example.com:9100/metrics?%25%7BSECRET%7D=1"}},
+		{
+			"multi-value-query",
+			Input{Name: "a", URL: "http://exporter.example.com:9100/metrics?a=ok&a=%25%7BSECRET%7D"},
+		},
+		{"mixed-encoded-query", Input{Name: "a", URL: "http://exporter.example.com:9100/metrics?a=%25{SECRET}"}},
+		{
+			"lowercase-encoded-query",
+			Input{Name: "a", URL: "http://exporter.example.com:9100/metrics?a=%25%7bSECRET%7d"},
+		},
+		{"unclosed-query", Input{Name: "a", URL: "http://exporter.example.com:9100/metrics?a=%25%7BVAR"}},
+		{
+			"label-value",
+			Input{
+				Name:   "a",
+				URL:    "http://exporter.example.com:9100/metrics",
+				Labels: map[string]string{"env": "%{SECRET}"},
+			},
+		},
+		{
+			"unclosed-label-value",
+			Input{
+				Name:   "a",
+				URL:    "http://exporter.example.com:9100/metrics",
+				Labels: map[string]string{"env": "%{VAR"},
+			},
+		},
+		{
+			"label-key",
+			Input{
+				Name:   "a",
+				URL:    "http://exporter.example.com:9100/metrics",
+				Labels: map[string]string{"%{SECRET}": "1"},
+			},
+		},
+	}
+	for _, tc := range rejected {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			if err := service.validate(tc.input, false); !errors.Is(err, ErrInvalidTarget) {
+				t.Fatalf("input %#v accepted or wrong error: err=%v", tc.input, err)
+			}
+		})
+	}
+
+	allowed := []struct {
+		name  string
+		input Input
+	}{
+		{
+			"encoded-space-slash-percent",
+			Input{
+				Name: "a",
+				URL:  "http://exporter.example.com:9100/metrics/foo%20bar/a%2Fb?q=hello%20world&p=a%2Fb&ratio=50%25",
+			},
+		},
+		{
+			"literal-percent-labels",
+			Input{
+				Name: "a",
+				URL:  "http://exporter.example.com:9100/metrics",
+				Labels: map[string]string{
+					"ratio": "50%",
+					"space": "%20",
+					"slash": "%2F",
+					"brace": "{ok}",
+					"split": "% {ok}",
+				},
+			},
+		},
+		{
+			"literal-percent-query",
+			Input{
+				Name: "a",
+				URL:  "http://exporter.example.com:9100/metrics?ratio=50%",
+			},
+		},
+	}
+	for _, tc := range allowed {
+		t.Run("allow/"+tc.name, func(t *testing.T) {
+			if err := service.validate(tc.input, false); err != nil {
+				t.Fatalf("legitimate input %#v rejected: err=%v", tc.input, err)
+			}
+		})
+	}
+}
+
+func TestRenderTargetsDefendsAgainstPreExistingEnvTemplateRows(t *testing.T) {
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	targets := []meta.ScrapeTargetView{
+		{
+			ID:       1,
+			Project:  meta.ProjectInfo{ID: 1, Slug: "alpha"},
+			Name:     "raw-query",
+			URL:      "http://raw-query.example.com:9100/metrics?token=%{SECRET}",
+			Interval: "15s",
+			Enabled:  true,
+		},
+		{
+			ID:       2,
+			Project:  meta.ProjectInfo{ID: 1, Slug: "alpha"},
+			Name:     "encoded-query-val",
+			URL:      "http://enc-val.example.com:9100/metrics?token=%25%7BSECRET%7D",
+			Interval: "15s",
+			Enabled:  true,
+		},
+		{
+			ID:       3,
+			Project:  meta.ProjectInfo{ID: 1, Slug: "alpha"},
+			Name:     "encoded-query-key",
+			URL:      "http://enc-key.example.com:9100/metrics?%25%7BSECRET%7D=1",
+			Interval: "15s",
+			Enabled:  true,
+		},
+		{
+			ID:       4,
+			Project:  meta.ProjectInfo{ID: 1, Slug: "alpha"},
+			Name:     "encoded-path",
+			URL:      "http://enc-path.example.com:9100/metrics/%25%7BSECRET%7D",
+			Interval: "15s",
+			Enabled:  true,
+		},
+		{
+			ID:       5,
+			Project:  meta.ProjectInfo{ID: 1, Slug: "alpha-%{SECRET}"},
+			Name:     "slug-placeholder",
+			URL:      "http://slug.example.com:9100/metrics",
+			Interval: "15s",
+			Enabled:  true,
+		},
+		{
+			ID:       6,
+			Project:  meta.ProjectInfo{ID: 1, Slug: "alpha"},
+			Name:     "healthy-with-bad-label",
+			URL:      "http://healthy.example.com:9100/metrics?ratio=50%25",
+			Interval: "15s",
+			Labels:   map[string]string{"env": "prod", "pct": "50%", "leak": "%{SECRET}"},
+			Enabled:  true,
+		},
+	}
+
+	out, err := renderTargets(targets, testProxySettings(), logger)
+	if err != nil {
+		t.Fatalf("renderTargets: %v", err)
+	}
+	rendered := string(out)
+	for _, forbidden := range []string{
+		"%{",
+		"SECRET",
+		"leak",
+		"raw-query.example.com",
+		"enc-val.example.com",
+		"enc-key.example.com",
+		"enc-path.example.com",
+		"slug.example.com",
+	} {
+		if strings.Contains(rendered, forbidden) {
+			t.Errorf("rendered config leaked %q:\n%s", forbidden, rendered)
+		}
+	}
+	for _, want := range []string{"job_name: scrape-6", "healthy.example.com:9100", "env: prod", "pct: 50%"} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("rendered config missing %q:\n%s", want, rendered)
+		}
+	}
+	logs := logBuf.String()
+	for _, wantLog := range []string{
+		"skipping invalid scrape target URL while rendering config",
+		"skipping scrape target with disallowed placeholder in project slug while rendering config",
+		"dropping disallowed scrape target label while rendering config",
+	} {
+		if !strings.Contains(logs, wantLog) {
+			t.Errorf("expected warning log containing %q, got:\n%s", wantLog, logs)
+		}
+	}
+	for _, forbiddenLog := range []string{"SECRET", "leak", "alpha", "project=", "label="} {
+		if strings.Contains(logs, forbiddenLog) {
+			t.Errorf("warning log leaked %q:\n%s", forbiddenLog, logs)
+		}
+	}
+	for _, wantField := range []string{"project_id=1", "target_id="} {
+		if !strings.Contains(logs, wantField) {
+			t.Errorf("warning log missing %q:\n%s", wantField, logs)
+		}
+	}
+
+	// Also verify WriteConfigWithProxy handles pre-existing rows stored directly in SQLite.
+	ctx := context.Background()
+	store := openTestStore(t)
+	if _, err := store.CreateProject(ctx, "Alpha", "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateScrapeTarget(ctx, meta.ScrapeTargetCreate{
+		ProjectSlug: "alpha",
+		Name:        "preexisting-encoded",
+		URL:         "http://bad.example.com:9100/metrics?x=%25%7BSECRET%7D",
+		Interval:    "15s",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateScrapeTarget(ctx, meta.ScrapeTargetCreate{
+		ProjectSlug: "alpha",
+		Name:        "preexisting-label",
+		URL:         "http://good.example.com:9100/metrics",
+		Interval:    "15s",
+		Labels:      map[string]string{"env": "prod", "pct": "50%", "leak": "%{SECRET}"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "scrape.yml")
+	if err := WriteConfigWithProxy(ctx, store, path, testProxySettings(), logger); err != nil {
+		t.Fatalf("WriteConfigWithProxy: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileRendered := string(data)
+	if strings.Contains(fileRendered, "%{") || strings.Contains(fileRendered, "bad.example.com") ||
+		strings.Contains(fileRendered, "leak") {
+		t.Fatalf("WriteConfigWithProxy output leaked placeholder target/label:\n%s", fileRendered)
+	}
+	if !strings.Contains(fileRendered, "good.example.com:9100") || !strings.Contains(fileRendered, "pct: 50%") {
+		t.Fatalf("WriteConfigWithProxy output missing healthy target:\n%s", fileRendered)
+	}
+}
+
+func TestWriteConfigWithProxyRedactsUntrustedSlugAndLabelKeysInWarnings(t *testing.T) {
+	ctx := context.Background()
+	store := openTestStore(t)
+
+	legacyProj, err := store.CreateProject(ctx, "Legacy Invalid", "INVALID SLUG_CANARY")
+	if err != nil {
+		t.Fatal(err)
+	}
+	blankProj, err := store.CreateProject(ctx, "Legacy Blank", "   ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	placeholderProj, err := store.CreateProject(ctx, "Legacy Placeholder", "legacy-%{SLUG_CANARY}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateProject(ctx, "Healthy", "healthy"); err != nil {
+		t.Fatal(err)
+	}
+
+	badURLTarget, err := store.CreateScrapeTarget(ctx, meta.ScrapeTargetCreate{
+		ProjectSlug: "INVALID SLUG_CANARY",
+		Name:        "legacy-bad-url",
+		URL:         "ftp://bad-url.example.com:9100/metrics",
+		Interval:    "15s",
+		Labels:      map[string]string{"env": "%{VALUE_CANARY}"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	badIntervalTarget, err := store.CreateScrapeTarget(ctx, meta.ScrapeTargetCreate{
+		ProjectSlug: "INVALID SLUG_CANARY",
+		Name:        "legacy-bad-interval",
+		URL:         "http://bad-interval.example.com:9100/metrics",
+		Interval:    "not-a-duration",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	badLabelValTarget, err := store.CreateScrapeTarget(ctx, meta.ScrapeTargetCreate{
+		ProjectSlug: "INVALID SLUG_CANARY",
+		Name:        "legacy-bad-label-val",
+		URL:         "http://bad-label-val.example.com:9100/metrics",
+		Interval:    "15s",
+		Labels:      map[string]string{"env": "%{VALUE_CANARY}"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	badLabelKeyTarget, err := store.CreateScrapeTarget(ctx, meta.ScrapeTargetCreate{
+		ProjectSlug: "INVALID SLUG_CANARY",
+		Name:        "legacy-bad-label-key",
+		URL:         "http://bad-label-key.example.com:9100/metrics",
+		Interval:    "15s",
+		Labels:      map[string]string{"%{KEY_CANARY}": "1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blankSlugTarget, err := store.CreateScrapeTarget(ctx, meta.ScrapeTargetCreate{
+		ProjectSlug: "   ",
+		Name:        "legacy-blank-slug",
+		URL:         "http://blank-slug.example.com:9100/metrics",
+		Interval:    "15s",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	placeholderSlugTarget, err := store.CreateScrapeTarget(ctx, meta.ScrapeTargetCreate{
+		ProjectSlug: "legacy-%{SLUG_CANARY}",
+		Name:        "legacy-placeholder-slug",
+		URL:         "http://placeholder-slug.example.com:9100/metrics",
+		Interval:    "15s",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	healthyTarget, err := store.CreateScrapeTarget(ctx, meta.ScrapeTargetCreate{
+		ProjectSlug: "healthy",
+		Name:        "healthy",
+		URL:         "http://good.example.com:9100/metrics",
+		Interval:    "15s",
+		Labels:      map[string]string{"tier": "web"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	path := filepath.Join(t.TempDir(), "scrape.yml")
+	if err := WriteConfigWithProxy(ctx, store, path, testProxySettings(), logger); err != nil {
+		t.Fatalf("WriteConfigWithProxy: %v", err)
+	}
+
+	logs := logBuf.String()
+	for _, forbidden := range []string{
+		"INVALID SLUG_CANARY",
+		"SLUG_CANARY",
+		"VALUE_CANARY",
+		"%{KEY_CANARY}",
+		"KEY_CANARY",
+		"env",
+		"project=",
+		"label=",
+	} {
+		if strings.Contains(logs, forbidden) {
+			t.Errorf("warning log leaked %q:\n%s", forbidden, logs)
+		}
+	}
+
+	lines := strings.Split(logs, "\n")
+	wantWarnings := []struct {
+		msg       string
+		targetID  int
+		projectID int
+	}{
+		{"skipping invalid scrape target URL while rendering config", badURLTarget.ID, legacyProj.ID},
+		{"skipping scrape target with invalid interval while rendering config", badIntervalTarget.ID, legacyProj.ID},
+		{"dropping disallowed scrape target label while rendering config", badLabelValTarget.ID, legacyProj.ID},
+		{"dropping disallowed scrape target label while rendering config", badLabelKeyTarget.ID, legacyProj.ID},
+		{"skipping scrape target without project slug while rendering config", blankSlugTarget.ID, blankProj.ID},
+		{
+			"skipping scrape target with disallowed placeholder in project slug while rendering config",
+			placeholderSlugTarget.ID,
+			placeholderProj.ID,
+		},
+	}
+	for _, want := range wantWarnings {
+		wantTarget := fmt.Sprintf("target_id=%d", want.targetID)
+		wantProject := fmt.Sprintf("project_id=%d", want.projectID)
+		matched := false
+		for _, line := range lines {
+			if strings.Contains(line, want.msg) && strings.Contains(line, wantTarget) &&
+				strings.Contains(line, wantProject) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			t.Errorf("warning log missing line with %q, %q, %q:\n%s", want.msg, wantTarget, wantProject, logs)
+		}
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered := string(data)
+	for _, want := range []string{
+		"good.example.com:9100",
+		"tier: web",
+		fmt.Sprintf("job_name: %s", JobName(healthyTarget)),
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("rendered config missing %q:\n%s", want, rendered)
+		}
+	}
+	for _, forbidden := range []string{
+		"%{",
+		"VALUE_CANARY",
+		"KEY_CANARY",
+		"bad-url.example.com",
+		"bad-interval.example.com",
+		"blank-slug.example.com",
+		"placeholder-slug.example.com",
+	} {
+		if strings.Contains(rendered, forbidden) {
+			t.Errorf("rendered config leaked %q:\n%s", forbidden, rendered)
+		}
 	}
 }

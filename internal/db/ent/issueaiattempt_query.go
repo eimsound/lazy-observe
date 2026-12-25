@@ -4,7 +4,6 @@ package ent
 
 import (
 	"context"
-	"database/sql/driver"
 	"fmt"
 	"math"
 
@@ -13,7 +12,6 @@ import (
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattempt"
-	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattemptevent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijob"
 	"github.com/eimsound/lazy-observe/internal/db/ent/predicate"
 )
@@ -26,7 +24,6 @@ type IssueAIAttemptQuery struct {
 	inters     []Interceptor
 	predicates []predicate.IssueAIAttempt
 	withJob    *IssueAIJobQuery
-	withEvents *IssueAIAttemptEventQuery
 	// intermediate query (i.e. traversal path).
 	sql  *sql.Selector
 	path func(context.Context) (*sql.Selector, error)
@@ -78,28 +75,6 @@ func (_q *IssueAIAttemptQuery) QueryJob() *IssueAIJobQuery {
 			sqlgraph.From(issueaiattempt.Table, issueaiattempt.FieldID, selector),
 			sqlgraph.To(issueaijob.Table, issueaijob.FieldID),
 			sqlgraph.Edge(sqlgraph.M2O, true, issueaiattempt.JobTable, issueaiattempt.JobColumn),
-		)
-		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
-		return fromU, nil
-	}
-	return query
-}
-
-// QueryEvents chains the current query on the "events" edge.
-func (_q *IssueAIAttemptQuery) QueryEvents() *IssueAIAttemptEventQuery {
-	query := (&IssueAIAttemptEventClient{config: _q.config}).Query()
-	query.path = func(ctx context.Context) (fromU *sql.Selector, err error) {
-		if err := _q.prepareQuery(ctx); err != nil {
-			return nil, err
-		}
-		selector := _q.sqlQuery(ctx)
-		if err := selector.Err(); err != nil {
-			return nil, err
-		}
-		step := sqlgraph.NewStep(
-			sqlgraph.From(issueaiattempt.Table, issueaiattempt.FieldID, selector),
-			sqlgraph.To(issueaiattemptevent.Table, issueaiattemptevent.FieldID),
-			sqlgraph.Edge(sqlgraph.O2M, false, issueaiattempt.EventsTable, issueaiattempt.EventsColumn),
 		)
 		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
 		return fromU, nil
@@ -300,7 +275,6 @@ func (_q *IssueAIAttemptQuery) Clone() *IssueAIAttemptQuery {
 		inters:     append([]Interceptor{}, _q.inters...),
 		predicates: append([]predicate.IssueAIAttempt{}, _q.predicates...),
 		withJob:    _q.withJob.Clone(),
-		withEvents: _q.withEvents.Clone(),
 		// clone intermediate query.
 		sql:  _q.sql.Clone(),
 		path: _q.path,
@@ -315,17 +289,6 @@ func (_q *IssueAIAttemptQuery) WithJob(opts ...func(*IssueAIJobQuery)) *IssueAIA
 		opt(query)
 	}
 	_q.withJob = query
-	return _q
-}
-
-// WithEvents tells the query-builder to eager-load the nodes that are connected to
-// the "events" edge. The optional arguments are used to configure the query builder of the edge.
-func (_q *IssueAIAttemptQuery) WithEvents(opts ...func(*IssueAIAttemptEventQuery)) *IssueAIAttemptQuery {
-	query := (&IssueAIAttemptEventClient{config: _q.config}).Query()
-	for _, opt := range opts {
-		opt(query)
-	}
-	_q.withEvents = query
 	return _q
 }
 
@@ -407,9 +370,8 @@ func (_q *IssueAIAttemptQuery) sqlAll(ctx context.Context, hooks ...queryHook) (
 	var (
 		nodes       = []*IssueAIAttempt{}
 		_spec       = _q.querySpec()
-		loadedTypes = [2]bool{
+		loadedTypes = [1]bool{
 			_q.withJob != nil,
-			_q.withEvents != nil,
 		}
 	)
 	_spec.ScanValues = func(columns []string) ([]any, error) {
@@ -433,13 +395,6 @@ func (_q *IssueAIAttemptQuery) sqlAll(ctx context.Context, hooks ...queryHook) (
 	if query := _q.withJob; query != nil {
 		if err := _q.loadJob(ctx, query, nodes, nil,
 			func(n *IssueAIAttempt, e *IssueAIJob) { n.Edges.Job = e }); err != nil {
-			return nil, err
-		}
-	}
-	if query := _q.withEvents; query != nil {
-		if err := _q.loadEvents(ctx, query, nodes,
-			func(n *IssueAIAttempt) { n.Edges.Events = []*IssueAIAttemptEvent{} },
-			func(n *IssueAIAttempt, e *IssueAIAttemptEvent) { n.Edges.Events = append(n.Edges.Events, e) }); err != nil {
 			return nil, err
 		}
 	}
@@ -472,36 +427,6 @@ func (_q *IssueAIAttemptQuery) loadJob(ctx context.Context, query *IssueAIJobQue
 		for i := range nodes {
 			assign(nodes[i], n)
 		}
-	}
-	return nil
-}
-func (_q *IssueAIAttemptQuery) loadEvents(ctx context.Context, query *IssueAIAttemptEventQuery, nodes []*IssueAIAttempt, init func(*IssueAIAttempt), assign func(*IssueAIAttempt, *IssueAIAttemptEvent)) error {
-	fks := make([]driver.Value, 0, len(nodes))
-	nodeids := make(map[int]*IssueAIAttempt)
-	for i := range nodes {
-		fks = append(fks, nodes[i].ID)
-		nodeids[nodes[i].ID] = nodes[i]
-		if init != nil {
-			init(nodes[i])
-		}
-	}
-	if len(query.ctx.Fields) > 0 {
-		query.ctx.AppendFieldOnce(issueaiattemptevent.FieldAttemptID)
-	}
-	query.Where(predicate.IssueAIAttemptEvent(func(s *sql.Selector) {
-		s.Where(sql.InValues(s.C(issueaiattempt.EventsColumn), fks...))
-	}))
-	neighbors, err := query.All(ctx)
-	if err != nil {
-		return err
-	}
-	for _, n := range neighbors {
-		fk := n.AttemptID
-		node, ok := nodeids[fk]
-		if !ok {
-			return fmt.Errorf(`unexpected referenced foreign-key "attempt_id" returned %v for node %v`, fk, n.ID)
-		}
-		assign(node, n)
 	}
 	return nil
 }

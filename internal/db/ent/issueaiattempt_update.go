@@ -14,7 +14,6 @@ import (
 	"entgo.io/ent/dialect/sql/sqljson"
 	"entgo.io/ent/schema/field"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattempt"
-	"github.com/eimsound/lazy-observe/internal/db/ent/issueaiattemptevent"
 	"github.com/eimsound/lazy-observe/internal/db/ent/issueaijob"
 	"github.com/eimsound/lazy-observe/internal/db/ent/predicate"
 )
@@ -632,20 +631,6 @@ func (_u *IssueAIAttemptUpdate) ClearParseError() *IssueAIAttemptUpdate {
 	return _u
 }
 
-// SetEventsIncomplete sets the "events_incomplete" field.
-func (_u *IssueAIAttemptUpdate) SetEventsIncomplete(v bool) *IssueAIAttemptUpdate {
-	_u.mutation.SetEventsIncomplete(v)
-	return _u
-}
-
-// SetNillableEventsIncomplete sets the "events_incomplete" field if the given value is not nil.
-func (_u *IssueAIAttemptUpdate) SetNillableEventsIncomplete(v *bool) *IssueAIAttemptUpdate {
-	if v != nil {
-		_u.SetEventsIncomplete(*v)
-	}
-	return _u
-}
-
 // SetStartedAt sets the "started_at" field.
 func (_u *IssueAIAttemptUpdate) SetStartedAt(v time.Time) *IssueAIAttemptUpdate {
 	_u.mutation.SetStartedAt(v)
@@ -705,21 +690,6 @@ func (_u *IssueAIAttemptUpdate) SetJob(v *IssueAIJob) *IssueAIAttemptUpdate {
 	return _u.SetJobID(v.ID)
 }
 
-// AddEventIDs adds the "events" edge to the IssueAIAttemptEvent entity by IDs.
-func (_u *IssueAIAttemptUpdate) AddEventIDs(ids ...int64) *IssueAIAttemptUpdate {
-	_u.mutation.AddEventIDs(ids...)
-	return _u
-}
-
-// AddEvents adds the "events" edges to the IssueAIAttemptEvent entity.
-func (_u *IssueAIAttemptUpdate) AddEvents(v ...*IssueAIAttemptEvent) *IssueAIAttemptUpdate {
-	ids := make([]int64, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.AddEventIDs(ids...)
-}
-
 // Mutation returns the IssueAIAttemptMutation object of the builder.
 func (_u *IssueAIAttemptUpdate) Mutation() *IssueAIAttemptMutation {
 	return _u.mutation
@@ -729,27 +699,6 @@ func (_u *IssueAIAttemptUpdate) Mutation() *IssueAIAttemptMutation {
 func (_u *IssueAIAttemptUpdate) ClearJob() *IssueAIAttemptUpdate {
 	_u.mutation.ClearJob()
 	return _u
-}
-
-// ClearEvents clears all "events" edges to the IssueAIAttemptEvent entity.
-func (_u *IssueAIAttemptUpdate) ClearEvents() *IssueAIAttemptUpdate {
-	_u.mutation.ClearEvents()
-	return _u
-}
-
-// RemoveEventIDs removes the "events" edge to IssueAIAttemptEvent entities by IDs.
-func (_u *IssueAIAttemptUpdate) RemoveEventIDs(ids ...int64) *IssueAIAttemptUpdate {
-	_u.mutation.RemoveEventIDs(ids...)
-	return _u
-}
-
-// RemoveEvents removes "events" edges to IssueAIAttemptEvent entities.
-func (_u *IssueAIAttemptUpdate) RemoveEvents(v ...*IssueAIAttemptEvent) *IssueAIAttemptUpdate {
-	ids := make([]int64, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.RemoveEventIDs(ids...)
 }
 
 // Save executes the query and returns the number of nodes affected by the update operation.
@@ -1071,9 +1020,6 @@ func (_u *IssueAIAttemptUpdate) sqlSave(ctx context.Context) (_node int, err err
 	if _u.mutation.ParseErrorCleared() {
 		_spec.ClearField(issueaiattempt.FieldParseError, field.TypeString)
 	}
-	if value, ok := _u.mutation.EventsIncomplete(); ok {
-		_spec.SetField(issueaiattempt.FieldEventsIncomplete, field.TypeBool, value)
-	}
 	if value, ok := _u.mutation.StartedAt(); ok {
 		_spec.SetField(issueaiattempt.FieldStartedAt, field.TypeTime, value)
 	}
@@ -1111,51 +1057,6 @@ func (_u *IssueAIAttemptUpdate) sqlSave(ctx context.Context) (_node int, err err
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(issueaijob.FieldID, field.TypeInt),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Add = append(_spec.Edges.Add, edge)
-	}
-	if _u.mutation.EventsCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   issueaiattempt.EventsTable,
-			Columns: []string{issueaiattempt.EventsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(issueaiattemptevent.FieldID, field.TypeInt64),
-			},
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.RemovedEventsIDs(); len(nodes) > 0 && !_u.mutation.EventsCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   issueaiattempt.EventsTable,
-			Columns: []string{issueaiattempt.EventsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(issueaiattemptevent.FieldID, field.TypeInt64),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.EventsIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   issueaiattempt.EventsTable,
-			Columns: []string{issueaiattempt.EventsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(issueaiattemptevent.FieldID, field.TypeInt64),
 			},
 		}
 		for _, k := range nodes {
@@ -1783,20 +1684,6 @@ func (_u *IssueAIAttemptUpdateOne) ClearParseError() *IssueAIAttemptUpdateOne {
 	return _u
 }
 
-// SetEventsIncomplete sets the "events_incomplete" field.
-func (_u *IssueAIAttemptUpdateOne) SetEventsIncomplete(v bool) *IssueAIAttemptUpdateOne {
-	_u.mutation.SetEventsIncomplete(v)
-	return _u
-}
-
-// SetNillableEventsIncomplete sets the "events_incomplete" field if the given value is not nil.
-func (_u *IssueAIAttemptUpdateOne) SetNillableEventsIncomplete(v *bool) *IssueAIAttemptUpdateOne {
-	if v != nil {
-		_u.SetEventsIncomplete(*v)
-	}
-	return _u
-}
-
 // SetStartedAt sets the "started_at" field.
 func (_u *IssueAIAttemptUpdateOne) SetStartedAt(v time.Time) *IssueAIAttemptUpdateOne {
 	_u.mutation.SetStartedAt(v)
@@ -1856,21 +1743,6 @@ func (_u *IssueAIAttemptUpdateOne) SetJob(v *IssueAIJob) *IssueAIAttemptUpdateOn
 	return _u.SetJobID(v.ID)
 }
 
-// AddEventIDs adds the "events" edge to the IssueAIAttemptEvent entity by IDs.
-func (_u *IssueAIAttemptUpdateOne) AddEventIDs(ids ...int64) *IssueAIAttemptUpdateOne {
-	_u.mutation.AddEventIDs(ids...)
-	return _u
-}
-
-// AddEvents adds the "events" edges to the IssueAIAttemptEvent entity.
-func (_u *IssueAIAttemptUpdateOne) AddEvents(v ...*IssueAIAttemptEvent) *IssueAIAttemptUpdateOne {
-	ids := make([]int64, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.AddEventIDs(ids...)
-}
-
 // Mutation returns the IssueAIAttemptMutation object of the builder.
 func (_u *IssueAIAttemptUpdateOne) Mutation() *IssueAIAttemptMutation {
 	return _u.mutation
@@ -1880,27 +1752,6 @@ func (_u *IssueAIAttemptUpdateOne) Mutation() *IssueAIAttemptMutation {
 func (_u *IssueAIAttemptUpdateOne) ClearJob() *IssueAIAttemptUpdateOne {
 	_u.mutation.ClearJob()
 	return _u
-}
-
-// ClearEvents clears all "events" edges to the IssueAIAttemptEvent entity.
-func (_u *IssueAIAttemptUpdateOne) ClearEvents() *IssueAIAttemptUpdateOne {
-	_u.mutation.ClearEvents()
-	return _u
-}
-
-// RemoveEventIDs removes the "events" edge to IssueAIAttemptEvent entities by IDs.
-func (_u *IssueAIAttemptUpdateOne) RemoveEventIDs(ids ...int64) *IssueAIAttemptUpdateOne {
-	_u.mutation.RemoveEventIDs(ids...)
-	return _u
-}
-
-// RemoveEvents removes "events" edges to IssueAIAttemptEvent entities.
-func (_u *IssueAIAttemptUpdateOne) RemoveEvents(v ...*IssueAIAttemptEvent) *IssueAIAttemptUpdateOne {
-	ids := make([]int64, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.RemoveEventIDs(ids...)
 }
 
 // Where appends a list predicates to the IssueAIAttemptUpdate builder.
@@ -2252,9 +2103,6 @@ func (_u *IssueAIAttemptUpdateOne) sqlSave(ctx context.Context) (_node *IssueAIA
 	if _u.mutation.ParseErrorCleared() {
 		_spec.ClearField(issueaiattempt.FieldParseError, field.TypeString)
 	}
-	if value, ok := _u.mutation.EventsIncomplete(); ok {
-		_spec.SetField(issueaiattempt.FieldEventsIncomplete, field.TypeBool, value)
-	}
 	if value, ok := _u.mutation.StartedAt(); ok {
 		_spec.SetField(issueaiattempt.FieldStartedAt, field.TypeTime, value)
 	}
@@ -2292,51 +2140,6 @@ func (_u *IssueAIAttemptUpdateOne) sqlSave(ctx context.Context) (_node *IssueAIA
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(issueaijob.FieldID, field.TypeInt),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Add = append(_spec.Edges.Add, edge)
-	}
-	if _u.mutation.EventsCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   issueaiattempt.EventsTable,
-			Columns: []string{issueaiattempt.EventsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(issueaiattemptevent.FieldID, field.TypeInt64),
-			},
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.RemovedEventsIDs(); len(nodes) > 0 && !_u.mutation.EventsCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   issueaiattempt.EventsTable,
-			Columns: []string{issueaiattempt.EventsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(issueaiattemptevent.FieldID, field.TypeInt64),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.EventsIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   issueaiattempt.EventsTable,
-			Columns: []string{issueaiattempt.EventsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(issueaiattemptevent.FieldID, field.TypeInt64),
 			},
 		}
 		for _, k := range nodes {

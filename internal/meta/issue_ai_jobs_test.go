@@ -902,87 +902,6 @@ func TestIssueAIJobStartAttemptIdempotentSnapshotAndBudget(t *testing.T) {
 	})
 }
 
-func TestIssueAIJobAppendStreamEventsIdempotentAndFenced(t *testing.T) {
-	forEachDialect(t, func(t *testing.T, store *Store) {
-		ctx := context.Background()
-		clock := newTestAtomicClock(time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC))
-		store.SetDatabaseClockForTest(clock.Now)
-		t.Cleanup(func() { store.SetDatabaseClockForTest(nil) })
-
-		enableGlobalAIForTest(t, store, 1, 24576)
-		proj, err := store.CreateProject(ctx, "Events", "events")
-		if err != nil {
-			t.Fatal(err)
-		}
-		iss := seedIssueForAITest(t, store, proj.ID, "ev-fp", issue.StatusOpen, clock.Now())
-		created, err := store.CreateManualIssueAIJob(ctx, CreateManualIssueAIJobInput{
-			ProjectID: proj.ID, IssueID: iss, Actor: "alice", IdempotencyKey: "ev-1",
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		claim, err := store.ClaimIssueAIJobs(ctx, ClaimIssueAIJobsInput{
-			Owner:                    "agent-1",
-			Limit:                    1,
-			LeaseDuration:            30 * time.Second,
-			MaxInFlightPerOwner:      8,
-			LeaseLostRetryDelay:      5 * time.Second,
-			PrepareFailureRetryDelay: 5 * time.Second,
-			SweepLimit:               DefaultIssueAISweepBatchSize,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		c := claim.Claims[0]
-		st, err := store.StartIssueAIAttempt(ctx, StartIssueAIAttemptInput{
-			JobID:                 c.Job.ID,
-			Owner:                 "agent-1",
-			ClaimEpoch:            c.ClaimEpoch,
-			Invocation:            sampleInvocationInput(),
-			BudgetExhaustedReason: IssueAITerminalReasonBudgetExhausted,
-			Snapshot:              sampleSnapshotInputPtr(),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		batch := []IssueAIAttemptEventInput{
-			{Seq: 1, Kind: IssueAIAttemptEventKindReasoning, Data: "thinking..."},
-			{Seq: 2, Kind: IssueAIAttemptEventKindContent, Data: `{"summary":"ok"}`},
-		}
-		res1, err := store.AppendIssueAIAttemptEvents(ctx, AppendIssueAIAttemptEventsInput{
-			JobID: c.Job.ID, AttemptID: st.Attempt.ID, Owner: "agent-1", ClaimEpoch: c.ClaimEpoch, Events: batch,
-		})
-		if err != nil || res1.Outcome != IssueAIAppendEventsOK || res1.Inserted != 2 || res1.Duplicates != 0 {
-			t.Fatalf("first append: %+v err=%v", res1, err)
-		}
-
-		// Re-send exact same batch -> idempotent no-op.
-		res2, err := store.AppendIssueAIAttemptEvents(ctx, AppendIssueAIAttemptEventsInput{
-			JobID: c.Job.ID, AttemptID: st.Attempt.ID, Owner: "agent-1", ClaimEpoch: c.ClaimEpoch, Events: batch,
-		})
-		if err != nil || res2.Outcome != IssueAIAppendEventsOK || res2.Inserted != 0 || res2.Duplicates != 2 {
-			t.Fatalf("duplicate append: %+v err=%v", res2, err)
-		}
-
-		// Wrong owner rejected.
-		resBadOwner, err := store.AppendIssueAIAttemptEvents(ctx, AppendIssueAIAttemptEventsInput{
-			JobID: c.Job.ID, AttemptID: st.Attempt.ID, Owner: "agent-other", ClaimEpoch: c.ClaimEpoch,
-			Events: []IssueAIAttemptEventInput{{Seq: 3, Kind: IssueAIAttemptEventKindContent, Data: "bad"}},
-		})
-		if err != nil || resBadOwner.Outcome != IssueAIAppendEventsStaleEpoch {
-			t.Fatalf("wrong owner append: %+v err=%v", resBadOwner, err)
-		}
-
-		// Pure read after_seq=1 returns only seq=2.
-		events, err := store.ListIssueAIAttemptEvents(ctx, st.Attempt.ID, 1, 10)
-		if err != nil || len(events) != 1 || events[0].Seq != 2 || events[0].Kind != IssueAIAttemptEventKindContent {
-			t.Fatalf("ListIssueAIAttemptEvents(afterSeq=1) = %+v err=%v", events, err)
-		}
-		_ = created
-	})
-}
-
 func TestIssueAIJobRenewLeaseAndFencing(t *testing.T) {
 	forEachDialect(t, func(t *testing.T, store *Store) {
 		ctx := context.Background()
@@ -1079,6 +998,7 @@ func TestIssueAIJobCompleteAttemptSemantics(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		clock.Advance(IssueAIAutomaticSettlingDelay)
 		claim1, err := store.ClaimIssueAIJobs(ctx, ClaimIssueAIJobsInput{
 			Owner:                    "agent-1",
 			Limit:                    1,
@@ -1391,12 +1311,6 @@ func TestIssueAIJobRejectedWritesLogWarn(t *testing.T) {
 			JobID: c.Job.ID, Owner: "agent-stale", ClaimEpoch: c.ClaimEpoch, RetryDelay: time.Second,
 		})
 		assertWarnLogged("RecordIssueAIPrepareFailure", c.Job.ID, "agent-stale", c.ClaimEpoch)
-
-		_, _ = store.AppendIssueAIAttemptEvents(ctx, AppendIssueAIAttemptEventsInput{
-			JobID: c.Job.ID, AttemptID: st.Attempt.ID, Owner: "agent-stale", ClaimEpoch: c.ClaimEpoch,
-			Events: []IssueAIAttemptEventInput{{Seq: 1, Kind: IssueAIAttemptEventKindContent, Data: "x"}},
-		})
-		assertWarnLogged("AppendIssueAIAttemptEvents", c.Job.ID, "agent-stale", c.ClaimEpoch)
 
 		_, _ = store.RenewIssueAIJobLease(ctx, RenewIssueAIJobLeaseInput{
 			JobID: c.Job.ID, Owner: "agent-stale", ClaimEpoch: c.ClaimEpoch, LeaseDuration: 30 * time.Second,
@@ -2045,6 +1959,7 @@ func TestIssueAIJobHistoryDeletionAndCompletionNotices(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			clock.Advance(IssueAIAutomaticSettlingDelay)
 			c, err := store.ClaimIssueAIJobs(ctx, ClaimIssueAIJobsInput{
 				Owner:                    "agent-1",
 				Limit:                    1,
@@ -2075,7 +1990,7 @@ func TestIssueAIJobHistoryDeletionAndCompletionNotices(t *testing.T) {
 				t.Fatal(err)
 			}
 			jobIDs = append(jobIDs, j.Job.ID)
-			clock.Advance(time.Minute)
+			clock.Advance(time.Minute - IssueAIAutomaticSettlingDelay)
 		}
 
 		// List pending completion notices ordered by (finished_at, id).
@@ -2246,7 +2161,6 @@ func TestIssueAIJobPureReadHelpersAndNoFencedDataLeak(t *testing.T) {
 		reflect.TypeOf(IssueAIJob{}),
 		reflect.TypeOf(IssueAIAttempt{}),
 		reflect.TypeOf(IssueAIContextSnapshot{}),
-		reflect.TypeOf(IssueAIAttemptEvent{}),
 	} {
 		for _, forbidden := range []string{"ClaimOwner", "ClaimEpoch", "LeaseUntil"} {
 			if _, exists := typ.FieldByName(forbidden); exists {
@@ -3192,4 +3106,207 @@ func TestPostgresIssueAIPublishDeadlockWithIssueDelete(t *testing.T) {
 	if got := countTableRows(t, store, `SELECT COUNT(*) FROM issues WHERE id = ?`, iss); got != 0 {
 		t.Fatalf("leftover issue rows = %d, want 0", got)
 	}
+}
+
+func TestIssueAIJobSettlingWindow(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, store *Store) {
+		ctx := t.Context()
+		start := time.Date(2026, 12, 20, 23, 59, 59, 987000000, time.UTC)
+		clock := newTestAtomicClock(start)
+		store.SetDatabaseClockForTest(clock.Now)
+		t.Cleanup(func() { store.SetDatabaseClockForTest(nil) })
+		enableGlobalAIForTest(t, store, 1, 24576)
+		project, err := store.CreateProject(ctx, "Settling", "settling")
+		if err != nil {
+			t.Fatal(err)
+		}
+		configureProjectAIForTest(t, store, project.ID, true, 1, false)
+		automaticID := seedIssueForAITest(t, store, project.ID, "automatic", issue.StatusOpen, start)
+		manualID := seedIssueForAITest(t, store, project.ID, "manual", issue.StatusOpen, start)
+		auto, err := store.CreateAutomaticIssueAIJob(ctx, CreateAutomaticIssueAIJobInput{
+			ProjectID: project.ID, IssueID: automaticID, LifecycleEventID: 1,
+		})
+		if err != nil || auto.Outcome != IssueAICreateOutcomeCreated {
+			t.Fatalf("automatic creation = %+v, err=%v", auto, err)
+		}
+		ready := start.Add(10 * time.Second)
+		if !auto.Job.CreatedAt.Equal(start) || !auto.Job.UpdatedAt.Equal(start) ||
+			!auto.Job.EligibleAt.Equal(ready) || !auto.Job.ContextCutoffAt.Equal(ready) {
+			t.Fatalf("automatic job at %v should settle at %v, got %+v", start, ready, auto.Job)
+		}
+		manual, err := store.CreateManualIssueAIJob(ctx, CreateManualIssueAIJobInput{
+			ProjectID: project.ID, IssueID: manualID, Actor: "alice", IdempotencyKey: "immediate",
+		})
+		if err != nil || manual.Outcome != IssueAICreateOutcomeCreated || !manual.Job.CreatedAt.Equal(start) ||
+			!manual.Job.EligibleAt.Equal(start) || !manual.Job.ContextCutoffAt.Equal(start) {
+			t.Fatalf("manual job should be ready at %v, got %+v, err=%v", start, manual, err)
+		}
+		claim := ClaimIssueAIJobsInput{
+			Owner: "agent", Limit: 2, LeaseDuration: time.Minute, MaxInFlightPerOwner: 8,
+			LeaseLostRetryDelay: time.Second, PrepareFailureRetryDelay: time.Second, SweepLimit: 10,
+		}
+		got, err := store.ClaimIssueAIJobs(ctx, claim)
+		if err != nil || len(got.Claims) != 1 || got.Claims[0].Job.ID != manual.Job.ID {
+			t.Fatalf("at creation want only manual job, got %+v, err=%v", got, err)
+		}
+		clock.Advance(9 * time.Second)
+		merged, err := store.CreateManualIssueAIJob(ctx, CreateManualIssueAIJobInput{
+			ProjectID: project.ID, IssueID: automaticID, Actor: "alice", IdempotencyKey: "merge",
+		})
+		if err != nil || merged.Outcome != IssueAICreateOutcomeCoalesced || !merged.Coalesced ||
+			merged.Job.ID != auto.Job.ID || merged.Job.Trigger != IssueAIJobTriggerAutomatic ||
+			merged.Job.Status != IssueAIJobStatusPending || !merged.Job.EligibleAt.Equal(ready) ||
+			!merged.Job.ContextCutoffAt.Equal(ready) {
+			t.Fatalf("manual request should preserve settling job, got %+v, err=%v", merged, err)
+		}
+		got, err = store.ClaimIssueAIJobs(ctx, claim)
+		if err != nil || len(got.Claims) != 0 {
+			t.Fatalf("at +9s want no claims, got %+v, err=%v", got, err)
+		}
+		clock.Advance(time.Second)
+		got, err = store.ClaimIssueAIJobs(ctx, claim)
+		if err != nil || len(got.Claims) != 1 || got.Claims[0].Job.ID != auto.Job.ID ||
+			!got.Claims[0].Job.ContextCutoffAt.Equal(ready) || !got.Claims[0].Job.EligibleAt.Equal(ready) {
+			t.Fatalf("at +10s want automatic job, got %+v, err=%v", got, err)
+		}
+	})
+}
+
+func TestIssueAIJobAutomaticDailyLimitAndPendingExpiry(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, store *Store) {
+		ctx := t.Context()
+		enableGlobalAIForTest(t, store, 1, 24576)
+		project, err := store.CreateProject(ctx, "Automatic windows", "automatic-windows")
+		if err != nil {
+			t.Fatal(err)
+		}
+		configureProjectAIForTest(t, store, project.ID, true, 1, false)
+		first := seedIssueForAITest(t, store, project.ID, "first", issue.StatusOpen, time.Now().UTC())
+		second := seedIssueForAITest(t, store, project.ID, "second", issue.StatusOpen, time.Now().UTC())
+
+		// Use the native database clock first. The test clock would truncate
+		// PostgreSQL's microseconds to milliseconds.
+		created, err := store.CreateAutomaticIssueAIJob(ctx, CreateAutomaticIssueAIJobInput{
+			ProjectID: project.ID, IssueID: first, LifecycleEventID: 1,
+		})
+		if err != nil || created.Outcome != IssueAICreateOutcomeCreated {
+			t.Fatalf("first automatic job = %+v, err=%v", created, err)
+		}
+		job := created.Job
+		ready := job.CreatedAt.Add(10 * time.Second)
+		if !job.EligibleAt.Equal(ready) || !job.ContextCutoffAt.Equal(ready) || !job.UpdatedAt.Equal(job.CreatedAt) {
+			t.Fatalf("expected both timestamps to equal %v, got %+v", ready, job)
+		}
+
+		// The daily slot reopens while the first job is still within its
+		// 24-hour wait for an agent. Straddle creation time by one clock tick.
+		day := job.CreatedAt.Add(24 * time.Hour)
+		clock := newTestAtomicClock(day.Add(-time.Millisecond))
+		store.SetDatabaseClockForTest(clock.Now)
+		t.Cleanup(func() { store.SetDatabaseClockForTest(nil) })
+		next := CreateAutomaticIssueAIJobInput{ProjectID: project.ID, IssueID: second, LifecycleEventID: 2}
+		if result, err := store.CreateAutomaticIssueAIJob(ctx, next); err != nil ||
+			result.Outcome != IssueAICreateOutcomeDailyLimitReached {
+			t.Fatalf("expected daily limit just before 24h, got %+v, err=%v", result, err)
+		}
+		clock.Set(day.Add(time.Millisecond))
+		if result, err := store.CreateAutomaticIssueAIJob(ctx, next); err != nil ||
+			result.Outcome != IssueAICreateOutcomeCreated {
+			t.Fatalf("expected free daily slot just after 24h, got %+v, err=%v", result, err)
+		}
+		sweep := SweepIssueAIJobsInput{
+			BatchSize: 10, LeaseLostRetryDelay: time.Second, PrepareFailureRetryDelay: time.Second,
+		}
+		clock.Set(day.Add(9 * time.Second))
+		if result, err := store.SweepIssueAIJobs(ctx, sweep); err != nil || result.PendingExpiredCancelled != 0 {
+			t.Fatalf("premature cancellation at 24h+9s: %+v, err=%v", result, err)
+		}
+		if got, err := store.GetIssueAIJob(ctx, job.ID); err != nil || got.Status != IssueAIJobStatusPending {
+			t.Fatalf("expected pending job at 24h+9s, got %+v, err=%v", got, err)
+		}
+		clock.Set(ready.Add(24*time.Hour + time.Millisecond))
+		if result, err := store.SweepIssueAIJobs(ctx, sweep); err != nil || result.PendingExpiredCancelled != 1 {
+			t.Fatalf("expected one expired job, got %+v, err=%v", result, err)
+		}
+		if got, err := store.GetIssueAIJob(ctx, job.ID); err != nil || got.Status != IssueAIJobStatusCancelled ||
+			got.TerminalReason == nil || *got.TerminalReason != IssueAITerminalReasonAgentUnavailable {
+			t.Fatalf("expected agent_unavailable after 24h of eligibility, got %+v, err=%v", got, err)
+		}
+	})
+}
+
+func TestIssueAIJobWaitingForAgent(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, s *Store) {
+		ctx := t.Context()
+		clock := newTestAtomicClock(time.Date(2035, 1, 2, 3, 4, 5, 123000000, time.UTC))
+		s.SetDatabaseClockForTest(clock.Now)
+		enableGlobalAIForTest(t, s, 1, 24576)
+		p, err := s.CreateProject(ctx, "Waiting", "waiting")
+		if err != nil {
+			t.Fatal(err)
+		}
+		configureProjectAIForTest(t, s, p.ID, true, 1, false)
+		issueID := seedIssueForAITest(t, s, p.ID, "waiting", issue.StatusOpen, clock.Now())
+		result, err := s.CreateAutomaticIssueAIJob(ctx, CreateAutomaticIssueAIJobInput{
+			ProjectID: p.ID, IssueID: issueID, LifecycleEventID: 1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := result.Job.ID
+		check := func(jobID int, want bool) {
+			t.Helper()
+			if got, err := s.IsIssueAIJobWaitingForAgent(ctx, jobID); err != nil || got != want {
+				t.Fatalf("job %d at %s: waiting=%v, want %v, err=%v", jobID, clock.Now(), got, want, err)
+			}
+		}
+		for _, bad := range []int{0, -1} {
+			if _, err := s.IsIssueAIJobWaitingForAgent(ctx, bad); !errors.Is(err, ErrIssueAIInvalidInput) {
+				t.Fatalf("job %d: %v", bad, err)
+			}
+		}
+		check(id+1, false)
+		check(1<<40, false)
+		clock.Advance(10*time.Second - time.Millisecond)
+		check(id, false)
+		clock.Advance(time.Millisecond)
+		check(id, true)
+		for _, fields := range []string{
+			"status = 'running', claim_owner = 'one', claim_epoch = 1, lease_until = eligible_at",
+			"status = 'succeeded', claim_owner = NULL, lease_until = NULL, finished_at = eligible_at",
+			"status = 'failed', terminal_reason = 'failure'",
+			"status = 'cancelled', terminal_reason = 'cancelled'",
+		} {
+			if _, err := s.db.ExecContext(
+				ctx,
+				bind(s.dialect, "UPDATE issue_ai_jobs SET "+fields+" WHERE id = ?"),
+				id,
+			); err != nil {
+				t.Fatal(err)
+			}
+			check(id, false)
+		}
+		manual, err := s.CreateManualIssueAIJob(ctx, CreateManualIssueAIJobInput{
+			ProjectID: p.ID, IssueID: issueID, Actor: "alice", IdempotencyKey: "manual",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id = manual.Job.ID
+		_, err = s.RegisterOrHeartbeatAIAgent(ctx, RegisterAIAgentInput{
+			InstanceID:      "one",
+			Name:            "agent",
+			Mode:            AIAgentModeEmbedded,
+			Version:         "1",
+			ProtocolVersion: "v1",
+			Concurrency:     1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		clock.Advance(90 * time.Second)
+		check(id, false)
+		clock.Advance(time.Second)
+		check(id, true)
+	})
 }

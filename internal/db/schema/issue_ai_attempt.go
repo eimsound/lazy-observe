@@ -54,7 +54,6 @@ func (IssueAIAttempt) Fields() []ent.Field {
 		field.String("provider_request_id").Optional().Nillable(),
 		field.String("finish_reason").Optional().Nillable(),
 		field.Text("parse_error").Optional().Nillable(),
-		field.Bool("events_incomplete").Default(false),
 		field.Time("started_at"),
 		field.Time("finished_at").Optional().Nillable(),
 		field.Time("next_retry_at").Optional().Nillable(),
@@ -68,8 +67,6 @@ func (IssueAIAttempt) Edges() []ent.Edge {
 			Field("job_id").
 			Unique().
 			Required(),
-		edge.To("events", IssueAIAttemptEvent.Type).
-			Annotations(entsql.OnDelete(entsql.Cascade)),
 	}
 }
 

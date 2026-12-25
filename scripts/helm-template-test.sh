@@ -136,8 +136,39 @@ for rendered in "$WORK/standalone.yaml" "$WORK/allinone.yaml" "$WORK/cluster.yam
     'the chart must not inject key material with envFrom (rethink the key guards first)'
 done
 
+# The external agent gets only its own token and must not match the gateway Service.
+assert_not_contains "$WORK/standalone.yaml" 'ai-agent-deployment.yaml' 'HA should omit the optional agent'
+"$HELM" install test "$CHART" --dry-run=client >"$WORK/notes"
+assert_contains "$WORK/notes" 'ai.agent.mode: auto -> external' 'HA notes must explain automatic external mode'
+assert_contains "$WORK/notes" 'aiAgent.token.existingSecret' 'HA notes must explain agent setup'
+assert_render_fails 'agent requires a Secret' 'aiAgent.token.existingSecret' --set aiAgent.enabled=true
+for n in 0 65; do
+  assert_render_fails 'invalid agent concurrency' 'concurrency' --set aiAgent.concurrency="$n"
+done
+agent_digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+"$HELM" template test "$CHART" --show-only templates/ai-agent-deployment.yaml \
+  --set aiAgent.enabled=true --set aiAgent.token.existingSecret=agent-credentials \
+  --set aiAgent.token.key=credential --set aiAgent.platformURL=https://observe.example.com \
+  --set aiAgent.allowInsecureHTTP=true --set 'aiAgent.outboundAllowedHosts={llm.example.com,api.example.com}' \
+  --set image.digest="$agent_digest" >"$WORK/agent.yaml"
+assert_contains "$WORK/agent.yaml" 'image: .*@'"$agent_digest" 'agent must use pinned server image'
+assert_contains "$WORK/agent.yaml" 'secretName: "agent-credentials"' 'agent must mount the specified Secret'
+assert_contains "$WORK/agent.yaml" 'key: "credential"' 'agent must use the specified token key'
+assert_contains "$WORK/agent.yaml" 'defaultMode: (0444|292)$' 'agent token must be read-only'
+assert_contains "$WORK/agent.yaml" 'readOnly: true' 'agent token volume must be read-only'
+assert_contains "$WORK/agent.yaml" 'mountPath: /etc/lazy-observe-agent$' 'missing agent token mount'
+assert_contains "$WORK/agent.yaml" '--platform-url$' 'missing platform URL flag'
+assert_contains "$WORK/agent.yaml" '"https://observe\.example\.com"$' 'agent must use platformURL'
+assert_contains "$WORK/agent.yaml" '--allow-insecure-http$' 'missing explicit HTTP opt-in'
+assert_contains "$WORK/agent.yaml" '--outbound-allowed-hosts$' 'missing outbound allowlist flag'
+assert_contains "$WORK/agent.yaml" '"llm\.example\.com,api\.example\.com"$' 'agent must join outbound hosts'
+assert_contains "$WORK/agent.yaml" '--token-file' 'agent must read token from file'
+assert_contains "$WORK/agent.yaml" '/etc/lazy-observe-agent/token$' 'missing agent token path'
+assert_not_contains "$WORK/agent.yaml" 'env(From)?:|LO_AI_AGENT_TOKEN|--token([ =]|$)' 'agent token leaked into args or env'
+assert_not_contains "$WORK/agent.yaml" 'app.kubernetes.io/name: lazy-observe$' 'agent matches gateway selector'
+
 # Pod Security Standards (restricted)、PVC fsGroup: 65532 与临时卷上限。
-for rendered in "$WORK/standalone.yaml" "$WORK/allinone.yaml" "$WORK/cluster.yaml"; do
+for rendered in "$WORK/standalone.yaml" "$WORK/allinone.yaml" "$WORK/cluster.yaml" "$WORK/agent.yaml"; do
   extract_kind Deployment "$rendered" "$WORK/deploy.yaml"
   assert_contains "$WORK/deploy.yaml" '^[[:space:]]*automountServiceAccountToken: false$' \
     'Deployment must disable automountServiceAccountToken by default'

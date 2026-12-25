@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -125,6 +127,223 @@ func TestAllowlistAndBlockedPlatformPorts(t *testing.T) {
 		ErrBlockedAddress,
 	) {
 		t.Fatalf("blocked platform port must override loopback CIDR: %v", err)
+	}
+}
+
+func TestLinkLocalMetadataAndBlockedHostPortsAlwaysDenied(t *testing.T) {
+	metadataIPs := []string{
+		"169.254.169.254",
+		"169.254.1.2",
+		"100.100.100.200",
+		"fe80::1",
+		"fd00:ec2::254",
+		"::ffff:169.254.169.254",
+		"::ffff:100.100.100.200",
+	}
+	broadAllowlist, err := ParseAllowlist([]string{
+		"0.0.0.0/0",
+		"::/0",
+		"169.254.0.0/16",
+		"fe80::/10",
+		"169.254.169.254",
+		"100.100.100.200",
+		"fd00:ec2::254",
+		"metadata-alias.example",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policies := []struct {
+		name   string
+		policy Policy
+	}{
+		{name: "allow-private", policy: Policy{AllowPrivate: true}},
+		{name: "broad-allowlist", policy: broadAllowlist},
+	}
+	for _, tc := range policies {
+		for _, raw := range metadataIPs {
+			ip := netip.MustParseAddr(raw)
+			if err := tc.policy.CheckIP(ip, "metadata-alias.example", 80); !errors.Is(err, ErrBlockedAddress) {
+				t.Errorf("%s CheckIP(%s) = %v, want ErrBlockedAddress", tc.name, raw, err)
+			}
+		}
+		dialer := &SafeDialer{
+			Policy: tc.policy,
+			Resolver: &staticResolver{
+				addrs: []netip.Addr{netip.MustParseAddr("169.254.169.254")},
+			},
+		}
+		if _, err := dialer.DialContext(context.Background(), "tcp", "metadata-alias.example:80"); !errors.Is(
+			err,
+			ErrBlockedAddress,
+		) {
+			t.Errorf("%s SafeDialer metadata rebind err=%v want ErrBlockedAddress", tc.name, err)
+		}
+	}
+
+	// BlockedHostPorts blocks platform endpoints even when AllowPrivate or CIDR allowlists match.
+	hostPolicy, err := ParseAllowlist([]string{"10.0.0.0/8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostPolicy.BlockedHostPorts = map[string]struct{}{
+		NormalizeHostPort("VMInsert.Internal:443"): {},
+		NormalizeHostPort("10.0.0.9:443"):          {},
+	}
+	if _, err := ValidateURL("https://vminsert.internal:443/api/v1/write", hostPolicy); !errors.Is(
+		err,
+		ErrBlockedAddress,
+	) {
+		t.Fatalf("ValidateURL blocked host:port err=%v want ErrBlockedAddress", err)
+	}
+	dialer := &SafeDialer{
+		Policy: hostPolicy,
+		Resolver: &staticResolver{
+			addrs: []netip.Addr{netip.MustParseAddr("10.0.0.9")},
+		},
+	}
+	if _, err := dialer.DialContext(context.Background(), "tcp", "alias.internal:443"); !errors.Is(
+		err,
+		ErrBlockedAddress,
+	) {
+		t.Fatalf("SafeDialer blocked resolved IP:port err=%v want ErrBlockedAddress", err)
+	}
+	if err := hostPolicy.CheckIP(netip.MustParseAddr("10.0.0.10"), "allowed.internal", 443); err != nil {
+		t.Fatalf("non-blocked private IP rejected: %v", err)
+	}
+}
+
+func TestZonedIPv6BlockedByPolicy(t *testing.T) {
+	zonedBlocked := []string{
+		"64:ff9b::a00:5%lo",
+		"64:ff9b:1::1%eth0",
+		"100::1%lo",
+		"fe80::1%lo",
+		"fd00:ec2::254%lo",
+		"fd20:ce::254%lo",
+	}
+	var strict Policy
+	for _, raw := range zonedBlocked {
+		ip := netip.MustParseAddr(raw)
+		if !IsBlockedIP(ip) {
+			t.Errorf("IsBlockedIP(%s) = false, want true", raw)
+		}
+		if err := strict.CheckIP(ip, raw, 9100); !errors.Is(err, ErrBlockedAddress) {
+			t.Errorf("strict.CheckIP(%s) = %v, want ErrBlockedAddress", raw, err)
+		}
+	}
+
+	zonedMetadata := []string{
+		"fe80::1%lo",
+		"fd00:ec2::254%lo",
+		"fd20:ce::254%lo",
+	}
+	broadAllowlist, err := ParseAllowlist([]string{"0.0.0.0/0", "::/0", "fc00::/7", "fe80::/10"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		policy Policy
+	}{
+		{name: "allow-private", policy: Policy{AllowPrivate: true}},
+		{name: "broad-allowlist", policy: broadAllowlist},
+	} {
+		for _, raw := range zonedMetadata {
+			ip := netip.MustParseAddr(raw)
+			if err := tc.policy.CheckIP(ip, raw, 9100); !errors.Is(err, ErrBlockedAddress) {
+				t.Errorf("%s CheckIP(%s) = %v, want ErrBlockedAddress", tc.name, raw, err)
+			}
+		}
+	}
+
+	for _, rawURL := range []string{
+		"https://[64:ff9b::a00:5%25lo]:9100/metrics",
+		"https://[64:ff9b::a00:5%252525lo]:9100/metrics",
+		"https://[100::1%25lo]:9100/metrics",
+		"https://[fe80::1%25eth0]:9100/metrics",
+		"https://[fd00:ec2::254%25lo]:9100/metrics",
+		"https://[fd20:ce::254%25lo]:9100/metrics",
+	} {
+		if _, err := ValidateURL(rawURL, strict); !errors.Is(err, ErrBlockedAddress) {
+			t.Errorf("ValidateURL(%q, strict) = %v, want ErrBlockedAddress", rawURL, err)
+		}
+	}
+}
+
+func TestAdditionalDeniedAndMetadataRanges(t *testing.T) {
+	alwaysDenied := []string{
+		"168.63.129.16",
+		"::ffff:168.63.129.16",
+		"fd20:ce::254",
+		"fd20:ce::254%lo",
+	}
+	broadAllowlist, err := ParseAllowlist([]string{
+		"0.0.0.0/0",
+		"::/0",
+		"168.63.129.16/32",
+		"fd20:ce::254/128",
+		"fc00::/7",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range alwaysDenied {
+		ip := netip.MustParseAddr(raw)
+		if !IsBlockedIP(ip) {
+			t.Errorf("IsBlockedIP(%s) = false, want true", raw)
+		}
+		for _, tc := range []struct {
+			name   string
+			policy Policy
+		}{
+			{"strict", Policy{}},
+			{"allow-private", Policy{AllowPrivate: true}},
+			{"broad-allowlist", broadAllowlist},
+		} {
+			if err := tc.policy.CheckIP(ip, raw, 80); !errors.Is(err, ErrBlockedAddress) {
+				t.Errorf("%s CheckIP(%s) = %v, want ErrBlockedAddress", tc.name, raw, err)
+			}
+		}
+	}
+
+	nonPublicAllowlistable := []struct {
+		ip   string
+		cidr string
+	}{
+		{ip: "2002::1", cidr: "2002::/16"},
+		{ip: "2002:0a00:0001::1", cidr: "2002::/16"},
+		{ip: "2001::1", cidr: "2001::/32"},
+		{ip: "fec0::1", cidr: "fec0::/10"},
+	}
+	var strict Policy
+	for _, tc := range nonPublicAllowlistable {
+		ip := netip.MustParseAddr(tc.ip)
+		if !IsBlockedIP(ip) {
+			t.Errorf("IsBlockedIP(%s) = false, want true", tc.ip)
+		}
+		if err := strict.CheckIP(ip, tc.ip, 9100); !errors.Is(err, ErrBlockedAddress) {
+			t.Errorf("strict.CheckIP(%s) = %v, want ErrBlockedAddress", tc.ip, err)
+		}
+		allowPolicy, err := ParseAllowlist([]string{tc.cidr})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := allowPolicy.CheckIP(ip, tc.ip, 9100); err != nil {
+			t.Errorf("allowlist(%s) CheckIP(%s) = %v, want nil", tc.cidr, tc.ip, err)
+		}
+		if err := (Policy{AllowPrivate: true}).CheckIP(ip, tc.ip, 9100); err != nil {
+			t.Errorf("AllowPrivate CheckIP(%s) = %v, want nil", tc.ip, err)
+		}
+	}
+
+	// Public global IPv6 outside 2001::/32 (Teredo) remains permitted.
+	publicIPv6 := netip.MustParseAddr("2001:4860:4860::8888")
+	if IsBlockedIP(publicIPv6) {
+		t.Errorf("IsBlockedIP(%s) = true, want false", publicIPv6)
+	}
+	if err := strict.CheckIP(publicIPv6, publicIPv6.String(), 443); err != nil {
+		t.Errorf("strict.CheckIP(%s) = %v, want nil", publicIPv6, err)
 	}
 }
 
@@ -338,5 +557,319 @@ func TestSanitizeURLAndError(t *testing.T) {
 		if strings.Contains(gotErr, forbidden) {
 			t.Errorf("SanitizeError leaked %q in %q", forbidden, gotErr)
 		}
+	}
+}
+
+func TestNAT64AndIPv4CompatibleMetadataAlwaysBlocked(t *testing.T) {
+	metadataEmbedded := []string{
+		"64:ff9b::a9fe:a9fe",       // NAT64 169.254.169.254
+		"64:ff9b::169.254.169.254", // NAT64 169.254.169.254 (dotted form)
+		"64:ff9b::169.254.1.2",     // NAT64 link-local
+		"64:ff9b::168.63.129.16",   // NAT64 Azure WireServer
+		"64:ff9b::100.100.100.200", // NAT64 Alibaba metadata
+		"::a9fe:a9fe",              // IPv4-compatible 169.254.169.254
+		"::169.254.169.254",        // IPv4-compatible 169.254.169.254 (dotted form)
+		"::169.254.1.2",            // IPv4-compatible link-local
+		"::168.63.129.16",          // IPv4-compatible Azure WireServer
+		"::100.100.100.200",        // IPv4-compatible Alibaba metadata
+	}
+	allowlist, err := ParseAllowlist([]string{
+		"64:ff9b::/96",
+		"::/96",
+		"::/0",
+		"64:ff9b::a9fe:a9fe",
+		"::a9fe:a9fe",
+		"embedded-meta.example",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policies := []struct {
+		name   string
+		policy Policy
+	}{
+		{name: "strict", policy: Policy{}},
+		{name: "allowlist", policy: allowlist},
+		{name: "allow-private", policy: Policy{AllowPrivate: true}},
+	}
+	for _, tc := range policies {
+		for _, raw := range metadataEmbedded {
+			ip := netip.MustParseAddr(raw)
+			if !IsBlockedIP(ip) {
+				t.Errorf("IsBlockedIP(%s) = false, want true", raw)
+			}
+			if err := tc.policy.CheckIP(ip, "embedded-meta.example", 80); !errors.Is(err, ErrBlockedAddress) {
+				t.Errorf("%s CheckIP(%s) = %v, want ErrBlockedAddress", tc.name, raw, err)
+			}
+		}
+	}
+
+	// Non-metadata NAT64 addresses stay blocked by default, but remain allowlistable.
+	nat64Private := netip.MustParseAddr("64:ff9b::10.0.0.5")
+	if err := (Policy{}).CheckIP(nat64Private, "64:ff9b::10.0.0.5", 9100); !errors.Is(err, ErrBlockedAddress) {
+		t.Fatalf("strict CheckIP(nat64 private) = %v, want ErrBlockedAddress", err)
+	}
+	if err := allowlist.CheckIP(nat64Private, "64:ff9b::10.0.0.5", 9100); err != nil {
+		t.Fatalf("allowlist CheckIP(nat64 private) = %v, want nil", err)
+	}
+	if err := (Policy{AllowPrivate: true}).CheckIP(nat64Private, "64:ff9b::10.0.0.5", 9100); err != nil {
+		t.Fatalf("AllowPrivate CheckIP(nat64 private) = %v, want nil", err)
+	}
+}
+
+func TestDeprecatedIPv4CompatiblePrefixNonPublic(t *testing.T) {
+	allowCompat, err := ParseAllowlist([]string{"::/96"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowCompat.BlockedPorts = map[int]struct{}{3100: {}, 18428: {}}
+
+	allowLoopback, err := ParseAllowlist([]string{"::1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowLoopback.BlockedPorts = map[int]struct{}{3100: {}}
+
+	cases := []struct {
+		name               string
+		ip                 string
+		port               int
+		wantStrictBlocked  bool
+		wantCompatAllowed  bool
+		wantAllowPrivAllow bool
+	}{
+		{
+			name:               "ipv4-compatible loopback",
+			ip:                 "::127.0.0.1",
+			port:               9100,
+			wantStrictBlocked:  true,
+			wantCompatAllowed:  true,
+			wantAllowPrivAllow: true,
+		},
+		{
+			name:               "ipv4-compatible loopback platform port stays blocked",
+			ip:                 "::127.0.0.1",
+			port:               3100,
+			wantStrictBlocked:  true,
+			wantCompatAllowed:  false,
+			wantAllowPrivAllow: true, // AllowPrivate policy below has no BlockedPorts
+		},
+		{
+			name:               "ipv4-compatible private",
+			ip:                 "::10.0.0.5",
+			port:               9100,
+			wantStrictBlocked:  true,
+			wantCompatAllowed:  true,
+			wantAllowPrivAllow: true,
+		},
+		{
+			name:               "ipv4-compatible public-looking",
+			ip:                 "::1.1.1.1",
+			port:               9100,
+			wantStrictBlocked:  true,
+			wantCompatAllowed:  true,
+			wantAllowPrivAllow: true,
+		},
+		{
+			name:               "unspecified :: always blocked",
+			ip:                 "::",
+			port:               9100,
+			wantStrictBlocked:  true,
+			wantCompatAllowed:  false,
+			wantAllowPrivAllow: false,
+		},
+		{
+			name:               "loopback ::1 keeps existing handling",
+			ip:                 "::1",
+			port:               9100,
+			wantStrictBlocked:  true,
+			wantCompatAllowed:  true,
+			wantAllowPrivAllow: true,
+		},
+		{
+			name:               "loopback ::1 platform port stays blocked",
+			ip:                 "::1",
+			port:               3100,
+			wantStrictBlocked:  true,
+			wantCompatAllowed:  false,
+			wantAllowPrivAllow: true,
+		},
+	}
+
+	var strict Policy
+	allowPriv := Policy{AllowPrivate: true}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			addr := netip.MustParseAddr(tc.ip)
+			if IsBlockedIP(addr) != tc.wantStrictBlocked {
+				t.Fatalf("IsBlockedIP(%s) = %v, want %v", tc.ip, !tc.wantStrictBlocked, tc.wantStrictBlocked)
+			}
+			if err := strict.CheckIP(addr, tc.ip, tc.port); (err != nil) != tc.wantStrictBlocked {
+				t.Fatalf("strict.CheckIP(%s:%d) = %v, wantBlocked=%v", tc.ip, tc.port, err, tc.wantStrictBlocked)
+			}
+			if err := allowCompat.CheckIP(addr, tc.ip, tc.port); (err == nil) != tc.wantCompatAllowed {
+				t.Fatalf("allowCompat.CheckIP(%s:%d) = %v, wantAllowed=%v", tc.ip, tc.port, err, tc.wantCompatAllowed)
+			}
+			if err := allowPriv.CheckIP(addr, tc.ip, tc.port); (err == nil) != tc.wantAllowPrivAllow {
+				t.Fatalf("allowPriv.CheckIP(%s:%d) = %v, wantAllowed=%v", tc.ip, tc.port, err, tc.wantAllowPrivAllow)
+			}
+		})
+	}
+
+	// Verify URL validation rejects [::127.0.0.1] under default policy.
+	if _, err := ValidateURL("http://[::127.0.0.1]:9100/metrics", strict); !errors.Is(err, ErrBlockedAddress) {
+		t.Fatalf("ValidateURL([::127.0.0.1]) = %v, want ErrBlockedAddress", err)
+	}
+	// Verify ::1 still works when explicitly allowlisted on non-platform ports and blocked on platform ports.
+	if err := allowLoopback.CheckIP(netip.MustParseAddr("::1"), "::1", 9100); err != nil {
+		t.Fatalf("allowLoopback CheckIP(::1:9100) = %v, want nil", err)
+	}
+	if err := allowLoopback.CheckIP(netip.MustParseAddr("::1"), "::1", 3100); !errors.Is(err, ErrBlockedAddress) {
+		t.Fatalf("allowLoopback CheckIP(::1:3100) = %v, want ErrBlockedAddress", err)
+	}
+}
+
+func TestParseAllowlistRejectsZonedIPv6(t *testing.T) {
+	zonedEntries := []string{
+		"fe80::1%eth0",
+		"fc00::1%lo",
+		"::1%lo0",
+		"[fc00::1%lo]:9100",
+		"[::1%eth0]:11434",
+		"fc00::1%25lo",
+		"[fc00::1%25lo]:9100",
+		"fe80::%eth0/64",
+	}
+	for _, entry := range zonedEntries {
+		_, err := ParseAllowlist([]string{entry})
+		if !errors.Is(err, ErrInvalidTarget) {
+			t.Errorf("ParseAllowlist(%q) err=%v, want ErrInvalidTarget", entry, err)
+			continue
+		}
+		if !strings.Contains(err.Error(), entry) {
+			t.Errorf("ParseAllowlist(%q) err=%q does not name offending entry", entry, err.Error())
+		}
+	}
+}
+
+type alternatingResolver struct {
+	answers [][]netip.Addr
+	calls   atomic.Int32
+}
+
+func (r *alternatingResolver) LookupNetIP(_ context.Context, _, _ string) ([]netip.Addr, error) {
+	idx := int(r.calls.Add(1) - 1)
+	if idx >= len(r.answers) {
+		idx = len(r.answers) - 1
+	}
+	return r.answers[idx], nil
+}
+
+func listenPairedLoopback(t *testing.T) (allowedLn, canaryLn net.Listener, port int) {
+	t.Helper()
+	for attempt := 0; attempt < 32; attempt++ {
+		ln1, err := net.Listen("tcp", "127.0.0.2:0")
+		if err != nil {
+			t.Fatalf("listen 127.0.0.2:0: %v", err)
+		}
+		p := ln1.Addr().(*net.TCPAddr).Port
+		ln2, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(p)))
+		if err != nil {
+			_ = ln1.Close()
+			continue
+		}
+		return ln1, ln2, p
+	}
+	t.Fatal("failed to bind paired 127.0.0.2 and 127.0.0.1 listeners on the same port")
+	return nil, nil, 0
+}
+
+func TestSafeDialerConnectsToFirstResolvedIPWithoutRedialRebind(t *testing.T) {
+	allowedLn, canaryLn, port := listenPairedLoopback(t)
+	defer allowedLn.Close()
+	defer canaryLn.Close()
+
+	var allowedHits, canaryHits atomic.Int32
+	allowedDone := make(chan struct{})
+	go func() {
+		defer close(allowedDone)
+		c, err := allowedLn.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		allowedHits.Add(1)
+		_, _ = c.Write([]byte("allowed\n"))
+	}()
+	canaryDone := make(chan struct{})
+	go func() {
+		defer close(canaryDone)
+		for {
+			c, err := canaryLn.Accept()
+			if err != nil {
+				return
+			}
+			canaryHits.Add(1)
+			_, _ = c.Write([]byte("canary\n"))
+			_ = c.Close()
+		}
+	}()
+
+	policy, err := ParseAllowlist([]string{net.JoinHostPort("127.0.0.2", strconv.Itoa(port))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := &alternatingResolver{
+		answers: [][]netip.Addr{
+			{netip.MustParseAddr("127.0.0.2")},
+			{netip.MustParseAddr("127.0.0.1")},
+		},
+	}
+	dialer := NewDialer(policy)
+	dialer.Resolver = resolver
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	// First dial: resolver returns allowed 127.0.0.2 on lookup 1 and blocked
+	// 127.0.0.1 on lookup 2. SafeDialer must resolve once and dial 127.0.0.2.
+	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort("rebind.example", strconv.Itoa(port)))
+	if err != nil {
+		t.Fatalf("first DialContext failed: %v", err)
+	}
+	buf := make([]byte, 32)
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	n, readErr := conn.Read(buf)
+	_ = conn.Close()
+	if readErr != nil {
+		t.Fatalf("read from dialed conn: %v", readErr)
+	}
+	if got := string(buf[:n]); got != "allowed\n" {
+		t.Fatalf("dialed server greeting = %q, want %q", got, "allowed\n")
+	}
+	<-allowedDone
+	if calls := resolver.calls.Load(); calls != 1 {
+		t.Fatalf("resolver calls after first dial = %d, want 1", calls)
+	}
+	if hits := allowedHits.Load(); hits != 1 {
+		t.Fatalf("allowed listener hits = %d, want 1", hits)
+	}
+
+	// Second dial: resolver now returns blocked 127.0.0.1; must be refused.
+	conn2, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort("rebind.example", strconv.Itoa(port)))
+	if conn2 != nil {
+		_ = conn2.Close()
+	}
+	if !errors.Is(err, ErrBlockedAddress) {
+		t.Fatalf("second DialContext err = %v, want ErrBlockedAddress", err)
+	}
+	if calls := resolver.calls.Load(); calls != 2 {
+		t.Fatalf("resolver calls after second dial = %d, want 2", calls)
+	}
+
+	_ = canaryLn.Close()
+	<-canaryDone
+	if hits := canaryHits.Load(); hits != 0 {
+		t.Fatalf("canary listener received %d connections, want 0", hits)
 	}
 }

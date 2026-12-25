@@ -96,7 +96,6 @@ func dumpAllIssueAITablesForPGTest(t *testing.T, store *Store) string {
 		"issue_ai_job_requests",
 		"issue_ai_context_snapshots",
 		"issue_ai_attempts",
-		"issue_ai_attempt_events",
 	}
 	var sb strings.Builder
 	for _, tbl := range tables {
@@ -605,6 +604,7 @@ func TestPostgresIssueAIAllWriteOperationsWrapDeadlock(t *testing.T) {
 				t.Fatalf("setup create auto job: (%+v, %v)", cr, crErr)
 			}
 			jobID = cr.Job.ID
+			clock.Advance(IssueAIAutomaticSettlingDelay)
 		} else {
 			nextSeq++
 			cr, crErr := store.CreateManualIssueAIJob(ctx, CreateManualIssueAIJobInput{
@@ -815,33 +815,6 @@ func TestPostgresIssueAIAllWriteOperationsWrapDeadlock(t *testing.T) {
 					verifyOK: func(t *testing.T, res any) {
 						got := res.(RecordIssueAIPrepareFailureResult)
 						if got.Outcome != IssueAIPrepareFailureRequeued || got.Job.PrepareFailures != 1 {
-							t.Fatalf("unexpected retry result: %+v", got)
-						}
-					},
-				}
-			},
-		},
-		{
-			name:         "AppendIssueAIAttemptEvents",
-			expectedOp:   "AppendIssueAIAttemptEvents",
-			triggerTable: "issue_ai_attempt_events",
-			triggerEvent: "INSERT",
-			arrange: func(t *testing.T) opFixture {
-				_, jobID, c := createAndClaim(t, "append-ev", false)
-				attID := startRunningAttempt(t, jobID, c.ClaimEpoch)
-				return opFixture{
-					wantJobID: jobID,
-					call: func() (any, error) {
-						return store.AppendIssueAIAttemptEvents(ctx, AppendIssueAIAttemptEventsInput{
-							JobID: jobID, AttemptID: attID, Owner: "agent-dl", ClaimEpoch: c.ClaimEpoch,
-							Events: []IssueAIAttemptEventInput{
-								{Seq: 1, Kind: IssueAIAttemptEventKindContent, Data: "hello"},
-							},
-						})
-					},
-					verifyOK: func(t *testing.T, res any) {
-						got := res.(AppendIssueAIAttemptEventsResult)
-						if got.Outcome != IssueAIAppendEventsOK || got.Inserted != 1 {
 							t.Fatalf("unexpected retry result: %+v", got)
 						}
 					},
