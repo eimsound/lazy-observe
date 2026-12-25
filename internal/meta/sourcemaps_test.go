@@ -286,8 +286,8 @@ func TestSourceMapUploadPinsLifecycleAndSweepSerialization(t *testing.T) {
 			t.Fatalf("unpruned expired pin persisted metadata: rows=%d err=%v", len(rows), err)
 		}
 
-		// 3. Expired pin is purged by ClaimSourceMapOrphans and subsequent late
-		// commit is rejected with ErrSourceMapUploadPinExpired.
+		// 3. ClaimSourceMapOrphans ignores expired pins without pruning the
+		// project under lock. A late commit must still fail.
 		expiredToken, err := store.PinSourceMapUploads(ctx, project.ID, []string{d2}, 15*time.Minute)
 		if err != nil {
 			t.Fatal(err)
@@ -383,8 +383,9 @@ func TestSourceMapUploadPinsLifecycleAndSweepSerialization(t *testing.T) {
 		}
 		expireSourceMapPinsForTest(t, store, project.ID)
 		pruned, err := store.PruneExpiredSourceMapUploadPins(ctx)
-		if err != nil || pruned != 1 {
-			t.Fatalf("PruneExpiredSourceMapUploadPins pruned=%d err=%v want 1", pruned, err)
+		// Both expired pins from steps 2 and 3 are left for this bounded prune.
+		if err != nil || pruned != 3 {
+			t.Fatalf("PruneExpiredSourceMapUploadPins pruned=%d err=%v want 3", pruned, err)
 		}
 	})
 }

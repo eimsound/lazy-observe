@@ -23,7 +23,7 @@ function run(args: string[], env: Record<string, string> = {}, cwd?: string): Pr
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { await Promise.all(cleanups.splice(0).map((cleanup) => cleanup())); });
 
-async function setup(status = 200) {
+async function setup(status: number | number[] = 200) {
   const server = await startServer(status);
   const dir = await makeOutputDir();
   cleanups.push(server.close, () => fs.rm(dir, { recursive: true, force: true }));
@@ -39,6 +39,20 @@ describe("lazy-observe-sourcemaps upload", () => {
     expect(server.requests).toHaveLength(1);
     expect(server.requests[0]).toMatchObject({ method: "POST", url: "/api/releases/next-1/sourcemaps", authorization: "Bearer los_secret-token" });
     expect(server.requests[0].body).toContain('filename="app.js.map"');
+  });
+
+  it("retries only the fenced batch before stripping maps", async () => {
+    const { server, dir } = await setup([200, 503, 200]);
+    for (let i = 0; i < 49; i++) await fs.writeFile(path.join(dir, `chunk-${i}.js.map`), "{}");
+    const result = await run(["upload", "--dir", dir, "--strip"], { LO_DSN: dsnFor(server.origin), LO_RELEASE: "r" });
+    expect(result).toMatchObject({ code: 0, stderr: "" });
+    expect(server.requests).toHaveLength(3);
+    expect(server.requests[0].body).toContain('filename="app.js.map"');
+    for (const request of server.requests.slice(1)) {
+      expect(request.body).toContain('filename="style.css.map"');
+      expect(request.body).not.toContain('filename="app.js.map"');
+    }
+    await expect(fs.stat(path.join(dir, "style.css.map"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("reads the DSN and release from LO_DSN and LO_RELEASE and strips with --strip", async () => {

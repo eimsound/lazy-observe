@@ -131,6 +131,15 @@ func (s *S3) ListPages(
 	pageSize int,
 	fn func([]Object) (bool, error),
 ) error {
+	return s.ListPagesFrom(ctx, prefix, "", pageSize, fn)
+}
+
+func (s *S3) ListPagesFrom(
+	ctx context.Context,
+	prefix, startAfter string,
+	pageSize int,
+	fn func([]Object) (bool, error),
+) error {
 	normalized, err := normalizePrefix(prefix)
 	if err != nil {
 		return err
@@ -138,7 +147,11 @@ func (s *S3) ListPages(
 	if pageSize <= 0 || pageSize > maxS3ListPageSize {
 		pageSize = DefaultListPageSize
 	}
-	var token *string
+	var token, after *string
+	if startAfter != "" {
+		after = aws.String(startAfter)
+	}
+	seen := make(map[string]bool)
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -150,6 +163,7 @@ func (s *S3) ListPages(
 				Bucket:            aws.String(s.bucket),
 				Prefix:            aws.String(normalized),
 				ContinuationToken: token,
+				StartAfter:        after,
 				MaxKeys:           aws.Int32(int32(pageSize)),
 			},
 		)
@@ -164,9 +178,13 @@ func (s *S3) ListPages(
 		var next string
 		if truncated {
 			next = aws.ToString(out.NextContinuationToken)
-			if next == "" || (token != nil && next == *token) {
-				return errors.New("list S3 blobs: truncated response missing advancing continuation token")
+			if next == "" {
+				return errors.New("list S3 blobs: truncated response missing continuation token")
 			}
+			if seen[next] {
+				return errors.New("list S3 blobs: continuation token cycle")
+			}
+			seen[next] = true
 		}
 		for start := 0; start < len(out.Contents); start += pageSize {
 			end := min(start+pageSize, len(out.Contents))
@@ -189,6 +207,7 @@ func (s *S3) ListPages(
 		if !truncated {
 			return nil
 		}
+		after = nil
 		token = aws.String(next)
 	}
 }

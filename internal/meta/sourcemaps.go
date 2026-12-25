@@ -631,15 +631,8 @@ func (s *Store) ClaimSourceMapOrphans(
 	if err := s.lockSourceMapProjectTx(ctx, tx, projectID); err != nil {
 		return "", nil, err
 	}
-	if _, err := tx.ExecContext(
-		ctx,
-		s.alertClockSQL(
-			`DELETE FROM source_map_upload_pins WHERE project_id = ? AND expires_at <= CURRENT_TIMESTAMP`,
-		),
-		projectID,
-	); err != nil {
-		return "", nil, fmt.Errorf("prune expired source map upload pins: %w", err)
-	}
+	// Pin reads and commits already filter on database-clock expiry. Leave
+	// project-wide pin cleanup to the bounded pruner outside the project lock.
 	if err := s.pruneExpiredSourceMapSweepClaimsForCandidatesTx(ctx, tx, projectID, uniqueDigests); err != nil {
 		return "", nil, err
 	}

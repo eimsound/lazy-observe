@@ -512,3 +512,31 @@ func TestS3PaginationBatchDeleteValidationAndBrokenContinuationGuard(t *testing.
 		)
 	}
 }
+
+func TestLocalListPagesFrom(t *testing.T) {
+	s, err := NewLocal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := []string{"p/a-1", "p/a.b", "p/a/b", "p/a/c", "p/a0", "p/b/a"}
+	for _, key := range keys {
+		if err := s.Put(t.Context(), key, strings.NewReader("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for after, want := range map[string][]string{"": keys, "p/a.b": keys[2:], "p/a/b": keys[3:], "p/a/bb": keys[3:], "p/a0": keys[5:], "p/b/a": nil} {
+		var got []string
+		err := s.ListPagesFrom(t.Context(), "p", after, 2, func(page []Object) (bool, error) {
+			if len(page) > 2 {
+				t.Fatal("oversized page")
+			}
+			for _, o := range page {
+				got = append(got, o.Key)
+			}
+			return true, nil
+		})
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("after %q got %v want %v err=%v", after, got, want, err)
+		}
+	}
+}

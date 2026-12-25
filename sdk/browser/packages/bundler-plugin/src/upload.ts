@@ -1,8 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 const SOURCE_MAP_COMPONENT = /^[A-Za-z0-9._-]+$/;
+const MAX_UPLOAD_RETRIES = 3;
+const MAX_RETRY_AFTER_MS = 30_000;
 const DEFAULT_UPLOAD_TIMEOUT_MS = 30_000;
 const CONTROL_OR_WHITESPACE = /[\u0000-\u001f\u007f\s]/;
 const SOURCE_MAP_TOKEN_PREFIX = "los_";
@@ -33,6 +36,8 @@ export interface UploadSourceMapsOptions {
   warn?: (message: string) => void;
   /** 上传请求超时时间（毫秒），默认 30 秒。 */
   timeoutMs?: number;
+  /** 自定义 503 重试前的等待函数，参数为毫秒。 */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export interface UploadSourceMapsResult {
@@ -181,8 +186,15 @@ export function redactDsn(value: string): string {
   }
 }
 
+function retryDelayMs(response: Response, retry: number): number {
+  const seconds = response.headers.get("Retry-After")?.trim();
+  if (seconds && /^\d+$/.test(seconds)) return Math.min(Number(seconds) * 1000, MAX_RETRY_AFTER_MS);
+  const base = 250 * 2 ** retry;
+  return base + Math.floor(Math.random() * base / 2);
+}
+
 /**
- * 把 `dir` 下的 `.map` 以 multipart 一次性上传到 `POST /api/releases/:release/sourcemaps`。
+ * 把 `dir` 下的 `.map` 以 multipart 分批上传到 `POST /api/releases/:release/sourcemaps`。
  * 未配置 DSN 时只警告并跳过上传（若配置了 `stripSourceMaps: true` 仍剥离本地 `.map`）；
  * 配置了 DSN 却上传失败时抛错并保留本地 `.map`（调用方据此让构建或命令失败）。
  */
@@ -246,36 +258,35 @@ export async function uploadSourceMaps(options: UploadSourceMapsOptions): Promis
   const timeoutMs = options.timeoutMs ?? DEFAULT_UPLOAD_TIMEOUT_MS;
   const endpoint = `${dsn.origin}/api/releases/${encodeURIComponent(release)}/sourcemaps`;
   for (const batch of batches) {
-    const form = new FormData();
+    // Snapshot this batch once so retries send identical bytes even if the build directory changes.
+    const parts = [];
     for (const file of batch) {
       const payload = await fs.readFile(file.mapPath);
-      form.append(
-        file.filename,
-        new Blob([payload], { type: "application/json" }),
-        `${file.filename}.map`,
-      );
+      parts.push({ name: file.filename, blob: new Blob([payload], { type: "application/json" }) });
     }
-    let response: Response;
-    try {
-      response = await fetch(endpoint, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${dsn.token}` },
-        body: form,
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-    } catch (error) {
-      // 网络层错误（undici 只报 "fetch failed"，原因在 cause 里）：带上 origin 便于定位，不带 token。
-      const cause = (error as Error).cause;
-      throw new Error(
-        `lazy-observe: source map upload to ${dsn.origin} failed (${cause instanceof Error ? cause.message : (error as Error).message})`,
-      );
+    for (let retry = 0; ; retry++) {
+      const form = new FormData();
+      for (const part of parts) form.append(part.name, part.blob, `${part.name}.map`);
+      let response: Response;
+      try {
+        response = await fetch(endpoint, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${dsn.token}` },
+          body: form,
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+      } catch (error) {
+        // Neither transport errors (including cause) nor response bodies are safe to log.
+        const reason = error instanceof Error && error.name === "TimeoutError" ? "timeout" : "network error";
+        throw new Error(`lazy-observe: source map upload to ${dsn.origin} failed (${reason})`);
+      }
+      await response.body?.cancel().catch(() => undefined);
+      if (response.ok) break;
+      if (response.status !== 503 || retry >= MAX_UPLOAD_RETRIES) {
+        throw new Error(`lazy-observe: source map upload failed (${response.status})`);
+      }
+      await (options.sleep ?? delay)(retryDelayMs(response, retry));
     }
-    if (!response.ok) {
-      throw new Error(
-        `lazy-observe: source map upload failed (${response.status} ${await response.text()})`,
-      );
-    }
-    await response.body?.cancel().catch(() => undefined);
   }
 
   if (options.stripSourceMaps) await Promise.all(files.map((file) => fs.unlink(file.mapPath)));

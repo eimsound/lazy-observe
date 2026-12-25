@@ -31,3 +31,9 @@ type Store interface {
 	Delete(context.Context, string) error
 	DeletePrefix(context.Context, string) error
 }
+
+// ResumableLister lists in ascending key order, strictly after startAfter
+// (empty for a new pass). The checkpoint key need not still exist.
+type ResumableLister interface {
+	ListPagesFrom(ctx context.Context, prefix, startAfter string, pageSize int, fn func([]Object) (bool, error)) error
+}

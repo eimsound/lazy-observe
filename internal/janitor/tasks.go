@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/eimsound/lazy-observe/internal/blob"
+	"github.com/eimsound/lazy-observe/internal/blob/sweep"
 	"github.com/eimsound/lazy-observe/internal/meta"
 	"github.com/eimsound/lazy-observe/internal/symbolicate"
 )
@@ -43,50 +44,10 @@ const (
 	DefaultSourceMapSweepClaimTTL = 5 * time.Minute
 	sourceMapSweepDeleteBatchSize = 16
 	sourceMapSweepReleaseTimeout  = 5 * time.Second
-	// sourceMapSweepMaxErrors caps the number of individual errors retained in
-	// the joined error returned by a source-map sweep so a store failing every
-	// delete cannot produce an unbounded error string or log line.
-	sourceMapSweepMaxErrors = 8
 )
 
-type boundedErrors struct {
-	limit   int
-	errs    []error
-	omitted int
-	ctxErr  error
-}
-
-func (b *boundedErrors) add(err error) {
-	if err == nil {
-		return
-	}
-	if len(b.errs) < b.limit {
-		b.errs = append(b.errs, err)
-		return
-	}
-	if b.ctxErr == nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
-		b.ctxErr = err
-		return
-	}
-	b.omitted++
-}
-
-func (b *boundedErrors) err() error {
-	if len(b.errs) == 0 && b.ctxErr == nil && b.omitted == 0 {
-		return nil
-	}
-	all := make([]error, 0, len(b.errs)+2)
-	all = append(all, b.errs...)
-	if b.ctxErr != nil {
-		all = append(all, b.ctxErr)
-	}
-	if b.omitted > 0 {
-		all = append(all, fmt.Errorf("... (%d more source map sweep errors omitted)", b.omitted))
-	}
-	return errors.Join(all...)
-}
-
 type SourceMaps struct {
+	cursor        sweep.Cursor
 	Metadata      SourceMapStore
 	Blobs         blob.Store
 	Logger        *slog.Logger
@@ -182,13 +143,11 @@ func (c *SourceMaps) sweepRevisions(ctx context.Context) error {
 		claimTTL = DefaultSourceMapSweepClaimTTL
 	}
 	claimStore, hasSweepClaim := c.Metadata.(sourceMapSweepClaimStore)
-	sweepErrs := boundedErrors{limit: sourceMapSweepMaxErrors}
+	sweepErrs := sweep.Errors{Operation: "source map sweep"}
 
-	listErr := c.Blobs.ListPages(ctx, "sourcemaps/", pageSize, func(page []blob.Object) (bool, error) {
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
+	listErr := c.cursor.Walk(ctx, c.Blobs, "sourcemaps/", pageSize, func(page []blob.Object, done func(string)) error {
 		byProject := make(map[string][]string)
+		var slugs []string
 		for _, object := range page {
 			parts := strings.Split(object.Key, "/")
 			if len(parts) != 4 || parts[2] != "revisions" || !strings.HasSuffix(parts[3], ".map") {
@@ -199,97 +158,107 @@ func (c *SourceMaps) sweepRevisions(ctx context.Context) error {
 			if grace > 0 && !object.ModTime.IsZero() && now.Sub(object.ModTime.UTC()) < grace {
 				continue
 			}
+			if byProject[parts[1]] == nil {
+				slugs = append(slugs, parts[1])
+			}
 			byProject[parts[1]] = append(byProject[parts[1]], strings.TrimSuffix(parts[3], ".map"))
 		}
-		for slug, digests := range byProject {
+		for _, slug := range slugs {
+			digests := byProject[slug]
 			if err := ctx.Err(); err != nil {
-				return false, err
+				return err
 			}
 			project, err := c.Metadata.ProjectBySlug(ctx, slug)
 			if err != nil {
 				if !meta.IsNotFound(err) {
 					if ctx.Err() != nil {
-						return false, ctx.Err()
+						return ctx.Err()
 					}
-					sweepErrs.add(fmt.Errorf("resolve source map project %s: %w", slug, err))
+					sweepErrs.Add(fmt.Errorf("resolve source map project %s: %w", slug, err))
 					continue
 				}
 				// Project no longer exists; every past-grace revision under this
 				// slug is orphaned and must be reclaimed.
 				for _, digest := range digests {
 					if err := ctx.Err(); err != nil {
-						return false, err
+						return err
 					}
 					key := symbolicate.RevisionKey(slug, digest)
 					if err := c.Blobs.Delete(ctx, key); err != nil && !errors.Is(err, blob.ErrNotFound) {
 						if ctx.Err() != nil {
-							return false, ctx.Err()
+							return ctx.Err()
 						}
-						sweepErrs.add(fmt.Errorf("delete source map revision %s: %w", key, err))
-						continue
+						sweepErrs.Add(fmt.Errorf("delete source map revision %s: %w", key, err))
 					}
+					done(key)
 				}
 				continue
 			}
 			referenced, err := c.Metadata.ReferencedSourceMapDigests(ctx, project.ID, digests)
 			if err != nil {
 				if ctx.Err() != nil {
-					return false, ctx.Err()
+					return ctx.Err()
 				}
-				sweepErrs.add(fmt.Errorf("list referenced source map revisions for %s: %w", slug, err))
+				sweepErrs.Add(fmt.Errorf("list referenced source map revisions for %s: %w", slug, err))
 				continue
 			}
+			// The page read keeps live blobs out of the claim path. Each bounded
+			// claim must still recheck the Inbox under lock since uploads and
+			// new snapshots can commit between batches.
 			candidates := make([]string, 0, len(digests))
 			for _, digest := range digests {
 				if !referenced[digest] {
 					candidates = append(candidates, digest)
+				} else if len(candidates) == 0 {
+					done(symbolicate.RevisionKey(slug, digest))
 				}
 			}
 			if !hasSweepClaim {
 				for _, digest := range candidates {
 					if err := ctx.Err(); err != nil {
-						return false, err
+						return err
 					}
 					key := symbolicate.RevisionKey(slug, digest)
 					if err := c.Blobs.Delete(ctx, key); err != nil && !errors.Is(err, blob.ErrNotFound) {
 						if ctx.Err() != nil {
-							return false, ctx.Err()
+							return ctx.Err()
 						}
-						sweepErrs.add(fmt.Errorf("delete source map revision %s: %w", key, err))
-						continue
+						sweepErrs.Add(fmt.Errorf("delete source map revision %s: %w", key, err))
 					}
+					done(key)
 				}
 				continue
 			}
 			for start := 0; start < len(candidates); start += sourceMapSweepDeleteBatchSize {
 				if err := ctx.Err(); err != nil {
-					return false, err
+					return err
 				}
 				batch := candidates[start:min(start+sourceMapSweepDeleteBatchSize, len(candidates))]
-				c.reclaimSourceMapBatch(ctx, claimStore, project.ID, slug, batch, claimTTL, &sweepErrs)
+				c.reclaimSourceMapBatch(ctx, claimStore, project.ID, slug, batch, claimTTL, &sweepErrs, done)
 				if err := ctx.Err(); err != nil {
-					return false, err
+					return err
 				}
+				done(symbolicate.RevisionKey(slug, batch[len(batch)-1]))
 			}
 		}
-		return true, nil
+		return nil
 	})
 	if listErr != nil {
-		sweepErrs.add(fmt.Errorf("list source map revisions: %w", listErr))
+		sweepErrs.Add(fmt.Errorf("list source map revisions: %w", listErr))
 	}
 	if ctx.Err() == nil {
 		if pruner, ok := c.Metadata.(sourceMapPinPruner); ok {
 			if _, err := pruner.PruneExpiredSourceMapUploadPins(ctx); err != nil {
-				sweepErrs.add(fmt.Errorf("prune expired source map upload pins: %w", err))
+				sweepErrs.Add(fmt.Errorf("prune expired source map upload pins: %w", err))
 			}
 		}
 		if pruner, ok := c.Metadata.(sourceMapSweepClaimPruner); ok {
 			if _, err := pruner.PruneExpiredSourceMapSweepClaims(ctx); err != nil {
-				sweepErrs.add(fmt.Errorf("prune expired source map sweep claims: %w", err))
+				sweepErrs.Add(fmt.Errorf("prune expired source map sweep claims: %w", err))
 			}
 		}
 	}
-	return sweepErrs.err()
+	return sweepErrs.Err()
 }
 
 func (c *SourceMaps) reclaimSourceMapBatch(
@@ -299,13 +268,14 @@ func (c *SourceMaps) reclaimSourceMapBatch(
 	slug string,
 	batch []string,
 	claimTTL time.Duration,
-	errs *boundedErrors,
+	errs *sweep.Errors,
+	done func(string),
 ) {
 	claimStarted := time.Now()
 	claimToken, claimed, err := claimStore.ClaimSourceMapOrphans(ctx, projectID, batch, claimTTL)
 	if err != nil {
 		if ctx.Err() == nil {
-			errs.add(fmt.Errorf("sweep source map revisions for %s: %w", slug, err))
+			errs.Add(fmt.Errorf("sweep source map revisions for %s: %w", slug, err))
 		}
 		return
 	}
@@ -327,7 +297,7 @@ func (c *SourceMaps) reclaimSourceMapBatch(
 		if err := deleteCtx.Err(); err != nil {
 			releasable = append(releasable, claimed[i:]...)
 			if ctx.Err() == nil {
-				errs.add(fmt.Errorf("sweep source map revisions for %s: %w", slug, err))
+				errs.Add(fmt.Errorf("sweep source map revisions for %s: %w", slug, err))
 			}
 			break
 		}
@@ -337,12 +307,14 @@ func (c *SourceMaps) reclaimSourceMapBatch(
 			// RPC is still in flight; continue with the remaining digests in
 			// the batch so one failing key cannot starve healthy orphans.
 			if ctx.Err() == nil {
-				errs.add(
+				done(key)
+				errs.Add(
 					fmt.Errorf("sweep source map revisions for %s: delete source map revision %s: %w", slug, key, err),
 				)
 			}
 			continue
 		}
+		done(key)
 		releasable = append(releasable, digest)
 	}
 	if len(releasable) > 0 {
@@ -353,7 +325,7 @@ func (c *SourceMaps) reclaimSourceMapBatch(
 		missing, releaseErr := claimStore.ReleaseSourceMapSweepClaims(releaseCtx, projectID, claimToken, releasable)
 		releaseCancel()
 		if releaseErr != nil {
-			errs.add(
+			errs.Add(
 				fmt.Errorf("sweep source map revisions for %s: release source map sweep claims: %w", slug, releaseErr),
 			)
 			return
@@ -437,6 +409,7 @@ func (c AuditEvents) Clean(ctx context.Context, cutoff time.Time) (int, error) {
 }
 
 type Profiles struct {
+	cursor       sweep.Cursor
 	Metadata     ProfileStore
 	Blobs        blob.Store
 	GracePeriod  time.Duration
@@ -451,12 +424,12 @@ func (c *Profiles) Clean(ctx context.Context, cutoff time.Time) (int, error) {
 	cutoff = cutoff.UTC().Round(0)
 	deleted := 0
 	failed := make(map[int]struct{})
-	var errs []error
+	errs := sweep.Errors{Operation: "profile cleanup"}
 	for {
 		rows, err := c.Metadata.ListExpiredProfiles(ctx, cutoff, 100)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("list expired profiles: %w", err))
-			return deleted, errors.Join(errs...)
+			errs.Add(fmt.Errorf("list expired profiles: %w", err))
+			return deleted, errs.Err()
 		}
 		if len(rows) == 0 {
 			break
@@ -464,20 +437,20 @@ func (c *Profiles) Clean(ctx context.Context, cutoff time.Time) (int, error) {
 		progressed := false
 		for _, row := range rows {
 			if err := ctx.Err(); err != nil {
-				errs = append(errs, err)
-				return deleted, errors.Join(errs...)
+				errs.Add(err)
+				return deleted, errs.Err()
 			}
 			if _, skip := failed[row.ID]; skip {
 				continue
 			}
 			if err := c.Blobs.Delete(ctx, row.BlobKey); err != nil && !errors.Is(err, blob.ErrNotFound) {
 				failed[row.ID] = struct{}{}
-				errs = append(errs, fmt.Errorf("delete profile blob %d: %w", row.ID, err))
+				errs.Add(fmt.Errorf("delete profile blob %d: %w", row.ID, err))
 				continue
 			}
 			if err := c.Metadata.DeleteProfile(ctx, row.ID); err != nil && !meta.IsNotFound(err) {
 				failed[row.ID] = struct{}{}
-				errs = append(errs, fmt.Errorf("delete profile metadata %d: %w", row.ID, err))
+				errs.Add(fmt.Errorf("delete profile metadata %d: %w", row.ID, err))
 				continue
 			}
 			deleted++
@@ -488,16 +461,12 @@ func (c *Profiles) Clean(ctx context.Context, cutoff time.Time) (int, error) {
 		}
 	}
 	if orphanStore, ok := c.Metadata.(profileOrphanStore); ok {
-		swept, sweepErr := c.sweepOrphans(ctx, orphanStore)
-		deleted += swept
-		if sweepErr != nil {
-			errs = append(errs, sweepErr)
-		}
+		deleted += c.sweepOrphans(ctx, orphanStore, &errs)
 	}
-	return deleted, errors.Join(errs...)
+	return deleted, errs.Err()
 }
 
-func (c *Profiles) sweepOrphans(ctx context.Context, store profileOrphanStore) (int, error) {
+func (c *Profiles) sweepOrphans(ctx context.Context, store profileOrphanStore, errs *sweep.Errors) int {
 	nowFn := c.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -512,12 +481,10 @@ func (c *Profiles) sweepOrphans(ctx context.Context, store profileOrphanStore) (
 		pageSize = blob.DefaultListPageSize
 	}
 	swept := 0
-	var errs []error
-	listErr := c.Blobs.ListPages(ctx, "profiles/", pageSize, func(page []blob.Object) (bool, error) {
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
+
+	listErr := c.cursor.Walk(ctx, c.Blobs, "profiles/", pageSize, func(page []blob.Object, done func(string)) error {
 		bySlug := make(map[string][]string)
+		var slugs []string
 		for _, object := range page {
 			parts := strings.Split(object.Key, "/")
 			if len(parts) < 3 {
@@ -526,55 +493,62 @@ func (c *Profiles) sweepOrphans(ctx context.Context, store profileOrphanStore) (
 			if grace > 0 && !object.ModTime.IsZero() && now.Sub(object.ModTime.UTC()) < grace {
 				continue
 			}
+			if bySlug[parts[1]] == nil {
+				slugs = append(slugs, parts[1])
+			}
 			bySlug[parts[1]] = append(bySlug[parts[1]], object.Key)
 		}
-		for slug, keys := range bySlug {
+		for _, slug := range slugs {
+			keys := bySlug[slug]
 			if err := ctx.Err(); err != nil {
-				return false, err
+				return err
 			}
 			var referenced map[string]bool
 			project, err := store.ProjectBySlug(ctx, slug)
 			if err != nil {
 				if !meta.IsNotFound(err) {
 					if ctx.Err() != nil {
-						return false, ctx.Err()
+						return ctx.Err()
 					}
-					errs = append(errs, fmt.Errorf("resolve profile project %s: %w", slug, err))
+					errs.Add(fmt.Errorf("resolve profile project %s: %w", slug, err))
 					continue
 				}
 			} else {
 				referenced, err = store.ReferencedProfileBlobKeys(ctx, project.ID, keys)
 				if err != nil {
 					if ctx.Err() != nil {
-						return false, ctx.Err()
+						return ctx.Err()
 					}
-					errs = append(errs, fmt.Errorf("list referenced profile blobs for %s: %w", slug, err))
+					errs.Add(fmt.Errorf("list referenced profile blobs for %s: %w", slug, err))
 					continue
 				}
 			}
 			for _, key := range keys {
 				if err := ctx.Err(); err != nil {
-					return false, err
+					return err
 				}
 				if referenced[key] {
+					done(key)
 					continue
 				}
 				if err := c.Blobs.Delete(ctx, key); err != nil && !errors.Is(err, blob.ErrNotFound) {
 					if ctx.Err() != nil {
-						return false, ctx.Err()
+						return ctx.Err()
 					}
-					errs = append(errs, fmt.Errorf("delete orphan profile blob %s: %w", key, err))
+					errs.Add(fmt.Errorf("delete orphan profile blob %s: %w", key, err))
+					done(key)
 					continue
 				}
+				done(key)
 				swept++
 			}
 		}
-		return true, nil
+		return nil
 	})
 	if listErr != nil {
-		errs = append(errs, fmt.Errorf("list profile blobs for orphan sweep: %w", listErr))
+		errs.Add(fmt.Errorf("list profile blobs for orphan sweep: %w", listErr))
 	}
-	return swept, errors.Join(errs...)
+	return swept
 }
 
 type SessionStore interface {
