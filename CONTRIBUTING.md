@@ -49,7 +49,9 @@ mise run web
 | `mise run vulncheck` | Run pinned `govulncheck` over the server module and `sdk/go`; fails on reachable known vulnerabilities |
 | `mise run storage-bins` | Download and verify the four platform storage binaries |
 | `mise run storage-bin-vulns` | Trivy-scan the pinned upstream Victoria binaries (`linux-amd64` and `linux-arm64`) via `scripts/check-storage-bin-vulns.sh`. Upstream CVEs emit warnings only; scanner or integrity errors fail |
-| `mise run e2e` | Build, download storage, and run opt-in Gateway, recovery, and restart E2E |
+| `mise run e2e` | Run the core Gateway and supervisor recovery checks with global AI disabled |
+| `mise run e2e-restart` | Verify graceful and forced restarts with the same data directory |
+| `mise run e2e-issue-ai` | Exercise durable analysis with the embedded agent, real Victoria storage, a local fake provider and a webhook |
 | `mise run e2e-ha` | Run the multi-replica HA gate locally with real signal clusters, S3, and fenced alert ownership (Docker required). PR CI runs it for server code (`cmd/**`, `internal/**`, `go.mod`, `go.sum`, `sdk/go/**`), HA gate scripts and helpers, `scripts/download-storage-bins.sh`, `bench/performance-gates.json`, the Ent generation chain, and full-run paths. Chart-only changes do not trigger it; see `scripts/ci-changes.sh` for the exact rules |
 | `mise run perf-release` | Build and gate both Linux embedded release sizes (`linux-amd64` and `linux-arm64`), then smoke-test the native zero-config artifact |
 | `mise run perf-ha` | Gate exact medium-corpus query P95 and capacity-controlled per-replica weak scaling against a validating sink, with real-storage mirrored readback |

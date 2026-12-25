@@ -71,14 +71,21 @@ func (s *Service) processIssueAICompletionNotice(
 	if err != nil {
 		return meta.IssueAICompletionNoticeTransitionResult{}, err
 	}
+	var result meta.IssueAICompletionNoticeTransitionResult
 	if len(entries) == 0 {
-		return s.store.MarkIssueAICompletionNoticeSkipped(ctx, job.ID)
+		result, err = s.store.MarkIssueAICompletionNoticeSkipped(ctx, job.ID)
+	} else {
+		// A crash between these writes replays the same job/channel keys.
+		if err := s.enqueueOutboxEntries(ctx, entries); err != nil {
+			return result, err
+		}
+		result, err = s.store.MarkIssueAICompletionNoticeEnqueued(ctx, job.ID)
 	}
-	// A crash between these writes replays the same job/channel keys.
-	if err := s.enqueueOutboxEntries(ctx, entries); err != nil {
-		return meta.IssueAICompletionNoticeTransitionResult{}, err
+	if meta.IsNotFound(err) {
+		// The issue or project was deleted after the sweep listed this job.
+		return meta.IssueAICompletionNoticeTransitionResult{}, nil
 	}
-	return s.store.MarkIssueAICompletionNoticeEnqueued(ctx, job.ID)
+	return result, err
 }
 
 func (s *Service) planIssueAICompletionNotice(

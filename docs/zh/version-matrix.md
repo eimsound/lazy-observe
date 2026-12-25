@@ -94,13 +94,15 @@
 
 #### Issue AI 设置与连接测试
 
+已登录用户可通过 `GET /api/ai/status` 读取 `enabled`、`provider` 和 `model`。设置响应使用 `has_api_key` 表示是否已保存密钥。管理员可写入 `api_key`，或用 `clear_api_key: true` 清除密钥。更新时可将读取到的 `revision` 作为 `expected_revision` 发送，版本冲突返回 `409`。
+
 管理员通过 `GET /api/ai/settings` 读取设置，通过 `PUT /api/ai/settings` 更新设置。PUT 省略字段时保留原值，两个可空字段可用 `null` 清除。共享的 `max_tokens` 与 Issue AI 输出上限分别配置。
 
 | 字段 | 默认值 | 允许值 |
 | --- | --- | --- |
 | `issue_analysis_retry_count` | 1 | 重试 0–5 次 |
 | `issue_analysis_context_budget_bytes` | 24576 | 4096–1048576 字节 |
-| `issue_analysis_history_retention_days` | `null` | 1–365 天，`null` 表示继承日志保留期 |
+| `issue_analysis_history_retention_days` | `null` | 1–365 天，`null` 表示继承 `retention.logs` |
 | `issue_analysis_inherited_history_retention_seconds` | `1209600` | GET 与 PUT 响应中的只读字段，表示全局日志保留秒数 |
 | `issue_analysis_max_output_tokens` | `null` | 1024–1000000 个 token 或 `null` |
 | `issue_analysis_connect_timeout_seconds` | 3 | 1–60 秒，涵盖 DNS、TCP 与 TLS |
@@ -139,6 +141,8 @@
 
 仅管理员可通过 `PUT /api/projects/:id/ai-config` 更新配置。JSON 请求体可包含 `automatic_issue_analysis_enabled`、`automatic_daily_limit` 和 `notify_on_automatic_analysis` 的任意组合。省略的字段保留原值。未知字段、空值、类型错误或超出范围的上限返回 HTTP 400。响应返回保存后的配置。元数据数据库持久保存配置，重启后仍生效，并按最近 24 小时统计自动任务数。仅当全局 AI 和 `automatic_issue_analysis_enabled` 均开启时，新 Issue 才会触发自动分析。
 
+自动任务的 `eligible_at` 与 `context_cutoff_at` 均为 `created_at` 后 10 秒，手工任务的两个时间点均等于 `created_at`。首次调用前，平台最多等待 5 秒让索引可见。重试复用同一份上下文。关闭项目开关只阻止未来的自动任务，重新开启不会补跑。关闭全局 AI 会取消待处理和运行中的任务，重新启用不会恢复这些任务。
+
 #### Issue AI Agent 凭据与注册表
 
 以下端点仅限实例管理员。启用 CSRF 防护时，使用会话创建或吊销令牌还需通过 CSRF 校验。
@@ -165,7 +169,7 @@
 | `POST /api/ai/agent-port/complete-attempt` | 提交一次 Provider 结果或错误。重复提交返回原结算结果。 |
 | `POST /api/ai/agent-port/release` | 关闭时归还尚未开始尝试的任务。 |
 
-操作返回 HTTP 200 时仍需检查业务结果。版本不匹配返回 `409 protocol_mismatch`、`retryable: true` 与 `expected_protocol_version`。遇到版本不匹配、网络故障或 5xx（含 `503 transient`）时，Agent 在租约内保留同一模型响应，暂停领取并重试结算。`400 invalid_request`、`422 rejected`、401、403 或陈旧纪元会终止该次提交。
+操作返回 HTTP 200 时仍需检查业务结果。版本不匹配返回 `409 protocol_mismatch`、`retryable: true` 与 `expected_protocol_version`。遇到版本不匹配、网络故障、响应体读取失败、HTTP 408、429 或 5xx（含 `503 transient`）时，Agent 在租约内保留同一模型响应，暂停领取并重试结算。`400 invalid_request`、`422 rejected`、401、403 或陈旧纪元会终止该次提交。
 
 `ai.agent.mode` 默认 `auto`，在 HA 下解析为 `external`，其他拓扑解析为 `embedded`。`ai.agent.concurrency` 默认 1（1–64，SQLite 每个实例最多持有 8 个任务），`ai.agent.lease_duration` 默认 30s，`ai.agent.lease_renew_interval` 默认 10s。外置进程使用 `lazy-observe agent --platform-url https://observe.example.com --token-file /run/secrets/agent`。Token 仅从文件读取，非回环地址默认要求 HTTPS。连接测试由网关发起，另见[部署指南](deployment.md)。
 

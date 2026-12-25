@@ -233,6 +233,12 @@ curl -fsS http://127.0.0.1:3100/api/traces/services \
 
 `/api/system/info` works for any signed-in user regardless of project membership, while signal query routes require either a global `admin` account or explicit `member`/`viewer` membership on the target project (and a `lou_` token whose scope includes it). With an administrator account, also check `GET /api/system/error-inbox` to confirm there is no unexpected backlog, and spot-check historical Issues, Replay sessions, and Source Map lists in the web UI.
 
+### 3.4 Issue AI
+
+After restoring the metadata database and platform key, check that `GET /api/ai/status` reports the expected `enabled` value. For external agents, an administrator can verify `mode=external` and `alive=true` in `GET /api/ai/agents`. Connectivity tests run from the gateway. If a job reports `waiting_for_agent`, check the agent process, token file, platform URL and heartbeat. The platform cancels jobs still `pending` more than 24 hours after `eligible_at` with reason `agent_unavailable`. Once execution is available again, request a new job manually.
+
+Administrators can set `issue_analysis_history_retention_days` in AI settings to 1–365 days or `null` (inherit `retention.logs`). Shortening retention applies to existing terminal jobs at the next cleanup. Cleanup removes expired jobs, attempts, context and invocation records. It skips jobs awaiting completion notification planning. The latest successful analysis stays on the issue until another analysis succeeds or the issue is deleted. Protect these records as sensitive telemetry in metadata backups.
+
 ## 4. Upgrades and rollbacks
 
 ### 4.1 Pre-upgrade checklist

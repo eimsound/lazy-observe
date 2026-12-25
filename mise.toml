@@ -251,6 +251,16 @@ LO_E2E_BINARY="$binary_path" LO_E2E_STORAGE_BIN_DIR="$storage_path" \
   bash scripts/e2e-multi-replica.sh
 '''
 
+[tasks.e2e-issue-ai]
+description = "Run the embedded durable Issue AI journey with a local provider"
+depends = ["build", "storage-bins"]
+run = '''
+set -euo pipefail
+BINARY=${BINARY:-bin/lazy-observe} \
+STORAGE_BIN_DIR=${STORAGE_BIN_DIR:-$PWD/.cache/storage-bin} \
+  bash scripts/e2e-issue-ai.sh
+'''
+
 [tasks.helm-lint]
 description = "Lint the Helm chart"
 run = '${HELM:-helm} lint deploy/helm/lazy-observe'

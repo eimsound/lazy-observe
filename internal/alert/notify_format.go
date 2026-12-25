@@ -128,7 +128,8 @@ func buildNotificationView(n Notification) notificationView {
 		return view
 	}
 	ai := singleLine(rep.Annotations["ai_summary"], maxNotificationAISummaryRunes)
-	if summary == "" && (n.Rule != issueAIAnalysisKind || ai == "") {
+	completion := n.Rule == issueAIAnalysisKind && rep.Labels["source"] == "platform" && ai != ""
+	if summary == "" && !completion {
 		hidden := titleLabelKeys
 		if severityKey != "" && n.Status != "resolved" {
 			hidden = make(map[string]struct{}, len(titleLabelKeys)+1)

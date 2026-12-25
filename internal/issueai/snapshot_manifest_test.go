@@ -23,10 +23,23 @@ func TestContextOmissionManifestValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, corrupt := range map[string]func(*ContextOmissionManifest){
-		"version":  func(m *ContextOmissionManifest) { m.Version++ },
-		"digest":   func(m *ContextOmissionManifest) { m.DigestAlgorithm = "unknown" },
-		"category": func(m *ContextOmissionManifest) { m.Categories[0].Category = "unknown" },
-		"reason":   func(m *ContextOmissionManifest) { m.Categories[0].Reason = "unknown" },
+		"empty": func(m *ContextOmissionManifest) {
+			m.Categories = nil
+			m.IncludedBytes, m.OverheadBytes = 0, m.TotalBytes
+		},
+		"duplicate category": func(m *ContextOmissionManifest) {
+			m.Categories = append(m.Categories, ContextCategoryManifest{Category: m.Categories[0].Category, Reason: ContextOmissionReasonNone})
+		},
+		"duplicate source": func(m *ContextOmissionManifest) {
+			m.Categories[0].UnavailableSources = []ContextSourceName{ContextSourceTrace, ContextSourceTrace}
+		},
+		"sum":         func(m *ContextOmissionManifest) { m.IncludedBytes++; m.OverheadBytes-- },
+		"total":       func(m *ContextOmissionManifest) { m.TotalBytes++ },
+		"over budget": func(m *ContextOmissionManifest) { m.BudgetBytes = m.TotalBytes - 1 },
+		"version":     func(m *ContextOmissionManifest) { m.Version++ },
+		"digest":      func(m *ContextOmissionManifest) { m.DigestAlgorithm = "unknown" },
+		"category":    func(m *ContextOmissionManifest) { m.Categories[0].Category = "unknown" },
+		"reason":      func(m *ContextOmissionManifest) { m.Categories[0].Reason = "unknown" },
 		"source": func(m *ContextOmissionManifest) {
 			m.Categories[0].UnavailableSources = []ContextSourceName{ContextSourceTrace, "unknown"}
 		},

@@ -470,6 +470,7 @@ test.each([
   ["ftp://user:pass@gateway.example.com/v1?token=secret#frag", "ftp://gateway.example.com/v1"],
   ["invalid", "invalid"],
   ["http://user:pass@bad host/v1?token=secret#frag", "http://bad host/v1"],
+  ["http://user:p@ss@bad host/v1?token=secret#frag", "http://bad host/v1"],
 ])("configuration errors retain a redacted base URL in attempts and invocations (%#)", (base_url, expected) => {
   const failed = { ...attempt, status: "failed", error_class: "configuration_error", base_url };
   const result = normalizeIssueAiAttempts({ job_id: 9, attempts: [failed] });

@@ -233,6 +233,12 @@ curl -fsS http://127.0.0.1:3100/api/traces/services \
 
 其中 `GET /api/system/info` 在任意已登录账号无项目权限时也可读取，而三类信号查询端点要求调用者为全局 `admin` 或拥有目标项目的显式 `member`/`viewer` 成员关系（且 `lou_` Token 范围包含该项目）。使用管理员账号时，可额外查看 `GET /api/system/error-inbox` 确认错误 Inbox 无异常积压，并在 Web UI 中抽查历史 Issue、Replay 会话和 Source Map 列表。
 
+### 3.4 Issue AI
+
+恢复元数据数据库和平台密钥后，确认 `GET /api/ai/status` 的 `enabled` 符合预期。使用外置 Agent 时，管理员可在 `GET /api/ai/agents` 中检查 `mode=external` 和 `alive=true`。连接测试从网关发起。若任务显示 `waiting_for_agent`，请检查 Agent 进程、令牌文件、平台地址与心跳。任务在 `eligible_at` 之后等待超过 24 小时仍为 `pending` 时，平台会以 `agent_unavailable` 取消任务。恢复执行能力后，可手工发起新任务。
+
+管理员可在 AI 设置中把 `issue_analysis_history_retention_days` 设为 1–365 天或 `null`（继承 `retention.logs`）。缩短保留期后，下次清理会对已有终态任务应用新策略，删除过期任务、尝试、上下文和调用记录。待规划完成通知的任务暂不清理。Issue 上最近一次成功分析会保留到下一次成功发布或该 Issue 被删除。备份元数据时请按敏感遥测数据保护这些记录。
+
 ## 4. 版本升级与回滚
 
 ### 4.1 升级前检查清单

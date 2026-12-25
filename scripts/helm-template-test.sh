@@ -149,6 +149,7 @@ agent_digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 "$HELM" template test "$CHART" --show-only templates/ai-agent-deployment.yaml \
   --set aiAgent.enabled=true --set aiAgent.token.existingSecret=agent-credentials \
   --set aiAgent.token.key=credential --set aiAgent.platformURL=https://observe.example.com \
+  --set aiAgent.allowInsecureHTTP=true --set 'aiAgent.outboundAllowedHosts={llm.example.com,api.example.com}' \
   --set image.digest="$agent_digest" >"$WORK/agent.yaml"
 assert_contains "$WORK/agent.yaml" 'image: .*@'"$agent_digest" 'agent must use pinned server image'
 assert_contains "$WORK/agent.yaml" 'secretName: "agent-credentials"' 'agent must mount the specified Secret'
@@ -156,6 +157,11 @@ assert_contains "$WORK/agent.yaml" 'key: "credential"' 'agent must use the speci
 assert_contains "$WORK/agent.yaml" 'defaultMode: (0444|292)$' 'agent token must be read-only'
 assert_contains "$WORK/agent.yaml" 'readOnly: true' 'agent token volume must be read-only'
 assert_contains "$WORK/agent.yaml" 'mountPath: /etc/lazy-observe-agent$' 'missing agent token mount'
+assert_contains "$WORK/agent.yaml" '--platform-url$' 'missing platform URL flag'
+assert_contains "$WORK/agent.yaml" '"https://observe\.example\.com"$' 'agent must use platformURL'
+assert_contains "$WORK/agent.yaml" '--allow-insecure-http$' 'missing explicit HTTP opt-in'
+assert_contains "$WORK/agent.yaml" '--outbound-allowed-hosts$' 'missing outbound allowlist flag'
+assert_contains "$WORK/agent.yaml" '"llm\.example\.com,api\.example\.com"$' 'agent must join outbound hosts'
 assert_contains "$WORK/agent.yaml" '--token-file' 'agent must read token from file'
 assert_contains "$WORK/agent.yaml" '/etc/lazy-observe-agent/token$' 'missing agent token path'
 assert_not_contains "$WORK/agent.yaml" 'env(From)?:|LO_AI_AGENT_TOKEN|--token([ =]|$)' 'agent token leaked into args or env'

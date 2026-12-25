@@ -415,7 +415,7 @@ export function AiSettingsPage() {
                   )}
                 </div>
                 {save.isError && (
-                  <div className="flex items-center gap-2 text-sm text-destructive" role="alert">
+                  <div className="flex items-center gap-2 text-xs text-destructive" role="alert">
                     <AlertCircle className="size-3.5" />
                     {save.error instanceof ApiError ? save.error.message : t("aiSettings.saveError")}
                   </div>
