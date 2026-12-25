@@ -109,7 +109,15 @@ cleanup() {
   docker rm -f $DOCKER_NAMES >/dev/null 2>&1
   docker network rm "$NETWORK" >/dev/null 2>&1
   if [ "$exit_code" -ne 0 ]; then
-    for log_name in perf-sink.log perf-a.log perf-b.log; do
+    for replica in a b; do
+      # Include only scrape diagnostics. Bootstrap logs contain credentials.
+      if [ -s "$WORK/$replica.log" ]; then
+        echo "=== replica $replica scrape diagnostics ===" >&2
+        grep -E 'vmagent ready|HA scrape leader|scrape egress proxy|reconcile scrape|\[vmagent\].*(error|warn)' \
+          "$WORK/$replica.log" | tail -n 20 >&2
+      fi
+    done
+    for log_name in exporter.log perf-sink.log perf-a.log perf-b.log; do
       log_file="$WORK/$log_name"
       if [ -s "$log_file" ]; then
         printf '=== %s (tail -n 200) ===\n' "$log_name" >&2
@@ -140,7 +148,7 @@ wait_http() {
   url=$1
   limit=${2:-90}
   count=0
-  until curl -fsS "$url" >/dev/null 2>&1; do
+  until curl -fsS --max-time 3 "$url" >/dev/null 2>&1; do
     count=$((count + 1))
     if [ "$count" -ge "$limit" ]; then
       echo "FAIL: timed out waiting for $url" >&2
@@ -360,7 +368,7 @@ SECRET_KEY_FILE="$WORK/secret.key"
 (umask 077 && "$PY" -c 'import base64, os; print(base64.b64encode(os.urandom(32)).decode())' >"$SECRET_KEY_FILE")
 
 write_config() {
-  file=$1 listen=$2 logs_url=$3 metrics_ingest_url=$4 offset=$5
+  file=$1 listen=$2 logs_url=$3 metrics_ingest_url=$4 offset=$5 canary_port=$6
   cat >"$file" <<EOF
 listen: "$listen"
 data_dir: "${file%.yaml}-data"
@@ -393,6 +401,8 @@ blob:
 alert:
   group_wait: 100ms
   repeat_interval: 1h
+scrape:
+  mode: auto
 process:
   startup_timeout: 20s
   shutdown_timeout: 10s
@@ -406,10 +416,14 @@ security:
   outbound_allowlist:
     - "127.0.0.1:29090"
     - "127.0.0.1:29092"
+    - "127.0.0.1:29093"
+    - "127.0.0.1:$canary_port"
 EOF
 }
-write_config "$WORK/replica-a.yaml" 127.0.0.1:23101 http://127.0.0.1:29091 "http://$VMINSERT_1_HOST:8480" 0
-write_config "$WORK/replica-b.yaml" 127.0.0.1:23102 http://127.0.0.1:29429 "http://$VMINSERT_2_HOST:8480" 100
+# Each replica trusts one additional exporter port. A target saved on the
+# standby must still pass the leader's independent dial-time policy.
+write_config "$WORK/replica-a.yaml" 127.0.0.1:23101 http://127.0.0.1:29091 "http://$VMINSERT_1_HOST:8480" 0 29094
+write_config "$WORK/replica-b.yaml" 127.0.0.1:23102 http://127.0.0.1:29429 "http://$VMINSERT_2_HOST:8480" 100 29095
 
 write_performance_config() {
   file=$1 listen=$2 offset=$3 sink_url=$4
@@ -457,10 +471,14 @@ EOF
 }
 
 # replica 只访问本机与内网容器 IP，unset 代理让其直连。
-GOMAXPROCS="$GATEWAY_GOMAXPROCS" env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy \
-  "$BINARY" server --config "$WORK/replica-a.yaml" >"$WORK/a.log" 2>&1 &
-PID_A=$!
-PIDS="$PIDS $PID_A"
+start_replica_a() {
+  # Start a fresh log so a previous process cannot satisfy the takeover check.
+  GOMAXPROCS="$GATEWAY_GOMAXPROCS" env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy \
+    "$BINARY" server --config "$WORK/replica-a.yaml" >"$WORK/a.log" 2>&1 &
+  PID_A=$!
+  PIDS="$PIDS $PID_A"
+}
+start_replica_a
 GOMAXPROCS="$GATEWAY_GOMAXPROCS" env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy \
   "$BINARY" server --config "$WORK/replica-b.yaml" >"$WORK/b.log" 2>&1 &
 PID_B=$!
@@ -1050,6 +1068,74 @@ PY
   echo "PASS: controlled query P95, real-storage payload readback, and capacity-controlled platform scaling gates"
 fi
 
+# Register only after perf-ha measurements. Write through the standby so only
+# the leader's periodic PostgreSQL reconciliation can pick up these targets.
+if grep -Fq 'acquired HA scrape leader lock' "$WORK/a.log"; then
+  LEADER=a SUCCESSOR=b STANDBY=23102 CANARY=29095
+elif grep -Fq 'acquired HA scrape leader lock' "$WORK/b.log"; then
+  LEADER=b SUCCESSOR=a STANDBY=23101 CANARY=29094
+else
+  echo "FAIL: neither replica acquired the HA scrape leader lock" >&2
+  exit 1
+fi
+assert_no_takeover_yet() {
+  if grep -Fq 'acquired HA scrape leader lock' "$WORK/$SUCCESSOR.log"; then
+    echo "FAIL: both replicas acquired the HA scrape leader lock before leader drain" >&2
+    exit 1
+  fi
+}
+assert_no_takeover_yet
+"$PY" - "$WORK" "$CANARY" >"$WORK/exporter.log" 2>&1 <<'PY' &
+import http.server, pathlib, sys, threading
+
+work = pathlib.Path(sys.argv[1])
+class Exporter(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/health":
+            self.send_response(204)
+            self.end_headers()
+            return
+        if self.headers.get("Proxy-Authorization"):
+            (work / "proxy-auth-leak").touch()
+        if self.server.server_port == 29093:
+            value = 72 if (work / "drained").exists() else 71
+            body = f'ha_scrape_probe{{project_id="ha-p2"}} {value}\n'
+        else:
+            (work / "blocked-hit").touch()
+            body = "ha_scrape_blocked 1\n"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; version=0.0.4")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+canary = http.server.HTTPServer(("127.0.0.1", int(sys.argv[2])), Exporter)
+threading.Thread(target=canary.serve_forever, daemon=True).start()
+http.server.HTTPServer(("127.0.0.1", 29093), Exporter).serve_forever()
+PY
+PIDS="$PIDS $!"
+wait_http http://127.0.0.1:29093/health 10
+wait_http "http://127.0.0.1:$CANARY/health" 10
+
+create_scrape_target() {
+  status=$(curl -sS --max-time 5 -o "$WORK/target.json" -w '%{http_code}' \
+    -b "$WORK/cookies" -H "X-CSRF-Token: $CSRF" \
+    -H 'X-LO-Project: default' -H 'Content-Type: application/json' \
+    -d "{\"name\":\"$1\",\"url\":\"http://127.0.0.1:$2/metrics\",\"interval\":\"1s\"}" \
+    "http://127.0.0.1:$STANDBY/api/scrape-targets")
+  if [ "$status" != "$3" ]; then
+    echo "FAIL: create $1 returned HTTP $status: $(cat "$WORK/target.json")" >&2
+    return 1
+  fi
+  if [ "$status" = 201 ]; then json_field id <"$WORK/target.json"; fi
+}
+create_scrape_target ha-platform 22428 400
+grep -Fq 'platform port' "$WORK/target.json" || {
+  echo "FAIL: expected platform port denial, got $(cat "$WORK/target.json")" >&2
+  exit 1
+}
+SCRAPE_ID=$(create_scrape_target ha-exporter 29093 201)
+BLOCKED_ID=$(create_scrape_target ha-blocked "$CANARY" 201)
+
 docker stop --time 5 "$VMSTORAGE_1" >/dev/null
 "$WORK/e2e-otlp-payload" -kind metrics -name ha_cluster_metric -value 33 >"$WORK/metric-after-node-loss.pb"
 post_payload http://127.0.0.1:23102/v1/metrics "$TOKEN" application/x-protobuf "$WORK/metric-after-node-loss.pb" "metric ingest after vmstorage loss"
@@ -1231,6 +1317,120 @@ env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy \
 grep -F 'HA ready:' "$WORK/doctor.log" >/dev/null
 echo "PASS: doctor --ha verified PostgreSQL, Redis, S3, and clustered signal endpoints"
 
+# Check the live vmagent target sets, shared health data and raw VM account.
+# After drain, only a sample generated since the initial leader exited can pass.
+check_scrape() {
+  READ_TOKEN="$READ_TOKEN" "$PY" -I - "$WORK" "$VMSELECT_HOST" "$SCRAPE_ID" "$BLOCKED_ID" "$1" <<'PY'
+import http.client, json, os, pathlib, re, sys, time
+
+work = pathlib.Path(sys.argv[1])
+vm = sys.argv[2] + ":8481"
+target, blocked = map(int, sys.argv[3:5])
+leader = sys.argv[5]
+drained = (work / "drained").exists()
+gateways = {"a": "127.0.0.1:23101", "b": "127.0.0.1:23102"}
+agents = {"a": "127.0.0.1:22428", "b": "127.0.0.1:22528"}
+nodes = [leader] if drained else ["a", "b"]
+job = f"scrape-{target}"
+blocked_job = f"scrape-{blocked}"
+
+def get(host, path, project=None):
+    headers = {}
+    if project:
+        headers = {"Authorization": "Bearer " + os.environ["READ_TOKEN"], "X-LO-Project": project}
+    conn = http.client.HTTPConnection(host, timeout=3)
+    try:
+        conn.request("GET", path, headers=headers)
+        response = conn.getresponse()
+        assert response.status == 200, (host, path, response.status)
+        return json.load(response)
+    finally:
+        conn.close()
+
+def query(host, project=None, account=None, metric="ha_scrape_probe"):
+    prefix = f"/select/{account}/prometheus" if account else ""
+    data = get(host, f"{prefix}/api/v1/query?query={metric}&nocache=1", project)
+    assert data["status"] == "success" and not data.get("isPartial"), (host, data)
+    return data["data"]["result"]
+
+def check_sample(rows):
+    assert len(rows) == 1, rows
+    labels = rows[0]["metric"]
+    assert labels["project_id"] == "default" and labels["scrape_job"] == job, rows
+    assert float(rows[0]["value"][1]) == (72 if drained else 71), rows
+
+def check_node(node):
+    targets = get(agents[node], "/api/v1/targets")["data"]["activeTargets"]
+    expected = [(job, "up")]
+    if not drained:
+        expected.append((blocked_job, "down"))
+    actual = [(t["labels"]["scrape_job"], t["health"]) for t in targets]
+    if node != leader and actual:
+        sys.exit(f"FAIL: standby {node} is also scraping: {actual}")
+    if node == leader:
+        assert sorted(actual) == sorted(expected), (node, actual)
+    host = gateways[node]
+    check_sample(query(host, "default"))
+    items = get(host, "/api/scrape-targets/health", "default")["items"]
+    health = {item["target_id"]: item for item in items}
+    good = health.get(target, {})
+    assert good.get("status") == "up" and good["scrape_job"] == job, (node, items)
+    assert good["last_scrape_at"] and not good.get("last_error"), (node, items)
+    if not drained:
+        denied = health.get(blocked, {})
+        assert denied.get("status") == "down" and denied["last_scrape_at"], (node, items)
+        if node == leader:
+            assert denied.get("last_error") == "outbound target address is blocked by policy", items
+
+deadline = time.monotonic() + 30
+while True:
+    try:
+        if drained:
+            with (work / f"{leader}.log").open() as log:
+                assert any("acquired HA scrape leader lock" in line for line in log), "waiting for leader lock"
+        for node in nodes:
+            check_node(node)
+        check_sample(query(vm, account=42))
+        break
+    except (AssertionError, OSError, http.client.HTTPException) as error:
+        if time.monotonic() >= deadline:
+            sys.exit(f"FAIL: HA scrape did not converge (leader={leader}, drained={drained}): {error}")
+        time.sleep(0.5)
+
+# Do not retry isolation failures. The exporter tried to forge project_id.
+for node in nodes:
+    assert query(gateways[node], "ha-p2") == [], f"{node}: ha-p2 saw default's scrape"
+assert query(vm, account=41) == [], "scrape leaked into VM account 41"
+assert query(vm, account=42, metric="ha_scrape_blocked") == [], "blocked samples reached VM"
+assert not (work / "blocked-hit").exists(), "blocked exporter was contacted"
+assert not (work / "proxy-auth-leak").exists(), "proxy credentials reached exporter"
+
+config = (work / f"replica-{leader}-data/scrape/scrape.yml").read_text()
+proxies = re.findall(r"proxy_url: http://(127\.0\.0\.1:\d+)", config)
+assert len(proxies) == config.count("proxy_basic_auth:") == (1 if drained else 2)
+assert len(set(proxies)) == 1
+proxy = http.client.HTTPConnection(proxies[0], timeout=3)
+try:
+    proxy.request("GET", "http://127.0.0.1:29093/metrics")
+    assert proxy.getresponse().status == 407, "egress proxy accepted anonymous scrape"
+finally:
+    proxy.close()
+PY
+}
+
+check_scrape "$LEADER"
+echo "PASS: leader $LEADER alone scrapes via authenticated proxy, policy blocks canary, health and VM tenant/project isolation verified"
+# The standby allows the canary, so remove it before it can take over.
+curl -fsS --max-time 5 -X DELETE -b "$WORK/cookies" -H "X-CSRF-Token: $CSRF" \
+  -H 'X-LO-Project: default' "http://127.0.0.1:$STANDBY/api/scrape-targets/$BLOCKED_ID" >/dev/null
+vmagent_pid() {
+  agent=$(awk '/vmagent ready pid=/ {sub(/.*pid=/, ""); pid=$0} END {print pid}' "$WORK/$1.log")
+  kill -0 "$agent" || { echo "FAIL: missing replica $1 vmagent" >&2; exit 1; }
+  echo "$agent"
+}
+AGENT_A=$(vmagent_pid a)
+assert_no_takeover_yet
+
 curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $READ_TOKEN" -H "X-LO-Project: $PROJECT_DEFAULT" 'http://127.0.0.1:23101/api/v1/logs/query?query=*' >"$WORK/inflight.status" &
 SLOW=$!
 sleep 1
@@ -1253,8 +1453,35 @@ wait "$SLOW"
   exit 1
 }
 wait "$PID_A"
-PIDS=$(printf '%s' "$PIDS" | sed "s/ $PID_A//")
+forget_pid "$PID_A"
+if kill -0 "$AGENT_A" 2>/dev/null; then
+  echo "FAIL: replica A left vmagent pid=$AGENT_A running" >&2
+  exit 1
+fi
 curl -fsS http://127.0.0.1:23102/readyz >/dev/null
-echo "PASS: replica A became unready, completed in-flight work, exited 0; replica B stayed ready"
+echo "PASS: replica A became unready, completed in-flight work, exited 0 with its vmagent; replica B stayed ready"
+
+# Only A has the delayed select. If B won the election, bring A back as a
+# standby before draining B so both election outcomes exercise a real handoff.
+if [ "$LEADER" = b ]; then
+  start_replica_a
+  wait_ready http://127.0.0.1:23101
+  curl -fsS --max-time 3 http://127.0.0.1:22428/api/v1/targets >"$WORK/restarted-targets.json"
+  "$PY" -I -c 'import json, sys; assert json.load(sys.stdin)["data"]["activeTargets"] == [], "restarted A is scraping"' \
+    <"$WORK/restarted-targets.json"
+  AGENT_B=$(vmagent_pid b)
+  assert_no_takeover_yet
+  kill -TERM "$PID_B"
+  wait "$PID_B"
+  forget_pid "$PID_B"
+  if kill -0 "$AGENT_B" 2>/dev/null; then
+    echo "FAIL: replica B left vmagent pid=$AGENT_B running" >&2
+    exit 1
+  fi
+  echo "PASS: replica A restarted as standby, then leader B and its vmagent exited"
+fi
+: >"$WORK/drained"
+check_scrape "$SUCCESSOR"
+echo "PASS: HA scrape takeover $LEADER -> $SUCCESSOR: standby acquired the leader lock and scraped a fresh sample after drain"
 
 echo "PASS: cluster and S3 multi-replica e2e"
