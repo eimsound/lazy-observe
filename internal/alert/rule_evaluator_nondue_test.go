@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/eimsound/lazy-observe/internal/alert/ownership"
@@ -1161,12 +1162,17 @@ func TestNativeEvaluatorNonDuePicksUpNewEnabledAndHandedOverRulesImmediately(t *
 // Invariant 6: leases of owned-but-not-due rules stay alive across multiple
 // LeaseTTL intervals via renewLeases without re-evaluating or losing epochs.
 func TestNativeEvaluatorIdleLeasesStayAliveViaBatchRenewal(t *testing.T) {
-	ctx := context.Background()
+	synctest.Test(t, testIdleLeaseRenewal)
+}
+
+func testIdleLeaseRenewal(t *testing.T) {
+	ctx := t.Context()
 	store, err := meta.OpenStore(ctx, filepath.Join(t.TempDir(), "meta.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer store.Close()
+	store.SetDatabaseClockForTest(time.Now)
 
 	proj, err := store.CreateProject(ctx, "IdleRenew", "idle-renew")
 	if err != nil {
@@ -1190,24 +1196,49 @@ func TestNativeEvaluatorIdleLeasesStayAliveViaBatchRenewal(t *testing.T) {
 		Store:             store,
 		Query:             query,
 		MemberID:          "idle-renew-member",
-		TickInterval:      25 * time.Millisecond,
+		TickInterval:      7500 * time.Millisecond,
 		MetricsInterval:   10 * time.Minute,
-		HeartbeatInterval: 100 * time.Millisecond,
-		MemberTTL:         2 * time.Second,
-		LeaseTTL:          200 * time.Millisecond,
+		HeartbeatInterval: time.Second,
+		MemberTTL:         20 * time.Second,
+		LeaseTTL:          3 * time.Second,
 	})
+	counted := &countingEvaluatorStore{base: store}
+	eval.store = counted
 	eval.Start()
 	defer eval.Close()
 
-	// Wait for 2.5x LeaseTTL so the lease would expire without batch renewal.
-	time.Sleep(550 * time.Millisecond)
+	// Cross two lease lifetimes before the next evaluation can reacquire the lease.
+	time.Sleep(7 * time.Second)
+	synctest.Wait()
+	active, dbNow, err := store.ActiveAlertRuleLeases(ctx, eval.memberID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(active) != 1 || active[0].RuleID != rule.ID || active[0].Epoch != 1 ||
+		!dbNow.Equal(time.Now()) || !active[0].ExpiresAt.After(dbNow) {
+		t.Fatalf("expected original lease to remain active at %v, got %+v", dbNow, active)
+	}
+
+	// Let the next idle evaluation verify ownership without refreshing the lease.
+	time.Sleep(500 * time.Millisecond)
+	synctest.Wait()
+	if got := counted.renewLeasesCalls.Load(); got < 2 {
+		t.Fatalf("batch renewals=%d want at least 2", got)
+	}
+	if counted.activeLeasesCalls.Load() == 0 || counted.acquireLeaseCalls.Load() != 1 {
+		t.Fatalf(
+			"idle lease checks=%d acquisitions=%d",
+			counted.activeLeasesCalls.Load(),
+			counted.acquireLeaseCalls.Load(),
+		)
+	}
 
 	snap := eval.Snapshot()
 	if got := query.calls.Load(); got != 1 {
 		t.Fatalf("idle rule re-evaluated: calls=%d want 1", got)
 	}
 	if snap.OwnedLeases != 1 || snap.LeaseRenewalsTotal < 2 || snap.LeaseLossesTotal != 0 ||
-		snap.LeaseRenewalFailuresTotal != 0 || snap.LastCycleDuration <= 0 {
+		snap.LeaseRenewalFailuresTotal != 0 {
 		t.Fatalf("unexpected snapshot after idle renewal window: %+v", snap)
 	}
 	eval.mu.Lock()

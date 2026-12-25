@@ -313,7 +313,7 @@ func (g *Gateway) buildScrapeTargetHealth(
 	return response
 }
 
-func classifyScrapeHealthQueryError(err error) string {
+func classifyMetricsQueryError(err error) string {
 	switch {
 	case errors.Is(err, context.Canceled):
 		return "canceled"
@@ -356,7 +356,7 @@ func (g *Gateway) scrapeTargetHealth(c fiber.Ctx) error {
 			"scrape target health query failed",
 			"project", slug,
 			"target_id", id,
-			"reason", classifyScrapeHealthQueryError(err),
+			"reason", classifyMetricsQueryError(err),
 		)
 		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{"error": "scrape target health query failed"})
 	}
@@ -398,7 +398,7 @@ func (g *Gateway) scrapeTargetsHealth(c fiber.Ctx) error {
 			g.logger.Warn(
 				"scrape targets batch health query failed",
 				"project", slug,
-				"reason", classifyScrapeHealthQueryError(err),
+				"reason", classifyMetricsQueryError(err),
 			)
 			return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{"error": "scrape target health query failed"})
 		}
@@ -557,7 +557,8 @@ func (g *Gateway) hosts(c fiber.Ctx) error {
 		})
 	}
 	if err := eg.Wait(); err != nil {
-		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{"error": err.Error()})
+		g.logger.Warn("hosts query failed", "project", slug, "reason", classifyMetricsQueryError(err))
+		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{"error": "hosts query failed"})
 	}
 
 	hosts := map[string]*hostDTO{}
