@@ -1,6 +1,6 @@
 # Issue AI 持久分析实施计划
 
-> 状态：执行中（2026-12-20 重启，对应 `#369`）。Issue AI 仍是可选后续能力，不进入核心可观测性闭环的验收门禁。
+> 状态：B14 本地验证已通过，待 PR 审查与合入（2026-12-25，对应 `#369`）。Issue AI 仍是可选后续能力，不进入核心可观测性闭环的验收门禁。
 
 ## 目标与来源
 
@@ -201,14 +201,29 @@ Wave 8 的三个任务都会动路由表与版本矩阵，按上面的合入顺�
 
 ## 最终验证
 
-- [ ] `mise run fmt-check`、`mise run vet`、`mise run test`、`mise run lint`
-- [ ] `mise run migration-check`、`mise run ent-generate-check`、`mise run test-meta-pg`
-- [ ] `mise run web`、`mise run docs-build`
-- [ ] `mise run e2e`、`mise run e2e-restart`、`mise run e2e-ha`（含外置 Agent）
-- [ ] Issue AI 独立 E2E mise 任务
-- [ ] `mise run helm-lint`、`mise run helm-template-test`、`mise run workflow-check`
-- [ ] 逐条核对规格的用户故事、设置、上下文、持久执行、界面与范围外决策，每条至少有一个公开契约或真实产品断言覆盖
-- [ ] 未修改 `.agents/docs/requirements.md`；没有发布前旧 schema 或旧 API 的兼容层
+- [x] `mise run fmt-check`、`mise run vet`、`mise run test`、`mise run lint`
+- [x] `mise run migration-check`、`mise run ent-generate-check`、`mise run test-meta-pg`
+- [x] `mise run web`、`mise run docs-build`
+- [x] `mise run e2e`、`mise run e2e-restart`、`mise run e2e-ha`（含外置 Agent）
+- [x] `mise run e2e-issue-ai`（独立内嵌 Agent 旅程）
+- [x] `mise run helm-lint`、`mise run helm-template-test`、`mise run workflow-check`
+- [x] 逐条核对规格的用户故事、设置、上下文、持久执行、界面与范围外决策，每条至少有一个公开契约或真实产品断言覆盖
+- [x] 未修改 `.agents/docs/requirements.md`；没有发布前旧 schema 或旧 API 的兼容层
+
+### 规格核对索引
+
+| 用户故事与决策 | 可复核的断言或契约 |
+| --- | --- |
+| 1 重试、设置与模型调用 | `TestAISettingsIssueAnalysisLimits`、`TestAIConnectivityIssuePolicy`、`TestExecutorRequests`、`TestExecutorResults`、`TestExecuteTimeouts`、`TestExecuteBoundedResponses`、`TestPortClassification` 覆盖三协议参数、默认值、超时与上限、错误分类和退避。`TestPortReplayAndRepair` 验证修复消耗预算、逐次热读取和指令隔离。 |
+| 2 历史保留 | `TestAISettingsInheritedHistoryRetention`、`TestIssueAIJobsCleaner` 和 `TestIssueAIJobHistoryDeletionAndCompletionNotices` 验证继承、缩短保留期、跳过待通知任务及保留最近成功投影。 |
+| 3 手工触发与权限 | `TestIssueAIManualAdmission`、`TestIssueAIManualLimits`、`TestIssueAIManualIsolation`、`TestIssueAIEmbeddedE2E` 覆盖审计、限流、跨项目权限、异步 202、幂等冲突、合并与失败刷新。 |
+| 4 读取、上下文与隐私 | `TestIssueAIReadAPI`、`TestIssueAIReadAPIBoundaries`、`TestIssueAIReadAPIUnavailable`、`TestContextOmissionManifestValidation` 验证 REST 读取和异常清单。`TestSnapshot*` 覆盖截止点、索引等待、项目隔离、裁剪、原子提交与重用。`TestExecutorMasksValues`、`TestExecuteErrorRedaction` 和独立 E2E 验证脱敏、思考、原始用量与未知 token。 |
+| 5 全局开关 | `TestIssueAIJobDisableRaceWithCreateLeavesNoActiveJob`、`TestIssueAIJobCancelRunningCancelsAttempt`、`TestIssueAIDisableCASRollback` 与独立 E2E 覆盖并发关闭、回滚、迟到结果与重新开启。 |
+| 6 项目策略 | `TestIssueAIProjectConfig`、`TestIssueAIAutomaticIntake`、`TestIssueAIAutomaticLifecycleRedelivery`、`TestIssueAIJobConcurrentDailyLimit`、`TestIssueAIJobSettlingWindow` 覆盖双开关、生命周期去重、滚动上限和沉降窗口。项目开关只管未来新 Issue 的契约见版本矩阵。 |
+| 7 持久执行 | `TestAgentEmbeddedPublishAndRestart`、`TestIssueAIJobClaimOrderBackoffAndPerAgentCap`、`TestIssueAIJobFenceMatrixAndAllRejectionWarns`、`TestSweeperNoAgents`、`TestAgentPortTakeover` 和 `TestAgentPortBackpressure` 验证重启、领取与租约、无 Agent 清扫、HTTP 接管与结算背压。HA E2E 验证外置进程与跨副本发布。 |
+| 8 Agent 管理 | `TestAIAgentConfig`、`TestAIAgentManagementAndRevocation`、`TestAgentPortIsolation`、`TestAgentPortClientErrors`、`TestIssueAIWaitingForAgent`、`TestIssueAIJobPendingPast24HoursTerminatedNotClaimed` 覆盖拓扑、凭据隔离、协议、心跳与等待期限。 |
+| 9 通知 | `TestIssueAICompletionNotice*`、`TestIssueAIAnalysisIsAttachedToPlatformNotification` 和独立 E2E 覆盖通知开关、自动任务自身摘要、静默与抑制、重放、删除、回归告警与控制台链接。 |
+| 界面与范围边界 | `web/e2e/observability.spec.ts`、`web/e2e/ai-settings.spec.ts`、`web/src/lib/api/ai-contract.test.ts` 验证运行态轮询、终态诊断、结构化控件和权限。核心 E2E 全程关闭 AI。快照类别、六操作端口、非流式调用及只读 DTO 限定证据、调度与输出范围，无工具调用工作流、任务级用量与计费、流事件或旧同步兼容入口。 |
 
 ## 执行日志
 
@@ -265,3 +280,18 @@ Wave 8 的三个任务都会动路由表与版本矩阵，按上面的合入顺�
 | 2026-12-21 | 用户批准 B2 追加 3 轮额度（上限 r8）。已回收 r5 dev worktree `t3-12106473-a3215fb411da0577`（保留本地分支 `slice/b2-issue-ai-executor-r5`），启动 B2 `dev r6`（基于 `3196ed9`，严格限定 `internal/ai/` 现有文件，一次修完 Codex r5 中止前发现的全部 4 项问题并补回归测试与变异体校验，taskId `node:delegated-task:command%3Amcp%3A968e5378-b985-4c88-9db5-031d8e256cba%3Adelegate-task%3Ab2-dev-r6-agy-orch-neon-1`）。B2 复审模型仍待用户确认（不擅自切换）。 |
 | 2026-12-21 | B2 `dev r6`（`7738022`，分支 `slice/b2-issue-ai-executor-r6`，基于 `3196ed9` 单提交，`<rebased-r5>`=`df21c08`）完成。编排方已核对：`3196ed9..HEAD` 恰好 1 个提交、无 AI 署名；仅改 `internal/ai/{client,executor,executor_test,redact}.go` 且 `client.go` 与 r5 逐字节一致；相对 r5 的增量仅 3 个文件（`executor.go`、`executor_test.go`、`redact.go`，`+692/-38`），已审阅 `executor.go`/`redact.go` diff。开发方自报（平台实际运行 `gemini-flash-worker-agy`，待复审核实）：全部 4 项问题已修复（`readBoundedExcerpt` 直接 `r.Read` 循环仅将 `io.EOF` 视作正常结束、`sanitizeAndRedactField` 在 `outbound.SanitizeText` 前后双次脱敏、`trailingPartialSecretStart` 修剪 0 前导字符的残缺 1/2 层 JSON 转义并保留独立 `\\`、`sanitizeAndRedactTransportError` 迭代解包 `*url.Error` 并做指针环检测与 32 层上限）；M1–M4 在 `d90d1ea`（生产代码与 `7738022` 逐字节一致，仅修复 `executor_test.go:8198` 的 `QF1011`）上全部被杀；`golines`、`fmt-check`、`vet`、`lint`（0 issues）、`mise run test`、`-race -count=10 ./internal/ai/...`（`170.598s`）、`arm64` 构建与 `e2e-contract-check` 全部通过。已备齐中性表述的 `review r6` 简报与上下文（保留 dev wt `t3-7d855220-94f7f063cde8786d`），**仍暂停等待用户指定 B2 复审模型**（不擅自切换）。 |
 | 2026-12-24 | 负责人经 `$grill-with-docs` 复审拍板调整范围：① 放弃旧 B2 r1–r6 流式分支（约 1.3 万行）与 DB 轮询 SSE，新 B2 改用纯 `net/http` 基于现有 `internal/ai` 重写 ~1,000 行非流式单次调用执行器（不引入官方 Go SDK），支持非流式思考内容提取与完整文本先脱敏再截断（原文 + URL 编码 + 单层 JSON 转义），Anthropic 未填 `max_tokens` 时默认补 `16384`；② 按 P03 新增 B3b 清理 `issue_ai_attempt_events`、`events_incomplete` 与 `AppendIssueAIAttemptEvents`，并给自动任务增加 +10 秒 `eligible_at`/`context_cutoff_at` 沉降窗口（保留 5 秒可见性等待，手工任务 0 延迟）；③ 保留 ADR 0019 单机内嵌 + HA 外置 Agent 全形态（端口缩为 6 接口），保留 B11 完成通知、B10/B12 诊断与 DeepSeek 模块化字段声明；④ 明确 `automatic_daily_limit` API 范围 `1–10000`、`issue_analysis_max_output_tokens` 可空或 `1024–1000000`；⑤ 沉淀 `P15`（`validated`）并升级 `P14`（`validated`，evidence: 2），清理旧 B2 r6 worktree 与 `slice/b2-issue-ai-executor-r1..r6` 本地分支。 |
+| 2026-12-24 | Wave 0 文档同步 [#499](https://github.com/eimsound/lazy-observe/pull/499) | `d9ea7f8` 统一为非流式请求，确定自动任务 10 秒沉降窗口。 |
+| 2026-12-24 | B2 [#500](https://github.com/eimsound/lazy-observe/pull/500) | `b76b6b0` 实现三协议单次调用、响应解析与完整文本脱敏。 |
+| 2026-12-24 | B3b [#501](https://github.com/eimsound/lazy-observe/pull/501) | `fa095ce` 移除流事件存储与接口，固定自动任务的领取与上下文截止时间。 |
+| 2026-12-24 | B4 [#502](https://github.com/eimsound/lazy-observe/pull/502) | `217ef03` 扩展全局设置、项目策略存储与网关连接测试。 |
+| 2026-12-24 | B5 [#503](https://github.com/eimsound/lazy-observe/pull/503) | `7f13b70` 隔离 Agent 凭据，记录注册与心跳。 |
+| 2026-12-24 | B7 [#504](https://github.com/eimsound/lazy-observe/pull/504) | `ff2cfd3` 实现六操作端口、尝试结算与平台清扫指标。 |
+| 2026-12-24 | B8a [#505](https://github.com/eimsound/lazy-observe/pull/505) | `1eaaba5` 接入内嵌 Agent，全局关闭与取消活动任务原子提交。 |
+| 2026-12-24 | B8b [#506](https://github.com/eimsound/lazy-observe/pull/506) | `10b0995` 新 Issue 进入持久任务，项目自动分析策略持久化。 |
+| 2026-12-24 | B8c [#507](https://github.com/eimsound/lazy-observe/pull/507) | `bc88934` 手工请求改为幂等的异步 202，移除同步路径。 |
+| 2026-12-25 | B10 [#508](https://github.com/eimsound/lazy-observe/pull/508) | `680dd53` 提供任务、尝试、调用与快照的 REST 读取和等待 Agent 状态。 |
+| 2026-12-25 | B9 [#509](https://github.com/eimsound/lazy-observe/pull/509) | `bc8ea33` 接入外置 Agent、HTTP 端口、CLI 与 Helm 部署。 |
+| 2026-12-25 | B11 [#510](https://github.com/eimsound/lazy-observe/pull/510) | `4347e9f` 按保留期清理历史，规划自动分析成功通知。 |
+| 2026-12-25 | B12 [#511](https://github.com/eimsound/lazy-observe/pull/511) | `2d40287` Issue 页展示已发布结论、运行诊断、思考与等待状态。 |
+| 2026-12-25 | B13 [#512](https://github.com/eimsound/lazy-observe/pull/512) | `bdb81f9` 加入类型化 AI 设置、Agent 凭据和项目策略界面。 |
+| 2026-12-25 | B14（基于 `bdb81f9`，PR 待创建与审查） | 核心 `mise run e2e` 全程关闭 AI，`mise run e2e-issue-ai` 和 `mise run e2e-ha` 分别验证内嵌与外置 Agent。完成清单、端口、通知、Web 加固与双语文档。上列门禁、arm64 无 CGO 构建、公开文档零匹配和 `git diff --check` 均通过。首次 lint 的两处 ST1013 已修复并重跑，首次 Web 验证中断后完整重跑通过（416 个单元测试，83 个浏览器用例）。 |

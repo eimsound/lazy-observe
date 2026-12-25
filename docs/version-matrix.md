@@ -94,13 +94,15 @@ Backend SDKs (Go, Node, and Python) default OTLP/HTTP payload compression to `"n
 
 #### Issue AI settings and connectivity
 
+Authenticated users can read `enabled`, `provider` and `model` with `GET /api/ai/status`. Settings responses indicate key presence with `has_api_key`. Administrators can supply `api_key` or send `clear_api_key: true` to remove the key. Send the last read `revision` as `expected_revision` to reject conflicting updates with `409`.
+
 Administrators use `GET /api/ai/settings` and `PUT /api/ai/settings`. PUT preserves omitted fields. Send `null` to clear either nullable limit. The shared `max_tokens` setting remains separate from the Issue AI output limit.
 
 | Field | Default | Accepted values |
 | --- | --- | --- |
 | `issue_analysis_retry_count` | 1 | 0–5 retries |
 | `issue_analysis_context_budget_bytes` | 24576 | 4096–1048576 bytes |
-| `issue_analysis_history_retention_days` | `null` | 1–365 days or `null` to inherit log retention |
+| `issue_analysis_history_retention_days` | `null` | 1–365 days or `null` to inherit `retention.logs` |
 | `issue_analysis_inherited_history_retention_seconds` | `1209600` | Read-only on GET and PUT. Global log retention in seconds |
 | `issue_analysis_max_output_tokens` | `null` | 1024–1000000 tokens or `null` |
 | `issue_analysis_connect_timeout_seconds` | 3 | 1–60 seconds for DNS, TCP and TLS |
@@ -139,6 +141,8 @@ Viewers, members and administrators with project access can read `GET /api/proje
 
 Only administrators can use `PUT /api/projects/:id/ai-config`. Send any combination of `automatic_issue_analysis_enabled`, `automatic_daily_limit` and `notify_on_automatic_analysis` in a JSON object. Omitted fields keep their values. Unknown fields, nulls, incorrect types and out-of-range limits return HTTP 400. The response shows the saved configuration. The metadata database stores the settings across restarts and enforces the limit over a rolling 24 hours. New issues trigger automatic analysis only when both global AI and `automatic_issue_analysis_enabled` are enabled.
 
+Automatic jobs set `eligible_at` and `context_cutoff_at` to 10 seconds after `created_at`. Manual jobs set both to `created_at`. Before the first call the platform waits up to five seconds for index visibility. Retries reuse the same context. Disabling project automation only stops future automatic jobs. Enabling it does not backfill issues. Disabling global AI cancels pending and running jobs. Re-enabling it does not revive them.
+
 #### Issue AI agent credentials and registry
 
 These endpoints require an instance administrator. Session requests that create or revoke tokens also require CSRF protection when enabled.
@@ -165,7 +169,7 @@ Send `Authorization: Bearer loa_…` and the JSON field `protocol_version: "issu
 | `POST /api/ai/agent-port/complete-attempt` | Submit one provider result or error. Replaying returns the original settlement. |
 | `POST /api/ai/agent-port/release` | Return an unstarted job at shutdown. |
 
-Check the operation outcome even on HTTP 200. A version mismatch returns `409 protocol_mismatch` with `retryable: true` and `expected_protocol_version`. On a mismatch, network failure or 5xx (including `503 transient`), the agent retains the same provider response and pauses claims while retrying settlement within its lease. A `400 invalid_request`, `422 rejected`, 401, 403 or stale epoch ends that submission.
+Check the operation outcome even on HTTP 200. A version mismatch returns `409 protocol_mismatch` with `retryable: true` and `expected_protocol_version`. On a mismatch, network failure, response body read failure, HTTP 408, 429 or 5xx (including `503 transient`), the agent retains the same provider response and pauses claims while retrying settlement within its lease. A `400 invalid_request`, `422 rejected`, 401, 403 or stale epoch ends that submission.
 
 `ai.agent.mode` defaults to `auto`, resolving to `external` in HA and `embedded` elsewhere. `ai.agent.concurrency` defaults to 1 (1–64, at most 8 held per instance on SQLite), `ai.agent.lease_duration` to 30s and `ai.agent.lease_renew_interval` to 10s. Run `lazy-observe agent --platform-url https://observe.example.com --token-file /run/secrets/agent`. Tokens come only from files. Non-loopback URLs require HTTPS by default. Connectivity tests originate at the gateway. See the [deployment guide](deployment.md).
 

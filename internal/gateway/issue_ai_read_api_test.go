@@ -383,7 +383,7 @@ func (s materialFaultStore) GetIssueAIContextSnapshot(context.Context, int) (met
 		return meta.IssueAIContextSnapshot{}, false, errors.New("private-store-error")
 	}
 	return meta.IssueAIContextSnapshot{
-		ContextText:      "private-evidence",
+		ContextText: "private-evidence", ContextBytes: len("private-evidence"),
 		OmissionManifest: json.RawMessage(s.manifest),
 	}, true, nil
 }
@@ -406,6 +406,7 @@ func TestIssueAIReadAPIUnavailable(t *testing.T) {
 		unavailable("/context")
 	}
 	for _, raw := range []string{
+		`{"version":1,"digest_algorithm":"sha256","categories":[{"category":"trace_and_logs","reason":"none"}]}`,
 		`{`, `{"version":2,"digest_algorithm":"sha256"}`,
 		`{"version":1,"digest_algorithm":"sha256","categories":[{"category":"unknown","reason":"none"}]}`,
 		`{"version":1,"digest_algorithm":"sha256","categories":[{"category":"trace_and_logs","reason":"unknown"}]}`,
@@ -413,7 +414,8 @@ func TestIssueAIReadAPIUnavailable(t *testing.T) {
 		logs.Reset()
 		f.gw.issueAIJobs = materialFaultStore{f.store, raw}
 		unavailable("/context")
-		if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "manifest") {
+		if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "manifest") ||
+			!strings.Contains(logs.String(), "error=") {
 			t.Fatal(logs.String())
 		}
 	}

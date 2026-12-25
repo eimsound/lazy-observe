@@ -179,6 +179,9 @@ func readAgentToken(path string) (agentapi.WireSecret, error) {
 	if err != nil || len(data) > 4096 {
 		return agentapi.WireSecret{}, errors.New("cannot read agent token or file exceeds 4096 bytes")
 	}
-	token := strings.TrimSuffix(strings.TrimSuffix(string(data), "\r\n"), "\n")
+	token, newline := strings.CutSuffix(string(data), "\n")
+	if newline {
+		token = strings.TrimSuffix(token, "\r")
+	}
 	return agentapi.NewWireSecret(token), nil
 }

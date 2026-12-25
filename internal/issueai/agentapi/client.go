@@ -81,10 +81,13 @@ func post[Response any](ctx context.Context, c *client, op string, body any) (Re
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxHTTPBodyBytes+1))
+	if err != nil || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests {
+		return out, transient()
+	}
 	if resp.StatusCode != http.StatusOK {
 		return out, c.responseError(resp.StatusCode, raw)
 	}
-	if err != nil || len(raw) > MaxHTTPBodyBytes || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) ||
+	if len(raw) > MaxHTTPBodyBytes || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) ||
 		json.Unmarshal(raw, &out) != nil {
 		var zero Response
 		return zero, transient()

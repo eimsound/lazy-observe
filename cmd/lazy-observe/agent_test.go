@@ -32,7 +32,7 @@ func TestAIAgentCLIValidation(t *testing.T) {
 	}
 	check()
 	check("--token", "loa_plaintext")
-	for _, value := range []string{"", "   ", "lou_user", "loa_", "loa_plaintext\nnext", "loa_plaintext\t", "loa_a\x00b"} {
+	for _, value := range []string{"", "   ", "lou_user", "loa_", "loa_plaintext\nnext", "loa_plaintext\n\r\n", "loa_plaintext\n\n", "loa_plaintext\t", "loa_a\x00b"} {
 		if err := os.WriteFile(path, []byte(value), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -104,5 +104,18 @@ func TestAIAgentCLI(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestReadAgentTokenLineEndings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "token")
+	for _, ending := range []string{"", "\n", "\r\n", "\n\r\n", "\r", " "} {
+		if err := os.WriteFile(path, []byte("loa_test"+ending), 0600); err != nil {
+			t.Fatal(err)
+		}
+		token, err := readAgentToken(path)
+		if err != nil || (token.Plaintext() == "loa_test") != (ending == "" || ending == "\n" || ending == "\r\n") {
+			t.Errorf("unexpected trimming for suffix %q", ending)
+		}
 	}
 }

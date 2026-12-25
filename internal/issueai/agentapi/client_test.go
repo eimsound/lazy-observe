@@ -46,6 +46,9 @@ func TestAgentPortClientErrors(t *testing.T) {
 			t.Error(err)
 		}
 		w.Header().Set("Location", "/leak")
+		if req.Limit == 402 {
+			w.Header().Set("Content-Length", "100") // Truncated error body.
+		}
 		w.WriteHeader(req.Limit)
 		if req.Limit == 409 {
 			fmt.Fprint(w, `{"code":"protocol_mismatch","expected_protocol_version":"next","retryable":true}`)
@@ -58,13 +61,18 @@ func TestAgentPortClientErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for status, code := range map[int]PortErrorCode{307: PortErrorRejected, 400: PortErrorInvalidRequest, 401: PortErrorUnauthorized, 403: PortErrorForbidden, 409: PortErrorProtocolMismatch, 422: PortErrorRejected, 502: PortErrorTransient, 200: PortErrorTransient} {
+	for status, code := range map[int]PortErrorCode{
+		200: PortErrorTransient, 307: PortErrorRejected, 400: PortErrorInvalidRequest,
+		401: PortErrorUnauthorized, 402: PortErrorTransient, 403: PortErrorForbidden,
+		408: PortErrorTransient, 409: PortErrorProtocolMismatch, 422: PortErrorRejected,
+		429: PortErrorTransient, 502: PortErrorTransient,
+	} {
 		_, err := client.Claim(t.Context(), ClaimRequest{Limit: status})
 		e, ok := errors.AsType[*PortError](err)
-		if !ok || e.Code != code || e.Retryable != (status == 409 || status == 502 || status == 200) ||
+		if !ok || e.Code != code || e.Retryable != (status == 409 || code == PortErrorTransient) ||
 			status == 409 && e.ExpectedProtocolVersion != "next" ||
 			strings.Contains(err.Error(), secret) {
-			t.Fatal(status, err)
+			t.Error(status, err)
 		}
 	}
 	if redirected.Load() {

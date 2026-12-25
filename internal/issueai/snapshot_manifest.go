@@ -319,12 +319,27 @@ func ValidateContextOmissionManifest(m ContextOmissionManifest) error {
 		clean.DelimitersEscaped, clean.SectionHeadersEscaped, clean.LongFieldsClipped) < 0 {
 		return fmt.Errorf("%w: negative omission manifest count", meta.ErrIssueAIInvalidInput)
 	}
+	if len(m.Categories) == 0 {
+		return fmt.Errorf("%w: empty omission manifest categories", meta.ErrIssueAIInvalidInput)
+	}
+	if m.TotalBytes > m.BudgetBytes || m.TotalBytes-m.OverheadBytes != m.IncludedBytes {
+		return fmt.Errorf("%w: inconsistent omission manifest byte totals", meta.ErrIssueAIInvalidInput)
+	}
+	remaining := m.IncludedBytes
+	seen := make(map[ContextCategory]bool)
 	for i, c := range m.Categories {
+		if seen[c.Category] {
+			return fmt.Errorf("%w: duplicate category at index %d", meta.ErrIssueAIInvalidInput, i)
+		}
+		seen[c.Category] = true
 		if !slices.Contains(AllContextCategories(), c.Category) ||
 			!slices.Contains(AllContextOmissionReasons(), c.Reason) {
 			return fmt.Errorf("%w: unknown category or reason at index %d", meta.ErrIssueAIInvalidInput, i)
 		}
-		for _, source := range c.UnavailableSources {
+		for j, source := range c.UnavailableSources {
+			if slices.Contains(c.UnavailableSources[:j], source) {
+				return fmt.Errorf("%w: duplicate source at category index %d", meta.ErrIssueAIInvalidInput, i)
+			}
 			if !slices.Contains(AllContextSourceNames(), source) {
 				return fmt.Errorf("%w: unknown source at category index %d", meta.ErrIssueAIInvalidInput, i)
 			}
@@ -332,9 +347,13 @@ func ValidateContextOmissionManifest(m ContextOmissionManifest) error {
 		if min(c.CandidateLimit, c.CandidateItems, c.IncludedItems, c.OmittedItems, c.TruncatedItems,
 			c.CandidateBytes, c.IncludedBytes, c.OmittedBytes) < 0 ||
 			c.CandidateItems-c.IncludedItems != c.OmittedItems ||
-			c.CandidateBytes-c.IncludedBytes != c.OmittedBytes || c.TruncatedItems > c.IncludedItems {
+			c.CandidateBytes-c.IncludedBytes != c.OmittedBytes || c.IncludedBytes > remaining || c.TruncatedItems > c.IncludedItems {
 			return fmt.Errorf("%w: inconsistent counts at category index %d", meta.ErrIssueAIInvalidInput, i)
 		}
+		remaining -= c.IncludedBytes
+	}
+	if remaining != 0 {
+		return fmt.Errorf("%w: inconsistent category byte sum", meta.ErrIssueAIInvalidInput)
 	}
 	return nil
 }

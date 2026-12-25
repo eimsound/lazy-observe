@@ -507,3 +507,26 @@ func TestIssueAICompletionNoticeRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestIssueAICompletionNoticeConcurrentDeletion(t *testing.T) {
+	for _, channels := range [][]string{nil, {"webhook"}} {
+		f := newNoticeFixture(t, true, channels...)
+		f.publish(true)
+		// Simulate deletion after planning, just before either mark operation.
+		f.exec(`CREATE TRIGGER disappear BEFORE UPDATE OF completion_notice_state ON issue_ai_jobs
+			BEGIN DELETE FROM issues WHERE id = OLD.issue_id; SELECT RAISE(IGNORE); END`)
+		if err := f.ProcessPendingIssueAICompletionNotices(t.Context(), f); err != nil || len(f.outcomes) != 0 {
+			t.Fatalf("channels=%v outcomes=%v err=%v", channels, f.outcomes, err)
+		}
+		f.rows(len(channels))
+	}
+}
+
+func TestCustomRuleNamedIssueAIAnalysisKeepsLabels(t *testing.T) {
+	view := buildNotificationView(Notification{Rule: issueAIAnalysisKind, Alerts: []Alert{{
+		Labels: map[string]string{"region": "west"}, Annotations: map[string]string{"ai_summary": "text"},
+	}}})
+	if !strings.Contains(strings.Join(view.Lines, " "), "west") {
+		t.Fatal(view)
+	}
+}

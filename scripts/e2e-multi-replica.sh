@@ -1163,7 +1163,7 @@ if timeout 5 "$BINARY" agent --platform-url http://example.com --token-file "$WO
   echo "FAIL: agent accepted remote HTTP" >&2
   exit 1
 fi
-rg -q 'requires HTTPS' "$WORK/insecure.log"
+grep -q 'requires HTTPS' "$WORK/insecure.log"
 ai_api -X POST "$AI_A/api/ai/agent-tokens" -d '{"name":"ha-agent"}' |
   "$PY" -c 'import json,sys; v=json.load(sys.stdin)["value"]; assert v.startswith("loa_"); print(v)' >"$WORK/agent.token"
 "$BINARY" agent --platform-url "$AI_A" --token-file "$WORK/agent.token" \

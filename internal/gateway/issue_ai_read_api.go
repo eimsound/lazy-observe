@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"fmt"
+
 	"github.com/eimsound/lazy-observe/internal/issueai"
 	"github.com/eimsound/lazy-observe/internal/meta"
 	"github.com/gofiber/fiber/v3"
@@ -103,8 +105,11 @@ func (g *Gateway) getIssueAIContext(c fiber.Ctx) error {
 	if err == nil {
 		err = issueai.ValidateContextOmissionManifest(manifest)
 	}
+	if err == nil && manifest.TotalBytes != snapshot.ContextBytes {
+		err = fmt.Errorf("manifest total %d differs from snapshot size %d", manifest.TotalBytes, snapshot.ContextBytes)
+	}
 	if err != nil {
-		g.logger.Warn("invalid issue AI omission manifest", "job_id", job.ID)
+		g.logger.Warn("invalid issue AI omission manifest", "job_id", job.ID, "error", err)
 		return issueAIUnavailable(c)
 	}
 	return c.JSON(fiber.Map{
