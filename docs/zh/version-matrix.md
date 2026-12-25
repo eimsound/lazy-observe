@@ -271,7 +271,7 @@ SDK 运行时下限属于对外兼容面，变更需与 SDK 代码在同一个 P
 | SDK | 运行时要求 | 依据 |
 | --- | --- | --- |
 | Go SDK（`github.com/eimsound/lazy-observe/sdk/go`） | Go `>=1.26.0`（`sdk/go/go.mod` 中的 `go` 指令） | 与 Go 模块声明及 OpenTelemetry Go / Fiber v3 依赖一致；仓库开发与 CI 工具链为 Go 1.27.5 |
-| Node SDK（`@lazy-observe/node`） | Node.js `>=22.15`（`package.json` 的 `engines.node`） | OpenTelemetry JS 3.x / OTLP exporter 0.302.x 的 `engines.node` 均为 `>=22.15.0`；仓库开发与 CI 工具链为 Node 26.15.0 |
+| Node SDK（`@lazy-observe/node`） | Node.js `>=22.15`（`package.json` 的 `engines.node`） | OpenTelemetry JS 3.x / OTLP exporter 0.302.x 的 `engines.node` 均为 `>=22.15.0`；仓库开发与 CI 工具链为 Node 26.15.1 |
 | 浏览器打包插件（`@lazy-observe/bundler-plugin`） | Node.js `>=22.15`（`package.json` 的 `engines.node`） | 构建期 Vite 插件与 `lazy-observe-sourcemaps` CLI 对齐仓库 Node.js 运行时基线（`>=22.15`） |
 | Python SDK（`lazy-observe`） | Python `>=3.9`（`pyproject.toml` 的 `requires-python`） | 与包声明及 OpenTelemetry Python / `httpx` 依赖一致（实验性持续剖析需 Linux 无 GIL 的 free-threaded CPython `>=3.15t`） |
 

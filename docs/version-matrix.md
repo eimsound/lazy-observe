@@ -271,7 +271,7 @@ Minimum SDK runtimes are part of the compatibility contract. Update this section
 | SDK | Runtime requirement | Rationale |
 | --- | --- | --- |
 | Go SDK (`github.com/eimsound/lazy-observe/sdk/go`) | Go `>=1.26.0` (`go` directive in `sdk/go/go.mod`) | Matches the Go module directive and OpenTelemetry Go / Fiber v3 dependencies; the repository dev and CI toolchain runs Go 1.27.5 |
-| Node SDK (`@lazy-observe/node`) | Node.js `>=22.15` (`engines.node` in `package.json`) | Both OpenTelemetry JS 3.x and OTLP exporter 0.302.x specify `engines.node >=22.15.0`; the repository dev and CI toolchain runs Node 26.15.0 |
+| Node SDK (`@lazy-observe/node`) | Node.js `>=22.15` (`engines.node` in `package.json`) | Both OpenTelemetry JS 3.x and OTLP exporter 0.302.x specify `engines.node >=22.15.0`; the repository dev and CI toolchain runs Node 26.15.1 |
 | Browser bundler plugin (`@lazy-observe/bundler-plugin`) | Node.js `>=22.15` (`engines.node` in `package.json`) | Build-time Vite plugin and `lazy-observe-sourcemaps` CLI align with the repository Node.js runtime baseline (`>=22.15`) |
 | Python SDK (`lazy-observe`) | Python `>=3.9` (`requires-python` in `pyproject.toml`) | Matches the package `requires-python` declaration and OpenTelemetry Python / `httpx` dependencies (experimental continuous profiling requires Linux free-threaded CPython `>=3.15t`) |
 
