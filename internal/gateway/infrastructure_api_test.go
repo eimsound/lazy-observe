@@ -1603,7 +1603,7 @@ func TestScrapeTargetDisabledHealthSingleVsBatchWithStoppedProxy(t *testing.T) {
 	}
 }
 
-func TestScrapeTargetHealth502StaticErrorSummaryAndSanitization(t *testing.T) {
+func TestHostsAndScrapeTargetHealth502StaticErrorSummaryAndSanitization(t *testing.T) {
 	ctx := context.Background()
 	store := testStore(t)
 	if _, err := store.CreateProject(ctx, "Default", "default"); err != nil {
@@ -1641,7 +1641,7 @@ func TestScrapeTargetHealth502StaticErrorSummaryAndSanitization(t *testing.T) {
 	}))
 	defer bearerErrorTypeServer.Close()
 
-	const wantBody = `{"error":"scrape target health query failed"}`
+	const scrapeBody = `{"error":"scrape target health query failed"}`
 	forbidden := []string{
 		closedAddr,
 		"user:pass",
@@ -1658,6 +1658,9 @@ func TestScrapeTargetHealth502StaticErrorSummaryAndSanitization(t *testing.T) {
 		"8428",
 		"Bearer",
 		"dummy_token",
+		"upstream details",
+		"resultType",
+		"errorType",
 		"http://",
 		"127.0.0.1",
 		"connection refused",
@@ -1668,7 +1671,7 @@ func TestScrapeTargetHealth502StaticErrorSummaryAndSanitization(t *testing.T) {
 		name string
 		url  string
 	}{
-		{"closed port", "http://" + closedAddr},
+		{"closed port with credentials", "http://user:pass@" + closedAddr},
 		{"credential URL in resultType", badResultTypeServer.URL},
 		{"bearer token in errorType", bearerErrorTypeServer.URL},
 	} {
@@ -1685,18 +1688,27 @@ func TestScrapeTargetHealth502StaticErrorSummaryAndSanitization(t *testing.T) {
 			for _, ep := range []struct {
 				name       string
 				path       string
+				wantBody   string
 				wantLogMsg string
 				wantTarget bool
 			}{
 				{
+					name:       "hosts",
+					path:       "/api/hosts",
+					wantBody:   `{"error":"hosts query failed"}`,
+					wantLogMsg: "hosts query failed",
+				},
+				{
 					name:       "single",
 					path:       fmt.Sprintf("/api/scrape-targets/%d/health", target.ID),
+					wantBody:   scrapeBody,
 					wantLogMsg: "scrape target health query failed",
 					wantTarget: true,
 				},
 				{
 					name:       "batch",
 					path:       "/api/scrape-targets/health",
+					wantBody:   scrapeBody,
 					wantLogMsg: "scrape targets batch health query failed",
 					wantTarget: false,
 				},
@@ -1713,8 +1725,8 @@ func TestScrapeTargetHealth502StaticErrorSummaryAndSanitization(t *testing.T) {
 				if resp.StatusCode != http.StatusBadGateway {
 					t.Fatalf("%s: status=%d want=502 body=%s", ep.name, resp.StatusCode, raw)
 				}
-				if got := strings.TrimSpace(string(raw)); got != wantBody {
-					t.Fatalf("%s: body=%s want=%s", ep.name, got, wantBody)
+				if got := strings.TrimSpace(string(raw)); got != ep.wantBody {
+					t.Fatalf("%s: body=%s want=%s", ep.name, got, ep.wantBody)
 				}
 				for _, secret := range forbidden {
 					if strings.Contains(string(raw), secret) {
@@ -1746,7 +1758,7 @@ func TestScrapeTargetHealth502StaticErrorSummaryAndSanitization(t *testing.T) {
 	}
 }
 
-func TestClassifyScrapeHealthQueryError(t *testing.T) {
+func TestClassifyMetricsQueryError(t *testing.T) {
 	tests := []struct {
 		name string
 		err  error
@@ -1782,8 +1794,8 @@ func TestClassifyScrapeHealthQueryError(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := classifyScrapeHealthQueryError(tc.err); got != tc.want {
-				t.Fatalf("classifyScrapeHealthQueryError(%v) = %q, want %q", tc.err, got, tc.want)
+			if got := classifyMetricsQueryError(tc.err); got != tc.want {
+				t.Fatalf("classifyMetricsQueryError(%v) = %q, want %q", tc.err, got, tc.want)
 			}
 		})
 	}
