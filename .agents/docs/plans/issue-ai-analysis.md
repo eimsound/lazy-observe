@@ -1,6 +1,6 @@
 # Issue AI 持久分析实施计划
 
-> 状态：B14 本地验证已通过，待 PR 审查与合入（2026-12-25，对应 `#369`）。Issue AI 仍是可选后续能力，不进入核心可观测性闭环的验收门禁。
+> 状态：已完成（PR [#513](https://github.com/eimsound/lazy-observe/pull/513) 已合入，`#369` 已于 2026-12-25 关闭）。Issue AI 仍是可选后续能力，不进入核心可观测性闭环的验收门禁。
 
 ## 目标与来源
 
@@ -156,7 +156,7 @@ FR4 的二级分解（都只属于 DP4）：
 
 ## Wave/Task DAG
 
-每个任务一条分支、一个提交、一个 PR；`dev` 与 `review` 的协议同 [体检报告遗留项修复计划](audit-followups.md)「执行协议」。合入 `main` 的每一步都必须保持现有行为可用，直到 B8b、B8c 两步切换。
+每个任务一条分支、一个提交、一个 PR；`dev` 与 `review` 均使用全新独立子线程与 worktree，经独立复审通过后走 PR 与 CI 合入 `main`。合入 `main` 的每一步都必须保持现有行为可用，直到 B8b、B8c 两步切换。
 
 | Wave | 任务 | 交付 | 依赖 |
 | --- | --- | --- | --- |
@@ -294,4 +294,4 @@ Wave 8 的三个任务都会动路由表与版本矩阵，按上面的合入顺�
 | 2026-12-25 | B11 [#510](https://github.com/eimsound/lazy-observe/pull/510) | `4347e9f` 按保留期清理历史，规划自动分析成功通知。 |
 | 2026-12-25 | B12 [#511](https://github.com/eimsound/lazy-observe/pull/511) | `2d40287` Issue 页展示已发布结论、运行诊断、思考与等待状态。 |
 | 2026-12-25 | B13 [#512](https://github.com/eimsound/lazy-observe/pull/512) | `bdb81f9` 加入类型化 AI 设置、Agent 凭据和项目策略界面。 |
-| 2026-12-25 | B14（基于 `bdb81f9`，PR 待创建与审查） | 核心 `mise run e2e` 全程关闭 AI，`mise run e2e-issue-ai` 和 `mise run e2e-ha` 分别验证内嵌与外置 Agent。完成清单、端口、通知、Web 加固与双语文档。上列门禁、arm64 无 CGO 构建、公开文档零匹配和 `git diff --check` 均通过。首次 lint 的两处 ST1013 已修复并重跑，首次 Web 验证中断后完整重跑通过（416 个单元测试，83 个浏览器用例）。 |
+| 2026-12-25 | B14 [#513](https://github.com/eimsound/lazy-observe/pull/513) | `9ce00a7` 已合入 `main`，`#369` 已关闭。核心 `mise run e2e` 全程关闭 AI，`mise run e2e-issue-ai` 和 `mise run e2e-ha` 分别验证内嵌与外置 Agent。完成清单、端口、通知、Web 加固与双语文档。上列门禁、arm64 无 CGO 构建、公开文档零匹配和 `git diff --check` 均通过。 |
