@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "known_methods": [
     "CONNECT",
     "DELETE",
@@ -15,7 +15,9 @@
     "http_route": "http.route",
     "http_method": "http.request.method",
     "http_method_original": "http.request.method_original",
-    "http_status_code": "http.response.status_code"
+    "http_status_code": "http.response.status_code",
+    "url_scheme": "url.scheme",
+    "error_type": "error.type"
   },
   "metrics": {
     "duration": "http.server.request.duration",
@@ -25,6 +27,72 @@
       "http.server.active_requests"
     ]
   },
+  "metric_cases": [
+    {
+      "name": "spoofed_https",
+      "trust_proxy": false,
+      "path": "/",
+      "status": 200,
+      "url_scheme": "http",
+      "error_type": null,
+      "forwarded_proto": "https"
+    },
+    {
+      "name": "invalid_forwarded_scheme",
+      "trust_proxy": true,
+      "path": "/",
+      "status": 200,
+      "url_scheme": "http",
+      "error_type": null,
+      "forwarded_proto": "custom-42"
+    },
+    {
+      "name": "redirect",
+      "trust_proxy": true,
+      "path": "/",
+      "status": 302,
+      "url_scheme": "https",
+      "error_type": null,
+      "forwarded_proto": "https"
+    },
+    {
+      "name": "client_error",
+      "trust_proxy": false,
+      "path": "/",
+      "status": 400,
+      "url_scheme": "http",
+      "error_type": null,
+      "forwarded_proto": "https"
+    },
+    {
+      "name": "unmatched",
+      "trust_proxy": true,
+      "path": "/missing/42",
+      "status": 404,
+      "url_scheme": "https",
+      "error_type": null,
+      "forwarded_proto": "https"
+    },
+    {
+      "name": "unavailable",
+      "trust_proxy": true,
+      "path": "/",
+      "status": 503,
+      "url_scheme": "https",
+      "error_type": "503",
+      "forwarded_proto": "https"
+    },
+    {
+      "name": "unhandled",
+      "trust_proxy": false,
+      "path": "/",
+      "raise": true,
+      "status": 500,
+      "url_scheme": "http",
+      "error_type": "500",
+      "forwarded_proto": "https"
+    }
+  ],
   "cases": [
     {
       "name": "matched_root",

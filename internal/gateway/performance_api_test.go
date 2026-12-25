@@ -57,6 +57,18 @@ func TestPerformanceEndpointsUsesHistogramMetricsAndPreservesContract(t *testing
 			t.Errorf("path=%q", r.URL.Path)
 		}
 
+		// HTTP/HTTPS and different 5xx codes can split one route into multiple
+		// series. Combine rates before computing quantiles or the error ratio.
+		const endpoint = `service\.name, http\.request\.method, http\.route`
+		group := endpoint
+		if strings.Contains(expression, "histogram_quantiles") {
+			group = "le, " + endpoint
+		}
+		if strings.Count(expression, "sum by ("+group+") (rate(") != strings.Count(expression, "rate(") ||
+			!strings.Contains(expression, "rate(") {
+			t.Errorf("expected every rate grouped by %s: %q", group, expression)
+		}
+
 		var result []map[string]any
 		switch {
 		case strings.Contains(expression, "histogram_quantiles"):

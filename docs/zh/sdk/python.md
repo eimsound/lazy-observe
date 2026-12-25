@@ -81,6 +81,7 @@ lo.shutdown(timeout=10.0)
 
 - 提取 W3C `traceparent` 并创建 SERVER Span，记录 `url.path`、`http.request.method`、`url.scheme`、`server.address` 和协议版本。
 - 记录 `http.server.request.duration` 和 `http.server.active_requests` 指标。
+- 两项 HTTP 指标沿用服务端 Span 的 `url.scheme`（`http` 或 `https`）。活跃请求计数增减时使用同一组方法和协议属性。对于 5xx 响应，耗时直方图和 Span 将 `error.type` 设为状态码字符串（如 `"503"`），2xx、3xx 和 4xx 响应则省略该属性。 Django 通过 `request.is_secure()` 判断协议。仅当可信代理会清除客户端传入的同名请求头并自行设置该头时，才配置 `SECURE_PROXY_SSL_HEADER`。
 - 在 `process_exception` 中捕获未处理的视图异常，以 `exc_info` 记录日志并将异常入队为平台错误事件以聚合 Issue，随后返回 `None`，保持 Django 原生 500 流程（`got_request_exception`、`DEBUG` 错误页、自定义 `handler500`）不变；在非 Django 环境的直接中间件调用中，设置 `config.re_raise_on_500 = True` 会重新抛出异常而不是返回 HTTP 500。
 - 遵循 OpenTelemetry HTTP 语义约定处理 `http.route`、`http.request.method` 与 Span 命名：命中路由时附加低基数的 `http.route`（路由解析结果，根路由为 `"/"`）并将 Span 名称更新为 `<METHOD> <route>`；未匹配路由时不在 Span、指标和错误事件标签（含 DRF 5xx 上报）上设置 `http.route`，Span 名称保持低基数的 `<METHOD>`（取代此前的 `"unmatched"` 占位符；如有既有仪表盘或告警规则匹配 `"unmatched"`，请改为按 `http.route=""` 筛选）。HTTP 方法对照标准集合（`CONNECT`、`DELETE`、`GET`、`HEAD`、`OPTIONS`、`PATCH`、`POST`、`PUT`、`TRACE`）规范化：未知方法在 Span、指标和错误事件标签（含 DRF 5xx 上报）上统一记为 `http.request.method="_OTHER"`，仅在 Span 上记录 `http.request.method_original`，并将 Span 名称的方法段设为 `"HTTP"`（`HTTP` 或 `HTTP <route>`）。始终附加 `http.response.status_code`。
 

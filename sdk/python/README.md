@@ -77,6 +77,8 @@ degraded instance.
 | `profiling=True` (experimental, opt-in CPU profiling with `type=cpu` on Linux with free-threaded CPython 3.15+ and the GIL disabled; see below) | pprof CPU, heap, and goroutine profiling |
 | `lo.shutdown()` and `lo.diagnostics().dropped_telemetry` (drains bounded queues, flushes OTel, returns first failure) | `lo.Shutdown(ctx)` and `lo.Diagnostics().DroppedTelemetry` |
 
+Both HTTP metrics use the server span’s `url.scheme` (`http` or `https`). The active counter uses the same method and scheme at request start and finish. For 5xx responses, the duration histogram and span set `error.type` to the status code string (for example, `"503"`). They omit it for 2xx, 3xx and 4xx responses. Django determines the scheme with `request.is_secure()`. Set `SECURE_PROXY_SSL_HEADER` only if your trusted proxy strips incoming copies of that header and sets it itself.
+
 All signals are opt-in switches (`metrics`, `logs`, and `traces` follow the Go
 matrix: all three false means all enabled). Optional `compression` (`""`,
 `"none"`, or `"gzip"`, default `"none"`) controls OTLP/HTTP payload compression

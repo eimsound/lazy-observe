@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 
@@ -81,9 +82,10 @@ func (c *Client) FiberWithOptions(opts FiberOptions) fiber.Handler {
 			path = strings.Clone(opts.RedactPath(path))
 		}
 		parent := c.propagator.Extract(fc.Context(), fiberHeaderCarrier{ctx: fc})
+		methodAttr := attribute.String("http.request.method", method)
+		schemeAttr := attribute.String("url.scheme", requestScheme(fc))
 		spanAttrs := []attribute.KeyValue{
-			attribute.String("http.request.method", method),
-			attribute.String("url.scheme", requestScheme(fc)),
+			methodAttr, schemeAttr,
 			attribute.String("url.path", path),
 			attribute.String("server.address", strings.Clone(fc.Hostname())),
 			attribute.String(
@@ -99,8 +101,9 @@ func (c *Client) FiberWithOptions(opts FiberOptions) fiber.Handler {
 			trace.WithAttributes(spanAttrs...),
 		)
 		fc.SetContext(ctx)
-		activeAttrs := metric.WithAttributes(attribute.String("http.request.method", method))
+		activeAttrs := metric.WithAttributes(methodAttr, schemeAttr)
 		active.Add(ctx, 1, activeAttrs)
+		defer active.Add(ctx, -1, activeAttrs)
 
 		defer func() {
 			route := ""
@@ -177,26 +180,24 @@ func (c *Client) FiberWithOptions(opts FiberOptions) fiber.Handler {
 					url:       fiberRequestURL(fc, path),
 				})
 			}
-			finalSpanAttrs := []attribute.KeyValue{
+			durationAttrs := []attribute.KeyValue{
+				methodAttr, schemeAttr,
 				attribute.Int("http.response.status_code", status),
 			}
-			durationAttrs := []attribute.KeyValue{
-				attribute.String("http.request.method", method),
-				attribute.Int("http.response.status_code", status),
+			if status >= http.StatusInternalServerError && status < 600 {
+				durationAttrs = append(durationAttrs, attribute.String("error.type", strconv.Itoa(status)))
 			}
 			if route != "" {
 				span.SetName(spanMethod + " " + route)
-				finalSpanAttrs = append(finalSpanAttrs, attribute.String("http.route", route))
 				durationAttrs = append(durationAttrs, attribute.String("http.route", route))
 			} else {
 				span.SetName(spanMethod)
 			}
-			span.SetAttributes(finalSpanAttrs...)
+			span.SetAttributes(durationAttrs...)
 			if status >= http.StatusInternalServerError && spanErrDesc == "" {
 				span.SetStatus(codes.Error, http.StatusText(status))
 			}
 			duration.Record(ctx, time.Since(start).Seconds(), metric.WithAttributes(durationAttrs...))
-			active.Add(ctx, -1, activeAttrs)
 			span.End()
 			if panicked && opts.RepanicOnPanic {
 				panic(repanicValue)

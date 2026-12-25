@@ -13,6 +13,7 @@ import sys
 import types
 from pathlib import Path
 
+import pytest
 from django.http import JsonResponse
 from django.test import AsyncClient, Client as DjangoTestClient, RequestFactory, override_settings
 from django.urls import include, path
@@ -115,6 +116,69 @@ def _collect_duration_points(reader: InMemoryMetricReader) -> tuple[set[str], li
                     for pt in metric.data.data_points:
                         points.append({"attrs": dict(pt.attributes), "count": pt.count})
     return metric_names, points
+
+
+@pytest.mark.parametrize("case", CONTRACT["metric_cases"], ids=lambda case: case["name"])
+@pytest.mark.parametrize("is_async", [False, True], ids=["wsgi", "asgi"])
+def test_django_shared_http_metrics(client, case, is_async):
+    assert CONTRACT["version"] == 3
+    reader = InMemoryMetricReader()
+    client.meter_provider = MeterProvider(metric_readers=[reader])
+    lazy_observe._set_active(client)
+
+    def view(request):
+        if case.get("raise"):
+            raise RuntimeError("dynamic failure /orders/42")
+        return JsonResponse({}, status=case["status"])
+
+    async def async_view(request):
+        return view(request)
+
+    async def fetch():
+        return await AsyncClient(raise_request_exception=False).get(
+            case["path"], headers={"X-Forwarded-Proto": case["forwarded_proto"]}
+        )
+
+    urlconf = types.ModuleType("tests._metric_urls")
+    urlconf.urlpatterns = [path("", async_view if is_async else view)]
+    try:
+        with override_settings(
+            ROOT_URLCONF=urlconf,
+            MIDDLEWARE=["lazy_observe.DjangoMiddleware"],
+            SECURE_PROXY_SSL_HEADER=("HTTP_X_FORWARDED_PROTO", "https") if case["trust_proxy"] else None,
+        ):
+            if is_async:
+                response = asyncio.run(fetch())
+            else:
+                response = DjangoTestClient(raise_request_exception=False).get(
+                    case["path"], HTTP_X_FORWARDED_PROTO=case["forwarded_proto"]
+                )
+            assert response.status_code == case["status"]
+    finally:
+        lazy_observe._set_active(None)
+
+    keys = CONTRACT["attributes"]
+    active = {keys["http_method"]: "GET", keys["url_scheme"]: case["url_scheme"]}
+    duration = {**active, keys["http_status_code"]: case["status"]}
+    if case["path"] == "/":
+        duration[keys["http_route"]] = "/"
+    if case["error_type"] is not None:
+        duration[keys["error_type"]] = case["error_type"]
+    points = {
+        metric.name: metric.data.data_points
+        for resource in reader.get_metrics_data().resource_metrics
+        for scope in resource.scope_metrics
+        for metric in scope.metrics
+    }
+    (counter,) = points[CONTRACT["metrics"]["active_requests"]]
+    (histogram,) = points[CONTRACT["metrics"]["duration"]]
+    assert counter.attributes == active
+    assert counter.value == 0
+    assert histogram.attributes == duration
+    assert histogram.count == 1
+    (span,) = client._test_span_exporter.get_finished_spans()
+    assert span.attributes[keys["url_scheme"]] == case["url_scheme"]
+    assert span.attributes.get(keys["error_type"]) == case["error_type"]
 
 
 def test_django_wsgi_shared_http_route_contract(client):
