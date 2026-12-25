@@ -1141,7 +1141,6 @@ func TestSnapshotCutoffExcludesPostCutoffEvidenceAndRemainsStableLater(t *testin
 			LastSeen:    postTime,
 			LastEventID: postEv.EventID,
 			AcceptedAt:  postTime,
-			AppliedAt:   postTime,
 		}}); err != nil {
 			t.Fatalf("mutate live issue post-cutoff: %v", err)
 		}
@@ -1150,7 +1149,6 @@ func TestSnapshotCutoffExcludesPostCutoffEvidenceAndRemainsStableLater(t *testin
 			proj.ID,
 			issueRow.ID,
 			"resolved",
-			postTime,
 		); err != nil {
 			t.Fatalf("SetIssueStatus: %v", err)
 		}
@@ -1294,7 +1292,6 @@ func TestSnapshotCutoffExcludesPostCutoffEvidenceAndRemainsStableLater(t *testin
 			LastSeen:    laterTime,
 			LastEventID: "ev-LATER-POST-CUTOFF",
 			AcceptedAt:  laterTime,
-			AppliedAt:   laterTime,
 		}}); err != nil {
 			t.Fatalf("mutate live issue later: %v", err)
 		}

@@ -100,8 +100,7 @@ type InboxEntry struct {
 	CanonicalDigest string
 	Payload         []byte
 	PayloadBytes    int64
-	OccurredAt      time.Time
-	AcceptedAt      time.Time
+	OccurredAt      time.Time // Client timestamp, clamped by the store against database acceptance time.
 }
 
 type InboxCapacity struct {
@@ -188,7 +187,7 @@ type InboxStore interface {
 	ReleaseErrorEvent(context.Context, int64, string, int64) error
 	TerminalErrorEvent(context.Context, int64, string, int64, time.Time, int, string) error
 	ErrorInboxSummary(context.Context) (InboxSummary, error)
-	OldestActiveErrorAcceptedAt(context.Context) (*time.Time, error)
+	OldestActiveErrorAge(context.Context) (time.Duration, error)
 	ErrorInboxDiagnostics(context.Context, int) (InboxDiagnostics, error)
 }
 
@@ -406,7 +405,7 @@ func NewInbox(store InboxStore, writer EventWriter, options InboxOptions) (*Inbo
 		owner: owner,
 		ctx:   ctx, cancel: cancel, wake: make(chan struct{}, workers), done: make(chan struct{}),
 	}
-	metrics, err := newInboxMetrics(options.MeterProvider, store, options.Now)
+	metrics, err := newInboxMetrics(options.MeterProvider, store)
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("initialize error Inbox metrics: %w", err)
@@ -451,7 +450,6 @@ func (i *Inbox) Accept(ctx context.Context, project Project, events []AcceptedEv
 	if project.ID <= 0 || project.Slug == "" || len(events) == 0 {
 		return fmt.Errorf("%w: project and at least one event are required", ErrInvalid)
 	}
-	acceptedAt := i.now().UTC()
 	entries := make([]InboxEntry, 0, len(events))
 	for _, input := range events {
 		if input.Event.EventID == "" || input.Event.Timestamp.IsZero() {
@@ -465,7 +463,7 @@ func (i *Inbox) Accept(ctx context.Context, project Project, events []AcceptedEv
 		entries = append(entries, InboxEntry{
 			ProjectID: project.ID, EventID: input.Event.EventID, Release: input.Event.Release,
 			CanonicalDigest: hex.EncodeToString(digest[:]), Payload: payload, PayloadBytes: int64(len(payload)),
-			OccurredAt: ClampOccurredAt(input.Event.Timestamp, acceptedAt), AcceptedAt: acceptedAt,
+			OccurredAt: input.Event.Timestamp.UTC(),
 		})
 	}
 	if err := i.store.AcceptErrorEvents(ctx, entries, i.capacity); err != nil {
@@ -947,14 +945,12 @@ func (i *Inbox) completeBatch(workerOwner string, written []preparedInboxItem) {
 		appliedAt := i.now().UTC()
 		completions := make([]ErrorCompletion, len(written))
 		for idx, entry := range written {
-			delta := entry.delta
-			delta.AppliedAt = appliedAt
 			completions[idx] = ErrorCompletion{
 				ID:          entry.item.ID,
 				EventID:     entry.item.EventID,
 				ClaimEpoch:  entry.item.ClaimEpoch,
 				Attempts:    entry.item.Attempts,
-				Delta:       delta,
+				Delta:       entry.delta,
 				ProcessedAt: appliedAt,
 			}
 		}
@@ -991,15 +987,13 @@ func (i *Inbox) completeBatch(workerOwner string, written []preparedInboxItem) {
 	allChanges := make([]IssueChange, 0)
 	occurrences := make([]ErrorOccurrence, 0, len(written))
 	for _, entry := range written {
-		delta := entry.delta
-		delta.AppliedAt = i.now().UTC()
 		changes, err := i.store.CompleteErrorEvent(
 			completeCtx,
 			entry.item.ID,
 			workerOwner,
 			entry.item.ClaimEpoch,
-			delta,
-			delta.AppliedAt,
+			entry.delta,
+			i.now().UTC(),
 		)
 		if err != nil {
 			if errors.Is(err, ErrClaimLost) {

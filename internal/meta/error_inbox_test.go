@@ -35,7 +35,7 @@ func TestErrorInboxCapacityIsAtomicAcrossDialects(t *testing.T) {
 				errorsFound <- store.AcceptErrorEvents(ctx, []errortrack.InboxEntry{{
 					ProjectID: project.ID, EventID: fmt.Sprintf("capacity-%d", index),
 					CanonicalDigest: fmt.Sprintf("digest-%d", index), Payload: payload,
-					PayloadBytes: int64(len(payload)), OccurredAt: now, AcceptedAt: now,
+					PayloadBytes: int64(len(payload)), OccurredAt: now,
 				}}, capacity)
 			}(index)
 		}
@@ -84,6 +84,8 @@ func testErrorInboxCompletionReceiptIsAtomicAndDurable(t *testing.T, store *Stor
 		t.Fatal(err)
 	}
 	acceptedAt := time.Now().UTC().Truncate(time.Millisecond)
+	store.SetDatabaseClockForTest(func() time.Time { return acceptedAt })
+	t.Cleanup(func() { store.SetDatabaseClockForTest(nil) })
 	occurredAt := acceptedAt.Add(-time.Minute)
 	if err := store.UpsertSourceMapArtifact(
 		ctx,
@@ -100,7 +102,7 @@ func testErrorInboxCompletionReceiptIsAtomicAndDurable(t *testing.T, store *Stor
 		ProjectID: project.ID, EventID: "receipt-event", Release: "receipt-release",
 		CanonicalDigest: "canonical-digest",
 		Payload:         []byte(`{"event_id":"receipt-event"}`), PayloadBytes: 28,
-		OccurredAt: occurredAt, AcceptedAt: acceptedAt,
+		OccurredAt: occurredAt,
 	}
 	entry.PayloadBytes = int64(len(entry.Payload))
 	capacity := errortrack.InboxCapacity{MaxItems: 10, MaxBytes: 1 << 20}
@@ -225,7 +227,7 @@ func TestErrorInboxFencingRejectsStaleOwnerAndEpochAcrossDialects(t *testing.T) 
 		capacity := errortrack.InboxCapacity{MaxItems: 10, MaxBytes: 1 << 20}
 		if err := store.AcceptErrorEvents(ctx, []errortrack.InboxEntry{{
 			ProjectID: project.ID, EventID: "fence-1", CanonicalDigest: "fence-digest",
-			Payload: payload, PayloadBytes: int64(len(payload)), OccurredAt: now, AcceptedAt: now,
+			Payload: payload, PayloadBytes: int64(len(payload)), OccurredAt: now,
 		}}, capacity); err != nil {
 			t.Fatal(err)
 		}
@@ -339,7 +341,7 @@ func TestErrorInboxConcurrentRetryAndCompleteAvoidDeadlockAcrossDialects(t *test
 			entries = append(entries, errortrack.InboxEntry{
 				ProjectID: project.ID, EventID: fmt.Sprintf("lock-%d", i),
 				CanonicalDigest: fmt.Sprintf("lock-digest-%d", i), Payload: payload,
-				PayloadBytes: int64(len(payload)), OccurredAt: now, AcceptedAt: now,
+				PayloadBytes: int64(len(payload)), OccurredAt: now,
 			})
 		}
 		if err := store.AcceptErrorEvents(ctx, entries, capacity); err != nil {
@@ -392,10 +394,20 @@ func TestAcceptErrorEventsIdempotencyAndConflictOutsideStateLockAcrossDialects(t
 		capacity := errortrack.InboxCapacity{MaxItems: 1, MaxBytes: 1 << 20}
 		entry := errortrack.InboxEntry{
 			ProjectID: project.ID, EventID: "idem-1", CanonicalDigest: "digest-a",
-			Payload: payload, PayloadBytes: int64(len(payload)), OccurredAt: now, AcceptedAt: now,
+			Payload: payload, PayloadBytes: int64(len(payload)), OccurredAt: now,
 		}
 		if err := store.AcceptErrorEvents(ctx, []errortrack.InboxEntry{entry}, capacity); err != nil {
 			t.Fatalf("initial accept: %v", err)
+		}
+		// Exercise the real database clock without the millisecond test override.
+		var acceptedAt, createdAt time.Time
+		if err := store.db.QueryRowContext(ctx, bind(store.dialect,
+			`SELECT accepted_at, created_at FROM telemetry_inbox WHERE project_id = ? AND event_id = ?`),
+			project.ID, entry.EventID).Scan(&acceptedAt, &createdAt); err != nil {
+			t.Fatal(err)
+		}
+		if !acceptedAt.Equal(createdAt.Truncate(time.Millisecond)) {
+			t.Fatalf("accepted_at=%v created_at=%v", acceptedAt, createdAt)
 		}
 		// Duplicate retry at full capacity must return nil without bumping rejections_total.
 		if err := store.AcceptErrorEvents(ctx, []errortrack.InboxEntry{entry}, capacity); err != nil {
@@ -432,7 +444,7 @@ func TestAcceptErrorEventsIdempotencyAndConflictOutsideStateLockAcrossDialects(t
 				p := []byte(`{"event_id":"race-1"}`)
 				errs <- store.AcceptErrorEvents(ctx, []errortrack.InboxEntry{{
 					ProjectID: project.ID, EventID: "race-1", CanonicalDigest: digest,
-					Payload: p, PayloadBytes: int64(len(p)), OccurredAt: now, AcceptedAt: now,
+					Payload: p, PayloadBytes: int64(len(p)), OccurredAt: now,
 				}}, capacity)
 			}(i)
 		}
@@ -475,7 +487,7 @@ func TestIssueLifecycleEventsPersistNewIssueAndRegressionAtomicallyAcrossDialect
 			p := []byte(fmt.Sprintf(`{"event_id":%q}`, eventID))
 			if err := store.AcceptErrorEvents(ctx, []errortrack.InboxEntry{{
 				ProjectID: project.ID, EventID: eventID, CanonicalDigest: "digest-" + eventID,
-				Payload: p, PayloadBytes: int64(len(p)), OccurredAt: at, AcceptedAt: at,
+				Payload: p, PayloadBytes: int64(len(p)), OccurredAt: at,
 			}}, capacity); err != nil {
 				t.Fatal(err)
 			}
@@ -510,12 +522,12 @@ func TestIssueLifecycleEventsPersistNewIssueAndRegressionAtomicallyAcrossDialect
 			t.Fatalf("secondChanges=%#v want empty", secondChanges)
 		}
 		// Resolve, then emit a later event -> persists regression lifecycle event.
-		if _, err := store.SetIssueStatus(
-			ctx, project.ID, firstChanges[0].IssueID, "resolved", base.Add(5*time.Second),
-		); err != nil {
+		dbNow = base.Add(5 * time.Second)
+		if _, err := store.SetIssueStatus(ctx, project.ID, firstChanges[0].IssueID, "resolved"); err != nil {
 			t.Fatal(err)
 		}
-		regChanges := acceptAndComplete("life-3", base.Add(10*time.Second))
+		dbNow = base.Add(10 * time.Second)
+		regChanges := acceptAndComplete("life-3", dbNow)
 		if len(regChanges) != 1 || regChanges[0].Kind != "regression" {
 			t.Fatalf("regChanges=%#v", regChanges)
 		}
@@ -582,7 +594,7 @@ func TestCompleteErrorEventsBatchMergesDeltasAndReceiptsAcrossDialects(t *testin
 			payload := []byte(fmt.Sprintf(`{"event_id":%q}`, eventID))
 			return errortrack.InboxEntry{
 				ProjectID: projectID, EventID: eventID, CanonicalDigest: "digest-" + eventID,
-				Payload: payload, PayloadBytes: int64(len(payload)), OccurredAt: at, AcceptedAt: at,
+				Payload: payload, PayloadBytes: int64(len(payload)), OccurredAt: at,
 			}
 		}
 		if err := store.AcceptErrorEvents(ctx, []errortrack.InboxEntry{
@@ -661,12 +673,21 @@ func TestCompleteErrorEventsBatchMergesDeltasAndReceiptsAcrossDialects(t *testin
 		// Merged batch regression cutoff: resolve at t0+20s, then complete one
 		// event accepted before resolve and one accepted after resolve in one batch.
 		resolvedAt := t0.Add(20 * time.Second)
-		if _, err := store.SetIssueStatus(ctx, p1.ID, shared.ID, "resolved", resolvedAt); err != nil {
+		dbNow := resolvedAt.Add(-time.Second)
+		store.SetDatabaseClockForTest(func() time.Time { return dbNow })
+		t.Cleanup(func() { store.SetDatabaseClockForTest(nil) })
+		if err := store.AcceptErrorEvents(ctx, []errortrack.InboxEntry{
+			mkEntry(p1.ID, "b-before-resolve", dbNow),
+		}, capacity); err != nil {
 			t.Fatal(err)
 		}
+		dbNow = resolvedAt
+		if _, err := store.SetIssueStatus(ctx, p1.ID, shared.ID, "resolved"); err != nil {
+			t.Fatal(err)
+		}
+		dbNow = resolvedAt.Add(time.Second)
 		if err := store.AcceptErrorEvents(ctx, []errortrack.InboxEntry{
-			mkEntry(p1.ID, "b-before-resolve", resolvedAt.Add(-time.Second)),
-			mkEntry(p1.ID, "b-after-resolve", resolvedAt.Add(time.Second)),
+			mkEntry(p1.ID, "b-after-resolve", dbNow),
 		}, capacity); err != nil {
 			t.Fatal(err)
 		}
@@ -721,7 +742,7 @@ func TestCompleteErrorEventsPartialClaimLostLogsWarnAndCommitsValidAcrossDialect
 			p := []byte(fmt.Sprintf(`{"event_id":%q}`, id))
 			entries[i] = errortrack.InboxEntry{
 				ProjectID: project.ID, EventID: id, CanonicalDigest: "digest-" + id,
-				Payload: p, PayloadBytes: int64(len(p)), OccurredAt: now, AcceptedAt: now,
+				Payload: p, PayloadBytes: int64(len(p)), OccurredAt: now,
 			}
 		}
 		if err := store.AcceptErrorEvents(ctx, entries, capacity); err != nil {
@@ -800,7 +821,7 @@ func TestCompleteErrorEventsConcurrentLockOrderAvoidsDeadlockAcrossDialects(t *t
 			p := []byte(fmt.Sprintf(`{"event_id":%q}`, id))
 			entries[i] = errortrack.InboxEntry{
 				ProjectID: project.ID, EventID: id, CanonicalDigest: "digest-" + id,
-				Payload: p, PayloadBytes: int64(len(p)), OccurredAt: now, AcceptedAt: now,
+				Payload: p, PayloadBytes: int64(len(p)), OccurredAt: now,
 			}
 		}
 		if err := store.AcceptErrorEvents(ctx, entries, capacity); err != nil {
@@ -873,7 +894,7 @@ func TestCompleteErrorEventsConcurrentLockOrderAvoidsDeadlockAcrossDialects(t *t
 			p := []byte(`{"event_id":"bl-extra"}`)
 			errs <- store.AcceptErrorEvents(ctx, []errortrack.InboxEntry{{
 				ProjectID: project.ID, EventID: "bl-extra", CanonicalDigest: "digest-bl-extra",
-				Payload: p, PayloadBytes: int64(len(p)), OccurredAt: now, AcceptedAt: now,
+				Payload: p, PayloadBytes: int64(len(p)), OccurredAt: now,
 			}}, capacity)
 		}()
 		wg.Wait()
@@ -912,7 +933,7 @@ func TestClaimErrorEventsSQLiteDeduplicatesProjectSlugsAcrossDialects(t *testing
 			p := []byte(fmt.Sprintf(`{"event_id":%q}`, id))
 			entries[i] = errortrack.InboxEntry{
 				ProjectID: proj.ID, EventID: id, CanonicalDigest: "digest-" + id,
-				Payload: p, PayloadBytes: int64(len(p)), OccurredAt: now, AcceptedAt: now,
+				Payload: p, PayloadBytes: int64(len(p)), OccurredAt: now,
 			}
 		}
 		if err := store.AcceptErrorEvents(
@@ -950,16 +971,16 @@ func TestErrorInboxAndLifecycleClaimsUseDatabaseClockAcrossDialects(t *testing.T
 		store.SetDatabaseClockForTest(func() time.Time { return dbNow })
 		t.Cleanup(func() { store.SetDatabaseClockForTest(nil) })
 
-		// Host AcceptedAt timestamps are intentionally skewed far ahead (+10m)
+		// Client occurrence timestamps are intentionally skewed far ahead (+10m)
 		// and far behind (-10m) of the DB clock; both items must be immediately
 		// eligible according to the DB clock.
 		capacity := errortrack.InboxCapacity{MaxItems: 10, MaxBytes: 1 << 20}
-		mkEntry := func(eventID string, hostAcceptedAt time.Time) errortrack.InboxEntry {
+		mkEntry := func(eventID string, occurredAt time.Time) errortrack.InboxEntry {
 			payload := []byte(fmt.Sprintf(`{"event_id":%q}`, eventID))
 			return errortrack.InboxEntry{
 				ProjectID: project.ID, EventID: eventID, CanonicalDigest: "digest-" + eventID,
 				Payload: payload, PayloadBytes: int64(len(payload)),
-				OccurredAt: hostAcceptedAt, AcceptedAt: hostAcceptedAt,
+				OccurredAt: occurredAt,
 			}
 		}
 		if err := store.AcceptErrorEvents(ctx, []errortrack.InboxEntry{
@@ -1104,7 +1125,7 @@ func TestErrorInboxAndLifecycleLeaseKeepsFullTTLAcrossSecondBoundary(t *testing.
 			p := []byte(fmt.Sprintf(`{"event_id":%q}`, eventID))
 			return errortrack.InboxEntry{
 				ProjectID: project.ID, EventID: eventID, CanonicalDigest: "digest-" + eventID,
-				Payload: p, PayloadBytes: int64(len(p)), OccurredAt: now, AcceptedAt: now,
+				Payload: p, PayloadBytes: int64(len(p)), OccurredAt: now,
 			}
 		}
 		if err := store.AcceptErrorEvents(ctx, []errortrack.InboxEntry{
@@ -1414,6 +1435,98 @@ func TestInboxAndLifecycleHostClockSkewCannotStealAcrossDialects(t *testing.T) {
 		if lcCallsB.Load()+lcCallsC.Load() != 1 {
 			t.Fatalf("expected 1 lifecycle takeover dispatch after DB expiry, got b=%d c=%d",
 				lcCallsB.Load(), lcCallsC.Load())
+		}
+	})
+}
+
+func TestIssueRegressionDatabaseClockSkew(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, store *Store) {
+		ctx := t.Context()
+		project, err := store.CreateProject(ctx, "Cutoff", "cutoff")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cutoff := time.Date(2030, 4, 1, 0, 0, 0, 523456789, time.FixedZone("east", 8*3600))
+		dbNow := cutoff.Add(-time.Second)
+		store.SetDatabaseClockForTest(func() time.Time { return dbNow })
+		t.Cleanup(func() { store.SetDatabaseClockForTest(nil) })
+		delta := errortrack.IssueDelta{ProjectID: project.ID, Fingerprint: "fp", Title: "Error", Level: "error",
+			Count: 1, FirstSeen: dbNow, LastSeen: dbNow, LastEventID: "initial", AcceptedAt: dbNow}
+		changes, err := store.ApplyIssueDeltas(ctx, []errortrack.IssueDelta{delta})
+		if err != nil || len(changes) != 1 {
+			t.Fatalf("create=%v err=%v", changes, err)
+		}
+		id := changes[0].IssueID
+		for _, tc := range []struct {
+			event        string
+			offset, skew time.Duration
+			wantStatus   string
+		}{
+			{"before", -time.Millisecond, time.Hour, "resolved"},
+			{"equal", 0, time.Hour, "resolved"},
+			{"after", time.Millisecond, -time.Hour, "open"},
+		} {
+			t.Run(tc.event, func(t *testing.T) {
+				resolve := func() {
+					t.Helper()
+					dbNow = cutoff
+					row, err := store.SetIssueStatus(ctx, project.ID, id, "resolved")
+					if err != nil || row.StatusChangedAt != cutoff.UTC().Truncate(time.Millisecond) {
+						t.Errorf("resolve=%v err=%v", row.StatusChangedAt, err)
+					}
+				}
+				if tc.offset > 0 {
+					resolve()
+				}
+				dbNow = cutoff.Add(tc.offset)
+				host := dbNow.Add(tc.skew)
+				wantAccepted := dbNow.UTC().Truncate(time.Millisecond)
+				err := store.AcceptErrorEvents(ctx, []errortrack.InboxEntry{{
+					ProjectID: project.ID, EventID: tc.event, CanonicalDigest: tc.event,
+					Payload: []byte("{}"), PayloadBytes: 2, OccurredAt: host,
+				}}, errortrack.InboxCapacity{MaxItems: 10, MaxBytes: 100})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.offset <= 0 {
+					resolve()
+				}
+				dbNow = cutoff.Add(time.Second)
+				items, err := store.ClaimErrorEvents(ctx, "worker", 1, time.Minute)
+				if err != nil || len(items) != 1 {
+					t.Fatalf("claim=%v err=%v", items, err)
+				}
+				item := items[0]
+				oldest, err := store.OldestActiveErrorAcceptedAt(ctx)
+				if err != nil || oldest == nil || *oldest != wantAccepted || item.AcceptedAt != wantAccepted {
+					t.Errorf("accepted=%v oldest=%v want=%v err=%v", item.AcceptedAt, oldest, wantAccepted, err)
+				}
+				if age, err := store.OldestActiveErrorAge(ctx); err != nil || age != time.Second-tc.offset {
+					t.Fatalf("age=%v err=%v", age, err)
+				}
+				if tc.skew > 0 && item.OccurredAt != wantAccepted {
+					t.Fatalf("future occurrence=%v want acceptance=%v", item.OccurredAt, wantAccepted)
+				}
+				// Neither a forged delta time nor the worker's skewed processing clock may override the receipt.
+				delta.LastEventID, delta.AcceptedAt = tc.event, host
+				changes, err := store.CompleteErrorEvent(ctx, item.ID, "worker", item.ClaimEpoch, delta, host)
+				if err != nil {
+					t.Fatal(err)
+				}
+				row, err := store.GetIssue(ctx, project.ID, id)
+				if err != nil || row.Status != tc.wantStatus {
+					t.Fatalf("status=%s want=%s err=%v", row.Status, tc.wantStatus, err)
+				}
+				if tc.wantStatus == "open" {
+					if len(changes) != 1 || changes[0].Kind != "regression" ||
+						row.StatusChangedAt != dbNow.UTC().Truncate(time.Millisecond) {
+						t.Fatalf("regression=%v changed=%v", changes, row.StatusChangedAt)
+					}
+				} else if len(changes) != 0 || row.StatusChangedAt != cutoff.UTC().Truncate(time.Millisecond) {
+					t.Fatalf("backlog changed resolved issue: %v changed=%v", changes, row.StatusChangedAt)
+				}
+			})
+			cutoff = cutoff.Add(2 * time.Second)
 		}
 	})
 }

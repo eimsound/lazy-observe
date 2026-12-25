@@ -32,7 +32,7 @@ func TestIssueAIAnalysisIsAttachedToPlatformNotification(t *testing.T) {
 	changes, err := store.ApplyIssueDeltas(ctx, []errortrack.IssueDelta{{
 		ProjectID: project.ID, Fingerprint: "ai-notification", Title: "CheckoutError", Level: "error",
 		Count: 1, FirstSeen: now, LastSeen: now, LastEventID: "event-1",
-		AcceptedAt: now, AppliedAt: now,
+		AcceptedAt: now,
 	}})
 	if err != nil || len(changes) != 1 {
 		t.Fatalf("changes=%#v err=%v", changes, err)
@@ -135,7 +135,7 @@ func newNoticeFixture(t *testing.T, notify bool, kinds ...string) *noticeFixture
 	now := time.Now().UTC()
 	changes, err := s.ApplyIssueDeltas(ctx, []errortrack.IssueDelta{{
 		ProjectID: p.ID, Fingerprint: "completion", Title: "checkout", Level: "error", Count: 1,
-		FirstSeen: now, LastSeen: now, AcceptedAt: now, AppliedAt: now, LastEventID: "event",
+		FirstSeen: now, LastSeen: now, AcceptedAt: now, LastEventID: "event",
 	}})
 	if err != nil || len(changes) != 1 {
 		t.Fatal(changes, err)

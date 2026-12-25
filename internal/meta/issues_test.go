@@ -35,7 +35,6 @@ func testIssueAggregationLifecycleAndIsolation(t *testing.T, store *Store) {
 		LastSeen:    now,
 		LastEventID: "e3",
 		AcceptedAt:  now,
-		AppliedAt:   now,
 	}
 	changes, err := store.ApplyIssueDeltas(ctx, []errortrack.IssueDelta{delta})
 	if err != nil {
@@ -53,12 +52,15 @@ func testIssueAggregationLifecycleAndIsolation(t *testing.T, store *Store) {
 		t.Fatalf("initial total=%d err=%v", total, err)
 	}
 	issueID := rows[0].ID
-	resolvedAt := now.Add(30 * time.Second)
-	if _, err := store.SetIssueStatus(ctx, p1.ID, issueID, "resolved", resolvedAt); err != nil {
+	dbNow := now.Add(30 * time.Second)
+	store.SetDatabaseClockForTest(func() time.Time { return dbNow })
+	t.Cleanup(func() { store.SetDatabaseClockForTest(nil) })
+	if _, err := store.SetIssueStatus(ctx, p1.ID, issueID, "resolved"); err != nil {
 		t.Fatal(err)
 	}
 	delta.Count, delta.LastSeen, delta.LastEventID = 1, now.Add(time.Minute), "e4"
-	delta.AcceptedAt, delta.AppliedAt = now.Add(time.Minute), now.Add(time.Minute+time.Second)
+	delta.AcceptedAt = now.Add(time.Minute)
+	dbNow = delta.AcceptedAt.Add(time.Second)
 	changes, err = store.ApplyIssueDeltas(ctx, []errortrack.IssueDelta{delta})
 	if err != nil {
 		t.Fatal(err)
@@ -70,12 +72,13 @@ func testIssueAggregationLifecycleAndIsolation(t *testing.T, store *Store) {
 	if resolved.Status != "open" || resolved.Count != 4 || resolved.RegressedAt == nil {
 		t.Fatalf("regressed issue=%#v", resolved)
 	}
-	ignoredAt := now.Add(90 * time.Second)
-	if _, err := store.SetIssueStatus(ctx, p1.ID, issueID, "ignored", ignoredAt); err != nil {
+	dbNow = now.Add(90 * time.Second)
+	if _, err := store.SetIssueStatus(ctx, p1.ID, issueID, "ignored"); err != nil {
 		t.Fatal(err)
 	}
 	delta.LastSeen, delta.LastEventID = now.Add(2*time.Minute), "e5"
-	delta.AcceptedAt, delta.AppliedAt = now.Add(2*time.Minute), now.Add(2*time.Minute+time.Second)
+	delta.AcceptedAt = now.Add(2 * time.Minute)
+	dbNow = delta.AcceptedAt.Add(time.Second)
 	changes, err = store.ApplyIssueDeltas(ctx, []errortrack.IssueDelta{delta})
 	if err != nil {
 		t.Fatal(err)
@@ -131,7 +134,6 @@ func testIssueAggregationLifecycleAndIsolation(t *testing.T, store *Store) {
 						LastSeen:    now.Add(time.Duration(i) * time.Microsecond),
 						LastEventID: fmt.Sprint(i),
 						AcceptedAt:  now.Add(time.Duration(i) * time.Microsecond),
-						AppliedAt:   now.Add(time.Second + time.Duration(i)*time.Microsecond),
 					},
 				},
 			)
@@ -159,10 +161,13 @@ func TestIssueRegressionUsesAcceptedAtCutoff(t *testing.T) {
 			t.Fatal(err)
 		}
 		base := time.Now().UTC().Truncate(time.Millisecond)
+		dbNow := base.Add(2 * time.Second)
+		store.SetDatabaseClockForTest(func() time.Time { return dbNow })
+		t.Cleanup(func() { store.SetDatabaseClockForTest(nil) })
 		initial := errortrack.IssueDelta{
 			ProjectID: project.ID, Fingerprint: "cutoff", Title: "CutoffError: boom", Level: "error",
 			Count: 1, FirstSeen: base, LastSeen: base, LastEventID: "cutoff-initial",
-			AcceptedAt: base.Add(time.Second), AppliedAt: base.Add(2 * time.Second),
+			AcceptedAt: base.Add(time.Second),
 		}
 		changes, err := store.ApplyIssueDeltas(ctx, []errortrack.IssueDelta{initial})
 		if err != nil || len(changes) != 1 {
@@ -170,12 +175,13 @@ func TestIssueRegressionUsesAcceptedAtCutoff(t *testing.T) {
 		}
 		issueID := changes[0].IssueID
 		created, err := store.GetIssue(ctx, project.ID, issueID)
-		if err != nil || !created.StatusChangedAt.Equal(initial.AppliedAt) {
+		if err != nil || !created.StatusChangedAt.Equal(dbNow) {
 			t.Fatalf("created issue=%#v err=%v", created, err)
 		}
 
 		resolvedAt := base.Add(10 * time.Second)
-		if _, err := store.SetIssueStatus(ctx, project.ID, issueID, "resolved", resolvedAt); err != nil {
+		dbNow = resolvedAt
+		if _, err := store.SetIssueStatus(ctx, project.ID, issueID, "resolved"); err != nil {
 			t.Fatal(err)
 		}
 		backlog := initial
@@ -184,7 +190,7 @@ func TestIssueRegressionUsesAcceptedAtCutoff(t *testing.T) {
 		backlog.LastSeen = base.Add(-time.Second)
 		backlog.LastEventID = "accepted-before-resolve"
 		backlog.AcceptedAt = resolvedAt.Add(-time.Millisecond)
-		backlog.AppliedAt = resolvedAt.Add(time.Minute)
+		dbNow = resolvedAt.Add(time.Minute)
 		changes, err = store.ApplyIssueDeltas(ctx, []errortrack.IssueDelta{backlog})
 		if err != nil || len(changes) != 0 {
 			t.Fatalf("older accepted backlog changes=%#v err=%v", changes, err)
@@ -201,30 +207,30 @@ func TestIssueRegressionUsesAcceptedAtCutoff(t *testing.T) {
 		firstRegression.LastSeen = base.Add(11 * time.Second)
 		firstRegression.LastEventID = "accepted-after-resolve-1"
 		firstRegression.AcceptedAt = resolvedAt.Add(time.Millisecond)
-		firstRegression.AppliedAt = resolvedAt.Add(2 * time.Minute)
+		dbNow = resolvedAt.Add(2 * time.Minute)
 		secondRegression := firstRegression
 		secondRegression.LastSeen = base.Add(12 * time.Second)
 		secondRegression.LastEventID = "accepted-after-resolve-2"
 		secondRegression.AcceptedAt = resolvedAt.Add(2 * time.Millisecond)
-		secondRegression.AppliedAt = resolvedAt.Add(3 * time.Minute)
 		changes, err = store.ApplyIssueDeltas(ctx, []errortrack.IssueDelta{firstRegression, secondRegression})
 		if err != nil || len(changes) != 1 || changes[0].Kind != "regression" {
 			t.Fatalf("later accepted regressions=%#v err=%v", changes, err)
 		}
 		regressed, err := store.GetIssue(ctx, project.ID, issueID)
 		if err != nil || regressed.Status != "open" || regressed.Count != 4 ||
-			!regressed.StatusChangedAt.Equal(firstRegression.AppliedAt) {
+			!regressed.StatusChangedAt.Equal(dbNow) {
 			t.Fatalf("regressed issue=%#v err=%v", regressed, err)
 		}
 
 		ignoredAt := base.Add(4 * time.Minute)
-		if _, err := store.SetIssueStatus(ctx, project.ID, issueID, "ignored", ignoredAt); err != nil {
+		dbNow = ignoredAt
+		if _, err := store.SetIssueStatus(ctx, project.ID, issueID, "ignored"); err != nil {
 			t.Fatal(err)
 		}
 		ignoredEvent := secondRegression
 		ignoredEvent.LastEventID = "accepted-after-ignore"
 		ignoredEvent.AcceptedAt = ignoredAt.Add(time.Millisecond)
-		ignoredEvent.AppliedAt = ignoredAt.Add(time.Minute)
+		dbNow = ignoredAt.Add(time.Minute)
 		changes, err = store.ApplyIssueDeltas(ctx, []errortrack.IssueDelta{ignoredEvent})
 		ignored, getErr := store.GetIssue(ctx, project.ID, issueID)
 		if err != nil || getErr != nil || len(changes) != 0 || ignored.Status != "ignored" || ignored.Count != 5 ||
@@ -245,25 +251,33 @@ func TestSetIssuesStatusHandlesLeadingZeroAndListIssuesHandlesOverflowPage(t *te
 		changes, err := store.ApplyIssueDeltas(ctx, []errortrack.IssueDelta{
 			{
 				ProjectID: project.ID, Fingerprint: "fp-1", Title: "One", Level: "error",
-				Count: 1, FirstSeen: now, LastSeen: now, LastEventID: "e1", AcceptedAt: now, AppliedAt: now,
+				Count: 1, FirstSeen: now, LastSeen: now, LastEventID: "e1", AcceptedAt: now,
 			},
 			{
 				ProjectID: project.ID, Fingerprint: "fp-2", Title: "Two", Level: "error",
-				Count: 1, FirstSeen: now, LastSeen: now, LastEventID: "e2", AcceptedAt: now, AppliedAt: now,
+				Count: 1, FirstSeen: now, LastSeen: now, LastEventID: "e2", AcceptedAt: now,
 			},
 		})
 		if err != nil || len(changes) != 2 {
 			t.Fatalf("changes=%#v err=%v", changes, err)
 		}
+		cutoff := now.Add(time.Hour)
+		store.SetDatabaseClockForTest(func() time.Time { return cutoff })
+		t.Cleanup(func() { store.SetDatabaseClockForTest(nil) })
 		updated, err := store.SetIssuesStatus(
 			ctx,
 			project.ID,
 			[]int{0, changes[0].IssueID, changes[1].IssueID},
 			"resolved",
-			now.Add(time.Second),
 		)
 		if err != nil || updated != 2 {
 			t.Fatalf("SetIssuesStatus with leading zero updated=%d want 2 err=%v", updated, err)
+		}
+		for _, change := range changes {
+			row, err := store.GetIssue(ctx, project.ID, change.IssueID)
+			if err != nil || row.Status != "resolved" || row.StatusChangedAt != cutoff {
+				t.Fatalf("batch status=%v cutoff=%v err=%v", row.Status, row.StatusChangedAt, err)
+			}
 		}
 		rows, err := store.ListIssues(ctx, project.ID, IssueListOptions{Page: math.MaxInt})
 		if err != nil || len(rows) != 0 {
@@ -291,7 +305,6 @@ func TestSaveIssueAnalysisConcurrencyAndRejectsStaleOverwrite(t *testing.T) {
 			LastSeen:    now,
 			LastEventID: "ev-1",
 			AcceptedAt:  now,
-			AppliedAt:   now,
 		}})
 		if err != nil || len(changes) != 1 {
 			t.Fatalf("ApplyIssueDeltas changes=%#v err=%v", changes, err)
@@ -343,7 +356,6 @@ func TestSaveIssueAnalysisConcurrencyAndRejectsStaleOverwrite(t *testing.T) {
 					LastSeen:    ts,
 					LastEventID: fmt.Sprintf("ev-%d", idx+2),
 					AcceptedAt:  ts,
-					AppliedAt:   ts,
 				}})
 				if deltaErr != nil {
 					errs <- deltaErr
@@ -376,12 +388,12 @@ func TestPostgresIssueWritesBypassProcessIssueMutexAndAvoidMultiDeltaDeadlock(t 
 				a := errortrack.IssueDelta{
 					ProjectID: p.ID, Fingerprint: "fp-alpha", Title: "Alpha", Level: "error",
 					Count: 1, FirstSeen: now, LastSeen: now.Add(time.Duration(idx) * time.Millisecond),
-					LastEventID: fmt.Sprintf("a-%d", idx), AcceptedAt: now, AppliedAt: now,
+					LastEventID: fmt.Sprintf("a-%d", idx), AcceptedAt: now,
 				}
 				b := errortrack.IssueDelta{
 					ProjectID: p.ID, Fingerprint: "fp-beta", Title: "Beta", Level: "error",
 					Count: 1, FirstSeen: now, LastSeen: now.Add(time.Duration(idx) * time.Millisecond),
-					LastEventID: fmt.Sprintf("b-%d", idx), AcceptedAt: now, AppliedAt: now,
+					LastEventID: fmt.Sprintf("b-%d", idx), AcceptedAt: now,
 				}
 				batch := []errortrack.IssueDelta{a, b}
 				if idx%2 == 1 {
@@ -411,7 +423,7 @@ func TestPostgresIssueWritesBypassProcessIssueMutexAndAvoidMultiDeltaDeadlock(t 
 			go func() {
 				_, runErr := store.ApplyIssueDeltas(ctx, []errortrack.IssueDelta{{
 					ProjectID: p.ID, Fingerprint: "fp-pg-unlocked", Title: "PGUnlocked", Level: "error",
-					Count: 1, FirstSeen: now, LastSeen: now, LastEventID: "pg-1", AcceptedAt: now, AppliedAt: now,
+					Count: 1, FirstSeen: now, LastSeen: now, LastEventID: "pg-1", AcceptedAt: now,
 				}})
 				done <- runErr
 			}()

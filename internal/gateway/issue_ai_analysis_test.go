@@ -236,7 +236,6 @@ func seedManualIssue(t *testing.T, store *meta.Store, projectID int, fp string) 
 			FirstSeen:   now,
 			LastSeen:    now,
 			AcceptedAt:  now,
-			AppliedAt:   now,
 			LastEventID: fp,
 		},
 	})

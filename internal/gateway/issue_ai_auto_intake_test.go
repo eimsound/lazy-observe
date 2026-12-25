@@ -68,7 +68,6 @@ func TestIssueAIAutomaticIntake(t *testing.T) {
 				FirstSeen:   now,
 				LastSeen:    now,
 				AcceptedAt:  now,
-				AppliedAt:   now,
 				LastEventID: fp,
 			},
 		})

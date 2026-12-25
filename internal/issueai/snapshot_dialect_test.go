@@ -247,7 +247,6 @@ func createIssueAndClaimJob(
 		LastSeen:    at,
 		LastEventID: "ev-initial",
 		AcceptedAt:  at,
-		AppliedAt:   at,
 	}})
 	if err != nil {
 		t.Fatalf("ApplyIssueDeltas: %v", err)

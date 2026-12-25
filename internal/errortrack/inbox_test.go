@@ -125,7 +125,7 @@ func TestInboxClaimExpiresAndResumes(t *testing.T) {
 	payload, _ := json.Marshal(event.Event)
 	if err := store.AcceptErrorEvents(context.Background(), []errortrack.InboxEntry{{
 		ProjectID: project.ID, EventID: event.Event.EventID, CanonicalDigest: "claim-digest",
-		Payload: payload, PayloadBytes: int64(len(payload)), OccurredAt: event.Event.Timestamp, AcceptedAt: now,
+		Payload: payload, PayloadBytes: int64(len(payload)), OccurredAt: event.Event.Timestamp,
 	}}, errortrack.InboxCapacity{MaxItems: 10, MaxBytes: 1 << 20}); err != nil {
 		t.Fatal(err)
 	}
@@ -192,6 +192,10 @@ func TestInboxExhaustionClearsPayloadAndReportsDrop(t *testing.T) {
 
 func TestInboxMetricsUseOneLowCardinalitySeries(t *testing.T) {
 	store, project := newInboxTestStore(t, "metrics")
+	var clock atomic.Int64
+	clock.Store(time.Now().Add(-time.Hour).UnixMilli())
+	store.SetDatabaseClockForTest(func() time.Time { return time.UnixMilli(clock.Load()) })
+	t.Cleanup(func() { store.SetDatabaseClockForTest(nil) })
 	reader := sdkmetric.NewManualReader()
 	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
@@ -229,6 +233,7 @@ func TestInboxMetricsUseOneLowCardinalitySeries(t *testing.T) {
 	); !errors.Is(err, errortrack.ErrCapacity) {
 		t.Fatalf("metrics capacity error=%v", err)
 	}
+	clock.Add(7500)
 	var metrics metricdata.ResourceMetrics
 	if err := reader.Collect(context.Background(), &metrics); err != nil {
 		t.Fatal(err)
@@ -265,6 +270,7 @@ func TestInboxMetricsUseOneLowCardinalitySeries(t *testing.T) {
 	}
 	if values["lazy_observe.error_inbox.active_items"] != 1 ||
 		values["lazy_observe.error_inbox.active_bytes"] <= 0 ||
+		values["lazy_observe.error_inbox.oldest_age_seconds"] != 7 ||
 		values["lazy_observe.error_inbox.rejections"] != 1 {
 		t.Fatalf("Inbox metric values=%#v", values)
 	}
@@ -341,9 +347,11 @@ func TestInboxGeneratesUniqueOwnersAcrossInstances(t *testing.T) {
 func TestInboxClampsOccurredAtClockSkew(t *testing.T) {
 	store, project := newInboxTestStore(t, "clock-skew")
 	fixedNow := time.Date(2026, 7, 17, 12, 0, 0, 0, time.UTC)
+	store.SetDatabaseClockForTest(func() time.Time { return fixedNow })
+	t.Cleanup(func() { store.SetDatabaseClockForTest(nil) })
 	writer := &inboxTestWriter{}
 	inbox, err := errortrack.NewInbox(store, writer, errortrack.InboxOptions{
-		Now:          func() time.Time { return fixedNow },
+		Now:          func() time.Time { return fixedNow.Add(-time.Hour) },
 		PollInterval: time.Millisecond,
 	})
 	if err != nil {
@@ -1113,7 +1121,6 @@ func TestInboxSkipsSymbolicationWhenRemainingLeaseIsLow(t *testing.T) {
 			Payload:         payload,
 			PayloadBytes:    int64(len(payload)),
 			OccurredAt:      start,
-			AcceptedAt:      start,
 		})
 	}
 	if err := store.AcceptErrorEvents(

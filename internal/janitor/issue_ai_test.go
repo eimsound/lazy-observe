@@ -68,7 +68,6 @@ func testIssueAIJobsCleaner(t *testing.T, driver, dsn string) {
 			FirstSeen:   now,
 			LastSeen:    now,
 			AcceptedAt:  now,
-			AppliedAt:   now,
 			LastEventID: "event",
 		},
 	})

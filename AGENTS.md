@@ -17,7 +17,7 @@
 - `internal/db/ent` 是生成代码并纳入 git：改 `internal/db/schema` 后运行 `mise run ent-generate`，与 schema 一并提交，不手改。
 - fencing/租约被拒（如 `meta.ErrStaleRuleFence`）不得静默丢弃：放弃结果的调用方至少 `slog.Warn`，带规则、成员和纪元；
   `errors.Is` 命中后直接 `return`/`continue` 不留日志算缺陷。
-- `alert_engine_members`、`alert_rule_leases`、`source_map_upload_pins`、`source_map_sweep_claims`、`platform_alert_transitions`、`telemetry_inbox`、`issue_lifecycle_events`、`issue_ai_jobs`、`ai_agents` 的可领取/租约/窗口/心跳/截止时间（`available_at`/`claim_until`/`expires_at`/`eligible_at`/`lease_until`/`last_heartbeat_at`/`context_cutoff_at`/`created_at`/`finished_at`）与数据库当前时间只走 `alertClockSQL`/`alertLeaseExpiry`（ADR 0010）；`SetDatabaseClockForTest` 仅限 `_test.go` 使用。`mise run alert-lease-clock-check` 静态检查字面量/`+` 拼接 SQL 与 `SetDatabaseClockForTest` 引用，不覆盖 `fmt.Sprintf` 动态拼表名或跨函数拼装的 SQL；`telemetry_inbox.accepted_at` 与 `issues.status_changed_at` 的回归截断比较仍使用宿主机时间并另行跟踪。
+- `alert_engine_members`、`alert_rule_leases`、`source_map_upload_pins`、`source_map_sweep_claims`、`platform_alert_transitions`、`telemetry_inbox`、`issues`、`issue_lifecycle_events`、`issue_ai_jobs`、`ai_agents` 的回归截断/可领取/租约/窗口/心跳/截止时间（`accepted_at`/`status_changed_at`/`available_at`/`claim_until`/`expires_at`/`eligible_at`/`lease_until`/`last_heartbeat_at`/`context_cutoff_at`/`created_at`/`finished_at`）与数据库当前时间只走 `alertClockSQL`/`alertLeaseExpiry`（ADR 0010）；`SetDatabaseClockForTest` 仅限 `_test.go` 使用。`mise run alert-lease-clock-check` 静态检查字面量/`+` 拼接 SQL 与 `SetDatabaseClockForTest` 引用，不覆盖 `fmt.Sprintf` 动态拼表名或跨函数拼装的 SQL。
 
 ## 工作流
 

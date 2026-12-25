@@ -152,7 +152,6 @@ func (f *portFixture) create(key string) meta.IssueAIJob {
 				LastSeen:    at,
 				LastEventID: key,
 				AcceptedAt:  at,
-				AppliedAt:   at,
 			},
 		},
 	)
