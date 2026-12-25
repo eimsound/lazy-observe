@@ -647,7 +647,7 @@ jobs:
             save_pnpm: false
           - node: "24.22.3"
             save_pnpm: false
-          - node: "26.15.0"
+          - node: "26.15.1"
             save_pnpm: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -714,7 +714,7 @@ jobs:
             task: sdk-browser-smoke
           - node: "24.22.3"
             task: sdk-browser-smoke
-          - node: "26.15.0"
+          - node: "26.15.1"
             task: sdk-browser
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
