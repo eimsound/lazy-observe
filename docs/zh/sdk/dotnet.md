@@ -1,6 +1,18 @@
 # C# / .NET — 0.1.0-preview.1
 
-预览版尚未发布。使用 SDK 11.0.100 和 .NET 8 目标包，在仓库根目录打包 net8.0 核心库和 ASP.NET Core 库到本地源，并在仓库外创建示例。
+## nuget.org
+
+预览版在 nuget.org 上架后，在项目目录按需执行。手动采集只需核心包，Web 项目可加装 ASP.NET Core 适配器（均为 net8.0），net11.0 桌面项目可加装 Fuju 适配器。
+
+```bash
+dotnet add package LazyObserve --version 0.1.0-preview.1 --source https://api.nuget.org/v3/index.json
+dotnet add package LazyObserve.AspNetCore --version 0.1.0-preview.1 --source https://api.nuget.org/v3/index.json
+dotnet add package LazyObserve.Fuju --version 0.1.0-preview.1 --source https://api.nuget.org/v3/index.json
+```
+
+## 本地源示例
+
+使用 SDK 11.0.100 和 .NET 8 目标包，在仓库根目录打包 net8.0 核心库和 ASP.NET Core 库到本地源，并在仓库外创建示例。
 
 ```bash
 mise run sdk-dotnet

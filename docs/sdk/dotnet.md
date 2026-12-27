@@ -1,6 +1,18 @@
 # C# / .NET — 0.1.0-preview.1
 
-This preview is unpublished. From the repository root, pack the net8.0 core and ASP.NET Core libraries into a local feed and create a sample outside the checkout. Use SDK 11.0.100 with .NET 8 targeting packs.
+## nuget.org
+
+Once the preview is available on nuget.org, run the relevant commands in your project directory. Use the core package alone for manual capture, add ASP.NET Core for web apps (both net8.0), or add Fuju for net11.0 desktop apps.
+
+```bash
+dotnet add package LazyObserve --version 0.1.0-preview.1 --source https://api.nuget.org/v3/index.json
+dotnet add package LazyObserve.AspNetCore --version 0.1.0-preview.1 --source https://api.nuget.org/v3/index.json
+dotnet add package LazyObserve.Fuju --version 0.1.0-preview.1 --source https://api.nuget.org/v3/index.json
+```
+
+## Local feed example
+
+From the repository root, pack the net8.0 core and ASP.NET Core libraries into a local feed and create a sample outside the checkout. Use SDK 11.0.100 with .NET 8 targeting packs.
 
 ```bash
 mise run sdk-dotnet

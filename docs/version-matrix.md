@@ -1,6 +1,6 @@
 # Server and client SDK version compatibility matrix
 
-This document is the source of truth for version compatibility between the lazy-observe server and the released client SDKs (Go, Node, Browser, and Python). Server releases, SDK releases, and protocol changes follow this file and update it on every release.
+This document is the source of truth for version compatibility between the lazy-observe server and the client SDKs (Go, Node, Browser, Python, and the C# preview). Server releases, SDK releases, and protocol changes follow this file and update it on every release.
 
 ## 1. Why a declarative matrix instead of runtime handshakes
 
@@ -10,7 +10,7 @@ For now, lazy-observe combines a declarative matrix with CI enforcement:
 
 - **Single protocol version number.** Section 2 defines the protocol baseline in this document.
 - **Declarative matrix document.** This file anchors compatibility to the server protocol version, and every SDK README under `sdk/` links to it.
-- **Monorepo enforcement.** The server and the released SDKs live in one repository (`sdk/{go,node,browser,python}`). Protocol changes update this matrix in the same PR and run one CI suite across both sides (Section 4).
+- **Monorepo enforcement.** The server and the SDKs live in one repository (`sdk/{go,node,browser,python,dotnet}`). Protocol changes update this matrix in the same PR and run one CI suite across both sides (Section 4).
 - **SDK degradation rules.** When a private ingest endpoint returns 404 or another 4xx status, SDKs degrade silently, record diagnostics, and never throw into application code.
 
 At general availability (GA), the project will move to runtime enforcement with an `X-LO-Protocol-Version` header, SDK version reporting in diagnostics, and automated CI checks for matrix consistency. Section 6 outlines that migration path.
@@ -254,7 +254,7 @@ Replay and Profile check quotas from the narrowest key to the broadest after the
 
 ## 3. Compatibility matrix
 
-**C# preview against dev.** `LazyObserve` and `LazyObserve.AspNetCore` target net8.0. `LazyObserve.Fuju` targets net11.0 and depends on `Fuju` 0.1.0-preview.32. All three SDK packages are unpublished at 0.1.0-preview.1 (local feed only). They use the existing project DSN and Bearer authentication, JSON at `/api/events/errors` and uncompressed OTLP/HTTP protobuf at `/v1/{logs,traces,metrics}`. ASP.NET Core emits request duration in seconds and omits active requests. Drop diagnostics are local only (`DroppedCount`). The verified release table below excludes this preview.
+**C# preview against dev.** `LazyObserve` and `LazyObserve.AspNetCore` target net8.0. `LazyObserve.Fuju` targets net11.0 and depends on `Fuju` 0.1.0-preview.32. The planned NuGet tag for all three packages is `sdk-dotnet-v0.1.0-preview.1`. Locally packed 0.1.0-preview.1 passed the .NET journey against server v0.2.0. They use the existing project DSN and Bearer authentication, JSON at `/api/events/errors` and uncompressed OTLP/HTTP protobuf at `/v1/{logs,traces,metrics}`. ASP.NET Core emits request duration in seconds and omits active requests. Drop diagnostics are local only (`DroppedCount`). The verified release table below excludes this preview.
 
 | Server version | Go SDK | Node SDK | Browser SDK | Python SDK | Status |
 | --- | --- | --- | --- | --- | --- |
@@ -290,10 +290,10 @@ The server release workflow (`.github/workflows/release.yml`, triggered by `v*` 
 
 ### 4.2 SDK releases
 
-SDKs publish from this repository using prefixed tags: `sdk/go/vX.Y.Z` for Go (Go nested module convention), and `sdk-node-vX.Y.Z`, `sdk-browser-vX.Y.Z`, and `sdk-python-vX.Y.Z` for Node, Browser, and Python.
+SDKs publish from this repository using prefixed tags: `sdk/go/vX.Y.Z` for Go (Go nested module convention), and `sdk-node-vX.Y.Z`, `sdk-browser-vX.Y.Z`, `sdk-python-vX.Y.Z`, and `sdk-dotnet-vX.Y.Z` for Node, Browser, Python, and .NET. Preview tags include the prerelease suffix, such as `sdk-dotnet-v0.1.0-preview.1`.
 
 1. Server build, e2e tests, and the target SDK's tests must pass on the tagged commit in one CI run.
-2. Update the target SDK column in Section 3.
+2. Update the target SDK column or preview note in Section 3.
 3. Tag and publish the SDK.
 
 ### 4.3 Protocol changes
