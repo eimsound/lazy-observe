@@ -10,7 +10,7 @@
 
 **lazy-observe** 是采用纯 Go 静态编译（`CGO_ENABLED=0`，支持 Linux `amd64` 与 `arm64`）的单二进制自托管可观测性平台。它在一个项目隔离的网关内统一覆盖指标、日志、链路、错误追踪、Web Vitals、会话回放、持续性能剖析、告警以及 GenAI 成本统计。默认形态下，单个二进制内嵌 VictoriaMetrics、VictoriaLogs、VictoriaTraces、`vmagent` 与 Web UI，零外部依赖即可启动；需要扩展容量或高可用时，同一份二进制可切换到集群高可用（Clustered-HA）拓扑，对接外部 Victoria 集群、PostgreSQL、Valkey 或 Redis 以及 S3 兼容对象存储。
 
-> **公开预览期（`v0.x`）。** `v0.1.0` 是 GA 前的公开预览版。在 GA（`v1.0`）之前，元数据仍只维护一份可变基线（`001_baseline.sql`），跨不兼容 schema 变更升级可能需要重建元数据数据库。不同 `v0.x` 版本之间的协议与 SDK 也可能发生不兼容调整，升级前请先查阅 [docs/zh/version-matrix.md](docs/zh/version-matrix.md)。
+> **公开预览期（`v0.x`）。从 `v0.1.0` 升级到 `v0.2.0` 必须新建元数据数据库。** SQLite 和 PostgreSQL 均不支持此次原地升级。请先备份并保留旧环境以便回滚。预览版之间的协议和 SDK 也可能不兼容，升级前请查阅[版本兼容矩阵](docs/zh/version-matrix.md)。
 
 ## 快速上手
 

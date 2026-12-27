@@ -10,7 +10,7 @@
 
 **lazy-observe** is a self-hosted observability platform compiled into a single pure-Go binary (`CGO_ENABLED=0`) for Linux `amd64` and `arm64`. It brings metrics, logs, traces, error tracking, Web Vitals, session replay, continuous profiling, alerting, and GenAI cost reporting into one project-isolated gateway. By default, it embeds VictoriaMetrics, VictoriaLogs, VictoriaTraces, `vmagent`, and the web UI for zero-dependency startup. When a single host is no longer enough, the same binary switches to a clustered high-availability topology backed by external Victoria clusters, PostgreSQL, Valkey or Redis, and S3-compatible object storage.
 
-> **Public preview (`v0.x`).** `v0.1.0` is a pre-GA release. Metadata still uses a single mutable baseline (`001_baseline.sql`) until GA (`v1.0`), so upgrading across incompatible schema changes may require recreating the metadata database. Protocols and SDKs may also change incompatibly between `v0.x` releases. Review [docs/version-matrix.md](docs/version-matrix.md) before upgrading.
+> **Public preview (`v0.x`). Upgrading from `v0.1.0` to `v0.2.0` requires a new metadata database.** Neither SQLite nor PostgreSQL supports this upgrade in place. Back up the old deployment and keep it available for rollback. Protocols and SDKs may also change incompatibly between previews. Check the [compatibility matrix](docs/version-matrix.md) before upgrading.
 
 ## Quickstart
 

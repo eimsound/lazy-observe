@@ -257,6 +257,7 @@ Replay and Profile check quotas from the narrowest key to the broadest after the
 | Server version | Go SDK | Node SDK | Browser SDK | Python SDK | Status |
 | --- | --- | --- | --- | --- | --- |
 | `dev` (`main` development baseline) | 0.1.0 | 0.1.0 | 0.1.0 | 0.1.0 | Verified |
+| `v0.2.0` | 0.1.0 | 0.1.0 | 0.1.0 | 0.1.0 | Verified |
 | `v0.1.0` | 0.1.0 | 0.1.0 | 0.1.0 | 0.1.0 | Verified |
 
 Notes:
@@ -264,6 +265,16 @@ Notes:
 - `v0.1.0` is the initial preview release on protocol **v0**, paired with all four SDK packages in `sdk/{go,node,browser,python}` at version `0.1.0`. `dev` tracks the unreleased `main` branch baseline (`main.Version=dev`) on protocol **v0**.
 - `Verified` means the server build, e2e suite, and each SDK's test suite passed on the same repository commit (Section 4).
 - This file is authoritative and updates on every server or SDK release. Any unlisted combination, such as a newly released SDK before server re-verification, is unverified and unsupported until tested.
+
+### Upgrading the server from `v0.1.0` to `v0.2.0`
+
+**Use a new metadata database.** The `001_baseline.sql` files changed for both SQLite and PostgreSQL. The new server refuses to start against the old database with `metadata migration 1 checksum mismatch`. Replacing the binary in place or rolling out new replicas against the same metadata database will fail.
+
+1. Follow the [operations guide](operations.md) to back up data, configuration and the platform key. Keep the old binary or image digest and the matching backups for rollback.
+2. For All-in-One, start with an empty data directory. For HA, provision a separate empty PostgreSQL database and check the new configuration with `lazy-observe doctor --ha` first.
+3. The new database does not inherit projects, tokens or alert rules. Reconfigure them and verify ingestion and queries before switching traffic.
+
+All four SDKs still use ingest protocol **v0**. Clients calling Issue AI directly must handle asynchronous analysis. Send a new `Idempotency-Key` with each new `POST /api/issues/:id/ai-analysis` request and reuse it for retries. After `202 Accepted`, poll the job at the returned `Location`. On success, read the result from `GET /api/issues/:id/ai-analysis`.
 
 ### 3.1 SDK runtime requirements
 
