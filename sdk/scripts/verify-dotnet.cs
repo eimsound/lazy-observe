@@ -10,6 +10,11 @@ foreach (var id in ids)
 {
     var path = Path.Combine(directory, $"{id}.{version}.nupkg");
     using var archive = ZipFile.OpenRead(path);
+    string framework = id == "LazyObserve.Fuju" ? "net11.0" : "net10.0";
+    var library = archive.Entries.Single(entry =>
+        entry.FullName.StartsWith("lib/", StringComparison.Ordinal) && entry.Name == $"{id}.dll");
+    if (library.FullName != $"lib/{framework}/{id}.dll")
+        throw new InvalidDataException($"Expected {id} targeting {framework}, found {library.FullName}");
     var manifest = archive.Entries.Single(entry => entry.FullName.EndsWith(".nuspec"));
     using var stream = manifest.Open();
     var package = XElement.Load(stream);
@@ -28,5 +33,5 @@ foreach (var id in ids)
             .Attribute("version")?.Value != version))
             throw new InvalidDataException($"Expected LazyObserve {version} dependency in {path}");
     }
-    Console.WriteLine($"Verified {id}.{version}.nupkg");
+    Console.WriteLine($"Verified {id}.{version}.nupkg ({framework})");
 }

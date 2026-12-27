@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -eu
-tag=sdk-dotnet-v0.1.0-preview.1
+tag=sdk-dotnet-v0.1.0-preview.2
 release() {
   SDK_TAG="$1" mise run --skip-tools sdk-dotnet-release
 }

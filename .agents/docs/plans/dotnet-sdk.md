@@ -28,6 +28,10 @@ SDK 保护自身 DSN 和项目令牌，拒绝重定向。中间件记录方法�
 
 - [x] 检查敏感信息和宿主行为，重构后重跑上述门禁，独立审查对照计划，按 do 条件决定是否复盘。无待定设计决策。
 
+## 0.1.0-preview.2 · 提高最低运行时版本
+
+.NET 8 和 9 均已于 2026-11-10 结束支持。按负责人要求，核心与 ASP.NET Core 使用当前 LTS 的 net10.0，Fuju 依赖仅提供 net11.0，适配包保留该目标。三个包共用 0.1.0-preview.2，服务端和已发布的 preview.1 均不变。
+
 ## 执行日志
 
 - 2026-12-27 18:56 +0800 `git status --short` → 干净。仅本地任务，跳过远程鉴权与 CI 查询。
@@ -43,6 +47,17 @@ SDK 保护自身 DSN 和项目令牌，拒绝重定向。中间件记录方法�
 - 2026-12-27 20:00 +0800 `mise run docs-build` → 双语站通过。945d5148 修正本地包源路径，按文档安装后 `dotnet build` 与两个示例运行成功。接收端不可用时请求仍按预期返回 200 或 500。
 - 2026-12-27 20:01 +0800 `mise run sdk-dotnet`、`LO_SDK_JOURNEYS_ONLY=dotnet mise run sdk-journeys` → 7102d809 收窄对上报路径的排除，Kestrel 测试由 5/10 次上报恢复为 10/10。三包构建与真实平台回读均通过。另验证 .NET 8 自包含应用运行成功。
 - 2026-12-27 20:03 +0800 独立规范与规格审查 → 凭据保护、业务路径、安装指南与贡献说明修正已复核通过。未修改服务端或发版流程。
+
+### 0.1.0-preview.2 验证
+
+- 2026-12-27 22:47 +0800 `dotnet run --file sdk/scripts/verify-dotnet.cs -- dist/dotnet/package/release 0.1.0-preview.1` → 新校验拦下 fecc4f2b 旧包的 lib/net8.0/LazyObserve.dll。
+- 2026-12-27 22:48 +0800 `mise run --skip-tools sdk-dotnet-release-test` → fecc4f2b 旧项目与 preview.2 标签不符。调整后通过，错误标签、版本不符与本地上传均被拒绝。
+- 2026-12-27 22:48 +0800 `BINARY=$PWD/poc/release-v0.2.0/lazy-observe-amd64 STORAGE_BIN_DIR=$PWD/.cache/storage-bin LO_SDK_JOURNEYS_ONLY=dotnet bash scripts/sdk-journeys.sh` → v0.2.0 五项回读通过。
+- 2026-12-27 22:49 +0800 `mise run workflow-check && mise run ci-changes-test && mise run release-prerequisites-test && mise run release-snapshot-check` → 工作流和发布配置检查通过。
+- 2026-12-27 22:50 +0800 `UV_OFFLINE=1 mise run docs-build` → 双语文档通过。
+- 2026-12-27 22:50 +0800 `SDK_TAG=sdk-dotnet-v0.1.0-preview.2 mise run --skip-tools sdk-dotnet-release` → 118116a8 五组测试与三包校验通过，核心和 ASP.NET Core 测试分别使用 .NET 10 自包含模式和 .NET 11，Fuju 使用 .NET 11。
+- 2026-12-27 22:51 +0800 `bash poc/nuget-preview2/packjourney/scripts/sdk-journeys.sh` → 保留上面的服务端、存储和语言参数，用隔离缓存和本地包替换项目引用，118116a8 三类 OTLP 信号、异常和 HTTP 直方图回读通过。cmp 确认还原的核心包与本地产物一致。
+- 2026-12-27 22:52 +0800 `dotnet run --file poc/nuget-preview2/verify-target.cs -- dist/dotnet/package/release` → 118116a8 三个程序集的 TargetFrameworkAttribute 分别为 10、10、11。临时反射检查器提示 IL2026，未做裁剪。
 
 ## 后续切片 · NuGet 首次发布
 

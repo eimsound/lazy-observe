@@ -1,18 +1,18 @@
-# C# / .NET — 0.1.0-preview.1
+# C# / .NET — 0.1.0-preview.2
 
 ## nuget.org
 
-预览版在 nuget.org 上架后，在项目目录按需执行。手动采集只需核心包，Web 项目可加装 ASP.NET Core 适配器（均为 net8.0），net11.0 桌面项目可加装 Fuju 适配器。
+此版本在 nuget.org 上架后，在项目目录按需执行。上架前可使用下方的本地源。手动采集只需核心包，Web 项目可加装 ASP.NET Core 适配器（均为 net10.0），net11.0 桌面项目可加装 Fuju 适配器。
 
 ```bash
-dotnet add package LazyObserve --version 0.1.0-preview.1 --source https://api.nuget.org/v3/index.json
-dotnet add package LazyObserve.AspNetCore --version 0.1.0-preview.1 --source https://api.nuget.org/v3/index.json
-dotnet add package LazyObserve.Fuju --version 0.1.0-preview.1 --source https://api.nuget.org/v3/index.json
+dotnet add package LazyObserve --version 0.1.0-preview.2 --source https://api.nuget.org/v3/index.json
+dotnet add package LazyObserve.AspNetCore --version 0.1.0-preview.2 --source https://api.nuget.org/v3/index.json
+dotnet add package LazyObserve.Fuju --version 0.1.0-preview.2 --source https://api.nuget.org/v3/index.json
 ```
 
 ## 本地源示例
 
-使用 SDK 11.0.100 和 .NET 8 目标包，在仓库根目录打包 net8.0 核心库和 ASP.NET Core 库到本地源，并在仓库外创建示例。
+使用 SDK 11.0.100，测试所需的 .NET 10 目标包和运行时包由 NuGet 还原。在仓库根目录打包 net10.0 核心库和 ASP.NET Core 库到本地源，并在仓库外创建示例。
 
 ```bash
 mise run sdk-dotnet
@@ -20,8 +20,8 @@ feed="$PWD/dist/dotnet/package/release"
 cd "$(mktemp -d)"
 dotnet new web -n Probe
 cd Probe
-dotnet add package LazyObserve --version 0.1.0-preview.1 --source "$feed"
-dotnet add package LazyObserve.AspNetCore --version 0.1.0-preview.1 --source "$feed"
+dotnet add package LazyObserve --version 0.1.0-preview.2 --source "$feed"
+dotnet add package LazyObserve.AspNetCore --version 0.1.0-preview.2 --source "$feed"
 read -rs -p 'Local project DSN: ' LAZY_OBSERVE_DSN
 export LAZY_OBSERVE_DSN
 ```
@@ -101,7 +101,7 @@ await client.FlushAsync();
 mise run sdk-dotnet
 feed="$PWD/dist/dotnet/package/release"
 project=/path/to/MyApp.csproj
-dotnet add "$project" package LazyObserve.Fuju --version 0.1.0-preview.1 --no-restore
+dotnet add "$project" package LazyObserve.Fuju --version 0.1.0-preview.2 --no-restore
 dotnet restore "$project" -p:RestoreAdditionalProjectSources="$feed"
 ```
 

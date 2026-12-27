@@ -209,7 +209,7 @@ flowchart LR
 | 浏览器 | `@lazy-observe/browser`、`@lazy-observe/react` | `pnpm add @lazy-observe/browser @lazy-observe/react` | 错误捕获、Web Vitals、`fetch`/XHR 链路、会话回放、React 错误边界与路由追踪 | [docs/zh/sdk/browser.md](docs/zh/sdk/browser.md) |
 | 浏览器构建 | `@lazy-observe/bundler-plugin` | `pnpm add -D @lazy-observe/bundler-plugin` | Vite 插件与 `lazy-observe-sourcemaps` CLI（使用 `los_...` 上传令牌） | [docs/zh/sdk/browser.md#source-map](docs/zh/sdk/browser.md#source-map) |
 | Python | `lazy-observe` | `uv add lazy-observe` | Django（WSGI/ASGI 与流式响应）、DRF、`logging`、DB 查询、LLM 埋点、实验性 CPU 剖析（3.15t） | [docs/zh/sdk/python.md](docs/zh/sdk/python.md) |
-| C# / .NET | `LazyObserve`, `LazyObserve.AspNetCore` (net8.0), `LazyObserve.Fuju` (net11.0) | 本地源 · 发布后可用 NuGet | ASP.NET Core · Fuju · 0.1.0-preview.1 | [docs/zh/sdk/dotnet.md](docs/zh/sdk/dotnet.md) |
+| C# / .NET | `LazyObserve`, `LazyObserve.AspNetCore` (net10.0), `LazyObserve.Fuju` (net11.0) | [NuGet](https://www.nuget.org/packages/LazyObserve) · 本地源 | ASP.NET Core · Fuju · 0.1.0-preview.2 | [docs/zh/sdk/dotnet.md](docs/zh/sdk/dotnet.md) |
 
 服务端与各端 SDK 的协议及版本兼容关系见 [docs/zh/version-matrix.md](docs/zh/version-matrix.md)。
 
