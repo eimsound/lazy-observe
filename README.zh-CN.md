@@ -10,7 +10,7 @@
 
 **lazy-observe** 是采用纯 Go 静态编译（`CGO_ENABLED=0`，支持 Linux `amd64` 与 `arm64`）的单二进制自托管可观测性平台。它在一个项目隔离的网关内统一覆盖指标、日志、链路、错误追踪、Web Vitals、会话回放、持续性能剖析、告警以及 GenAI 成本统计。默认形态下，单个二进制内嵌 VictoriaMetrics、VictoriaLogs、VictoriaTraces、`vmagent` 与 Web UI，零外部依赖即可启动；需要扩展容量或高可用时，同一份二进制可切换到集群高可用（Clustered-HA）拓扑，对接外部 Victoria 集群、PostgreSQL、Valkey 或 Redis 以及 S3 兼容对象存储。
 
-> **公开预览期（`v0.x`）。从 `v0.1.0` 升级到 `v0.2.0` 必须新建元数据数据库。** SQLite 和 PostgreSQL 均不支持此次原地升级。请先备份并保留旧环境以便回滚。预览版之间的协议和 SDK 也可能不兼容，升级前请查阅[版本兼容矩阵](docs/zh/version-matrix.md)。
+> **公开预览版（`v0.x`）。** [查看最新发布](https://github.com/eimsound/lazy-observe/releases/latest)
 
 ## 快速上手
 
@@ -235,7 +235,7 @@ flowchart LR
 
 - **仅使用 Victoria 存储。** 指标、日志与链路存储固定采用 VictoriaMetrics、VictoriaLogs 与 VictoriaTraces，不支持 Loki/LogQL 或 Tempo/TraceQL 后端。
 - **不内置拖拽大屏，对接 Grafana 与 Perses。** 内置页面聚焦固定诊断工作流（**总览**、**性能**、**主机**、**LLM 可观测性**、**指标/日志/链路**、**持续剖析**），自定义大盘交由 Grafana 或 Perses，详见 [docs/zh/grafana-perses.md](docs/zh/grafana-perses.md)。
-- **公开预览期（`v0.x`）。** 在 GA（`v1.0`）引入只增不改的迁移链之前，元数据基线保持可变，跨不兼容 schema 变更升级可能需要重建元数据数据库。生产选型前请先阅读 [docs/zh/comparison.md](docs/zh/comparison.md) 中的产品边界说明。
+- **适用场景。** 选型前请阅读[功能对比与产品边界](docs/zh/comparison.md)。
 - **安全漏洞上报。** 如发现疑似安全漏洞，请通过 `eimsound/lazy-observe` 仓库的 GitHub Security Advisories 私下提交，不要在公开 Issue 中披露细节，详见 [SECURITY.md](SECURITY.md)。
 
 ## 本地开发

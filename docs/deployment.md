@@ -263,7 +263,7 @@ A fingerprint mismatch means the configured key differs from the key this deploy
 
 Key rotation does not re-encrypt existing ciphertext, so values sealed with the previous key remain unreadable. Re-enter the AI provider API key in **System > AI settings** to seal it under the new key. A new key also derives new self-monitoring project tokens (`self-monitoring` and, when `self_monitoring.web` is enabled, `self-monitoring-web`) on the next startup, and startup bootstrap automatically revokes the previous `self-monitoring` and `self-monitoring-web` tokens derived from the old key so those credentials stop authenticating ingest immediately.
 
-Back up the key with the same care as the metadata database, because losing it makes sealed values unrecoverable. Because the `platform_key_fingerprints` table is part of the metadata baseline, a SQLite or PostgreSQL database created by an older preview baseline refuses to start with `metadata migration 1 checksum mismatch` before the fingerprint check runs. During public preview, recreate the development database (see [Operations](operations.md)) while keeping the same key file so the first startup records the matching fingerprint.
+Back up the platform key alongside the metadata database. Losing the key makes encrypted values unrecoverable.
 
 ### Optional AI access layer
 
@@ -494,25 +494,18 @@ The Deployment uses the gateway image and digest and mounts `aiAgent.token.key` 
 
 ### Pinning the gateway image by digest
 
-`image.digest` accepts a registry digest formatted as `sha256:` followed by 64 lowercase hexadecimal characters. When set, the chart renders `<repository>:<tag>@<digest>`, or `<repository>@<digest>` when `image.tag` is empty. The digest selects the exact image bytes that run. A malformed digest fails template rendering rather than silently falling back to a mutable tag:
+Each server release includes a `helm-values-lazy-observe-<version>.yaml` file with the tag and digest of the signed multi-architecture image. The following commands replace the local `lazy-observe-image.yaml` with the latest release file and run Helm only after the download succeeds.
 
 ```sh
-helm upgrade --install lazy-observe deploy/helm/lazy-observe \
-  --namespace lazy-observe \
-  --set secret.existingSecret=lazy-observe \
-  --set image.tag=0.1.0 \
-  --set image.digest=sha256:...
-```
-
-Avoid copying digests by hand. Every server release builds local per-architecture immutable OCI archives with `docker/build-push-action` (`push: false`), merges and pushes the multi-architecture index to `ghcr.io/eimsound/lazy-observe` with `crane push --index`, signs it with Cosign, attaches SLSA provenance and SPDX SBOM attestations, and attaches `helm-values-lazy-observe-<version>.yaml` rendered from that pushed index digest to the GitHub Release:
-
-```sh
-gh release download v0.1.0 --pattern 'helm-values-lazy-observe-*.yaml'
+gh release download --repo eimsound/lazy-observe \
+  --pattern 'helm-values-lazy-observe-*.yaml' --output lazy-observe-image.yaml --clobber &&
 helm upgrade --install lazy-observe deploy/helm/lazy-observe \
   --namespace lazy-observe \
   -f deploy/helm/lazy-observe/values-standalone-ha-cluster.yaml \
-  -f helm-values-lazy-observe-0.1.0.yaml
+  -f lazy-observe-image.yaml
 ```
+
+For manual configuration, set `image.digest` to `sha256:` followed by 64 lowercase hex digits. The chart renders `<repository>@<digest>` when `image.tag` is empty and `<repository>:<tag>@<digest>` otherwise. The digest selects the image. An invalid digest fails template rendering.
 
 Always quote `image.tag` in YAML (`tag: "0.1"`). Without quotes, YAML parses `0.10` as a number and drops the trailing zero (`0.1`). The chart stringifies numeric tags so templates still render, but the rendered tag no longer matches the intended release.
 
@@ -559,8 +552,6 @@ Startup coordinates schema initialization using a PostgreSQL advisory lock, boun
 
 After migration coordination finishes, a second PostgreSQL advisory lock serializes first-run `admin`, `default` project, and self-monitoring bootstrap. Multiple replicas can therefore start together against an empty database without racing seed records or credentials.
 
-Before the first supported release, SQLite and PostgreSQL each maintain one mutable `001_baseline.sql`. Recreate the development database after an incompatible schema change; databases created by older preview builds are not a supported upgrade source. See [Operations](operations.md) for backup and reset steps.
-
 ## S3-compatible blob storage
 
 ```yaml
@@ -582,27 +573,13 @@ Retention applies globally per signal, not per project. In all-in-one mode, the 
 
 Lowering retention makes older data eligible for storage engine or janitor deletion. Back up data before shortening retention windows.
 
-## Pre-release replacement and backup
+## Backup and recovery
 
 > See [Operations](operations.md) for the day-two runbook covering All-in-one and HA hot and cold backups, restore verification with `lazy-observe doctor --ha`, upgrades and rollbacks, key rotation (`admin reset-key-fingerprint`), and password recovery (`admin reset-password`).
 
-`v0.x` releases are public previews. Upgrading may require recreating the metadata database, and protocols and SDKs may change incompatibly between versions. The database baseline remains mutable until the first supported release, which is not `v0.1.0` and has no scheduled date.
-
-For a default all-in-one local deployment:
-
-1. Stop the server cleanly and wait for all supervised children to exit.
-2. Copy the entire configured `data_dir` as one consistent backup.
-3. Replace the single `lazy-observe` binary, which bundles the web UI, storage manifest, and four pinned platform executables as one unit.
-4. If the new build changed the database baseline, recreate the development `data_dir`. Otherwise start the gateway normally; it validates and atomically refreshes extracted binaries under `data_dir/bin` and checks the metadata baseline.
-5. Check `/readyz` and `/healthz`, sign in, and verify signal queries before deleting the backup.
-
-Deployments using the development `storage_bin_dir` override must replace all four executables in that directory as a matching set alongside the gateway.
-
-Never copy live SQLite and storage directories as a consistent backup. In-place metadata upgrades and downgrades between preview builds are unsupported. Keep an old data directory paired with the exact binary that created it.
+For an all-in-one deployment, stop the service and wait for its child processes to exit before copying the entire `data_dir`. Keep the matching binary or image digest with the backup.
 
 Back up external state separately. Use PostgreSQL-native backups for metadata, S3 versioning or snapshots for blobs, and each external Victoria backend's backup tools. Copying `data_dir` alone does not cover external backends.
-
-For PostgreSQL, create a fresh database after a baseline change. Database-native backups remain useful for forensics, but newer preview builds are not guaranteed to upgrade them. The first supported release will introduce an append-only migration contract before user upgrades are supported.
 
 The Helm chart sets a built-in `startupProbe` ceiling of 150 seconds (`periodSeconds: 5`, `failureThreshold: 30`). Keep `meta.migrationLockTimeout` plus expected schema creation time well below 150 seconds, or customize the chart template if initialization needs longer. Initializing replicas remain unready, and the startup probe holds off liveness checks until initialization completes.
 

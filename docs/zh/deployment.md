@@ -263,7 +263,7 @@ Helm Chart 会将单一 Secret 以只读方式挂载到 `/etc/lazy-observe-key/s
 
 轮换不是透明重加密，旧密文不会被重新封装，原有加密数据保持不可读。实操中需重新进入 **系统 → AI 设置** 输入并保存 AI Provider API Key，用新密钥重新加密入库。换用新密钥后，下次启动也会派生新的自监控项目 Token（`self-monitoring`，以及启用 `self_monitoring.web` 时的 `self-monitoring-web`），并由启动引导自动吊销旧密钥派生的 `self-monitoring` 与 `self-monitoring-web` Token，旧凭据随即无法再用于上报。
 
-请像备份数据库一样妥善备份该密钥，密钥丢失后旧密文不可找回。`platform_key_fingerprints` 表已并入元数据基线，若元数据数据库（SQLite 文件或 PostgreSQL 库）由较早预览版基线创建，启动会在指纹校验之前先因 `metadata migration 1 checksum mismatch` 失败。公开预览期间请按[运维手册](operations.md)重建该开发库并保留原密钥文件，首次启动即会记下当前密钥指纹。
+请将平台密钥与元数据数据库一起备份。丢失密钥后，已加密的内容无法恢复。
 
 ### 可选 AI 访问层
 
@@ -494,25 +494,18 @@ Agent Deployment 复用网关镜像与 digest，只读挂载 `aiAgent.token.key`
 
 ### 按 digest 固定网关镜像
 
-`image.digest` 接收镜像仓库 digest，格式为 `sha256:` 加 64 位小写十六进制字符。设置后，Chart 会渲染为 `<repository>:<tag>@<digest>`；若 `image.tag` 为空，则渲染为 `<repository>@<digest>`。实际拉取的镜像字节由 digest 而非 tag 决定；若 digest 格式非法，模板渲染直接失败，不会静默回退到可变 tag：
+每个服务端 Release 都附带 `helm-values-lazy-observe-<version>.yaml`，其中的 `image.tag` 和 `image.digest` 对应同一份已签名的多架构镜像。以下命令用最新发布版的文件覆盖本地 `lazy-observe-image.yaml`，下载成功后交给 Helm。
 
 ```sh
-helm upgrade --install lazy-observe deploy/helm/lazy-observe \
-  --namespace lazy-observe \
-  --set secret.existingSecret=lazy-observe \
-  --set image.tag=0.1.0 \
-  --set image.digest=sha256:...
-```
-
-尽量避免手工复制 digest。每次服务端发版都会先通过 `docker/build-push-action`（`push: false`）按架构构建本地不可变 OCI 归档，再通过 `crane push --index` 合并并推送多架构索引到 `ghcr.io/eimsound/lazy-observe`，完成 Cosign 签名以及 SLSA provenance 与 SPDX SBOM 证明后，按刚推送的多架构索引 digest 生成 `helm-values-lazy-observe-<version>.yaml` 并附到同一 GitHub Release 下：
-
-```sh
-gh release download v0.1.0 --pattern 'helm-values-lazy-observe-*.yaml'
+gh release download --repo eimsound/lazy-observe \
+  --pattern 'helm-values-lazy-observe-*.yaml' --output lazy-observe-image.yaml --clobber &&
 helm upgrade --install lazy-observe deploy/helm/lazy-observe \
   --namespace lazy-observe \
   -f deploy/helm/lazy-observe/values-standalone-ha-cluster.yaml \
-  -f helm-values-lazy-observe-0.1.0.yaml
+  -f lazy-observe-image.yaml
 ```
+
+如需手动设置，`image.digest` 必须为 `sha256:` 加 64 位小写十六进制字符。Chart 根据 `image.tag` 是否为空渲染 `<repository>@<digest>` 或 `<repository>:<tag>@<digest>`。digest 决定实际拉取的镜像，格式错误会导致模板渲染失败。
 
 YAML 中的 `image.tag` 务必加引号（`tag: "0.1"`）。不加引号时，YAML 解析器会把 `0.10` 当作浮点数并抹去末尾的零变成 `0.1`；尽管 Chart 会把数字型 tag 转回字符串避免渲染报错，但版本号已与预期不符。
 
@@ -559,8 +552,6 @@ meta:
 
 迁移协调完成后，第二把 PostgreSQL 咨询锁会串行化首次启动的 `admin`、`default` 项目与自监控初始化。多副本因此可以同时连接空库启动，不会在种子数据或凭据上发生竞态。
 
-首个受支持版本发布前，SQLite 与 PostgreSQL 各只维护一份可变的 `001_baseline.sql`。遇到不兼容 Schema 变更后需重建开发库；较早预览版生成的数据库不属于受支持的升级来源，操作细节详见[运维手册](operations.md)。
-
 ## S3 兼容对象存储
 
 ```yaml
@@ -582,27 +573,13 @@ blob:
 
 调短保留时长会让更早的数据进入引擎或清理器删除范围；若历史数据仍有用，请先备份。
 
-## 预览期版本替换与备份
+## 备份与恢复
 
 > 单机嵌入式（All-in-One）与 HA 模式的冷/热备份、`lazy-observe doctor --ha` 恢复自检、升级回滚、密钥轮换（`admin reset-key-fingerprint`）与密码应急重置（`admin reset-password`）完整步骤见[运维手册](operations.md)。
 
-`v0.x` 属于公开预览版本。升级可能需要重建元数据数据库，协议与 SDK 在版本之间也可能出现不兼容调整。在首个受支持版本发布前，数据库基线保持可变；首个受支持版本不是 `v0.1.0`，目前也没有排期。
-
-默认单机嵌入式（All-in-One）部署的替换步骤：
-
-1. 优雅停止服务，等待全部受管子进程退出。
-2. 完整拷贝配置好的 `data_dir` 作为一致性备份。
-3. 替换单一 `lazy-observe` 可执行文件，该文件已打包 Web UI、存储清单和四套固定版本的平台存储可执行文件。
-4. 若新版本变更了数据库基线，重建开发用 `data_dir`；否则直接启动网关。启动时会自动校验并原子更新 `data_dir/bin` 下解压的二进制，同时核对元数据基线。
-5. 检查 `/readyz` 与 `/healthz`，登录控制台并验证信号查询正常后，再清理备份。
-
-显式使用开发覆写项 `storage_bin_dir` 的部署，须把目录内四套可执行文件作为配套组合与网关一并更新。
-
-切勿把运行中的 SQLite 和存储目录直接拷贝当作一致性备份。预览期版本间不支持元数据原地升级或降级。旧数据目录只能与创建它的精确二进制版本成对保留。
+单机部署应先停止服务，等待受管子进程退出，再完整备份 `data_dir`。请保留与备份对应的二进制文件或镜像摘要。
 
 外部状态需分别备份：外部元数据走 PostgreSQL 原生备份，外部 Blob 依赖 S3 版本控制或快照，外部信号存储按各自支持的备份方案处理。在这些架构下，仅备份 `data_dir` 是不够的。
-
-PostgreSQL 遇到基线变更后需启用全新的开发库。原有数据库备份可用于排查，但不保证能被新版本直接升级。首个受支持版本在开放用户升级前，必须先引入并文档化追加式迁移契约。
 
 Helm Chart 内置的 `startupProbe` 上限为 150 秒（`periodSeconds: 5`、`failureThreshold: 30`）。请确保 `meta.migrationLockTimeout` 与预期建表耗时之和明显低于 150 秒；若初始化需要更长时间，请定制 Chart 模板。等待与初始化期间的实例保持未就绪状态，启动探针可防止存活探针在初始化完成前误杀容器。
 

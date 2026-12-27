@@ -2,13 +2,6 @@
 
 This runbook covers All-in-one (single-node embedded) and HA (multi-replica) deployments of lazy-observe. It describes backup, restore, read-only preflight checks, upgrades, rollbacks, and emergency key or password recovery.
 
-> **v0.x public preview compatibility constraint**
->
-> Before the first supported release, SQLite and PostgreSQL each maintain one mutable `001_baseline.sql` metadata baseline. In-place upgrade and downgrade migration chains across incompatible schema changes are not supported.
->
-> - Within the same metadata baseline version, normal and crash restarts preserve committed data, and you can replace the binary or roll container images in place.
-> - Across metadata baseline versions, an older database fails at startup with `metadata migration 1 checksum mismatch` and requires recreating the metadata database. Check the target release notes and [version-matrix.md](version-matrix.md) before upgrading.
-
 ## 1. Persistent state and backup inventory
 
 Before backing up a deployment, separate authoritative persistent state from artifacts that startup rebuilds automatically.
@@ -136,7 +129,7 @@ In HA mode, each replica's `<data_dir>` is an ephemeral scratch directory used t
 4. Back up the platform encryption key and deployment configuration:
 
    - Back up `security.secret_key_file` encrypted (in Kubernetes, `encryptionKey.existingSecret` or `<fullname>-encryption-key`).
-   - Save `config.yaml`, Helm values, and the deployed container image's immutable digest (such as `ghcr.io/eimsound/lazy-observe:0.1.0@sha256:...`).
+   - Save `config.yaml`, Helm values, and the deployed container image's immutable digest (such as `ghcr.io/eimsound/lazy-observe:<tag>@sha256:...`).
 
 5. Skip Redis or Valkey for consistent backups:
 
@@ -243,9 +236,7 @@ Administrators can set `issue_analysis_history_retention_days` in AI settings to
 
 ### 4.1 Pre-upgrade checklist
 
-1. Read the target release notes and [version-matrix.md](version-matrix.md):
-   - Check whether `001_baseline.sql` changed. During the `v0.x` preview phase, baseline changes require recreating the metadata database and do not support in-place upgrades.
-   - Check whether protocol changes require upgrading client SDKs together with the server.
+1. Check the [target release notes](https://github.com/eimsound/lazy-observe/releases) to confirm these steps apply to your deployment.
 2. Complete the Section 2 backup and record the current binary version or container image `tag@sha256:<digest>`.
 3. For container and Helm deployments, use the `helm-values-lazy-observe-<version>.yaml` file attached to the GitHub Release to pin the immutable image digest.
 4. In standalone/HA mode, confirm `error_inbox.receipt_retention` (Helm `errorInbox.receiptRetention`, env `LO_ERROR_INBOX_RECEIPT_RETENTION`) matches the external VictoriaLogs retention. `retention.logs` only drives embedded storage, and receipts otherwise inherit it. The startup warning about ignored signal retention prints the effective receipt retention.
@@ -255,7 +246,7 @@ Administrators can set `issue_analysis_history_retention_days` in AI settings to
 1. Stop the service cleanly with `SIGTERM`.
 2. Run Option A cold backup from Section 2.1.
 3. Replace the single `lazy-observe` binary (or update the Docker Compose image tag and digest). Release archives embed the web UI, checksum manifest, and four matched Victoria binaries. Never mix versions inside `storage_bin_dir`; if you use that development or offline override, replace all four binaries together.
-4. If the new release changed the metadata baseline, keep the old `<data_dir>` backup and initialize a fresh database. If the baseline did not change, start the new binary directly; startup verifies and atomically refreshes `<data_dir>/bin`.
+4. Start the service. The gateway checks the metadata baseline and refreshes `<data_dir>/bin`. If validation fails, stop the upgrade and keep the original data intact.
 5. Run the probes and query checks in Section 3.3 before removing the old backup.
 
 ### 4.3 HA upgrade
@@ -267,7 +258,7 @@ Administrators can set `issue_analysis_history_retention_days` in AI settings to
    lazy-observe doctor --ha --config /etc/lazy-observe/config.yaml
    ```
 
-   If the new release is incompatible with the existing PostgreSQL baseline, `metadata-postgres` prints `FAIL` right away without disrupting running replicas.
+   If `metadata-postgres` reports `FAIL`, keep the current replicas running and investigate before continuing.
 
 3. After every preflight check prints `PASS`, roll the replicas:
    - **Kubernetes and Helm.** The chart uses `RollingUpdate` and `PodDisruptionBudget`. The `pre-stop` hook sends `SIGUSR1` so `/readyz` returns `503`, waits through the endpoint-removal window, and then sends `SIGTERM` for graceful shutdown.
@@ -278,16 +269,9 @@ Administrators can set `issue_analysis_history_retention_days` in AI settings to
 
 ### 4.4 Rollback
 
-#### Same metadata baseline
-
-1. Stop the new release (or roll back to the previous image digest or binary).
-2. If the new release wrote no incompatible data, start the previous binary directly. If you suspect dirty writes, restore the pre-upgrade backup from Section 3 first.
-3. Rerun `/readyz`, `/healthz`, and the signal query checks.
-
-#### Across metadata baselines
-
-- Never start an older binary against a metadata database created by a newer baseline.
-- Restore the pre-upgrade database or data directory backup together with the exact pre-upgrade binary or image digest. In HA mode, run `lazy-observe doctor --ha` to confirm baseline and key fingerprint parity before restoring traffic.
+1. Stop the new release and switch back to the previous binary or image digest.
+2. If you need to restore data, preserve any new writes first, then follow Section 3 using the matching pre-upgrade backup. In HA mode, run `lazy-observe doctor --ha` to verify the metadata baseline and platform key fingerprint.
+3. Verify `/readyz`, `/healthz`, and signal queries before restoring traffic.
 
 ## 5. Emergency procedures
 
