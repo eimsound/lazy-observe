@@ -36,7 +36,7 @@
     "after 3am on monday"
   ],
   "dependencyDashboard": {
-    "enabled": false
+    "enabled": true
   },
   "semanticCommits": "enabled",
   "semanticCommitType": "chore",
