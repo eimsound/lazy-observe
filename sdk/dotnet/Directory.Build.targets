@@ -1,0 +1,22 @@
+<Project>
+  <PropertyGroup Condition="'$(OutputType)' == 'Library'">
+    <Authors>lazy-observe contributors</Authors>
+    <RepositoryType>git</RepositoryType>
+    <RepositoryUrl>https://github.com/eimsound/lazy-observe</RepositoryUrl>
+    <PackageProjectUrl>$(RepositoryUrl)</PackageProjectUrl>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <Description Condition="'$(MSBuildProjectName)' == 'LazyObserve.Fuju'">Capture unhandled exceptions in Fuju applications with lazy-observe.</Description>
+  </PropertyGroup>
+
+  <!-- NuGet cannot resolve the SDK README's repository-relative links. -->
+  <Target Name="GeneratePackageReadme" BeforeTargets="_GetPackageFiles" Condition="'$(PackageReadmeFile)' == 'README.md'">
+    <ItemGroup>
+      <_ReadmeLine Include="# $(MSBuildProjectName)" />
+      <_ReadmeLine Include="$(Description)" />
+      <_ReadmeLine Include="[Quickstart]($(RepositoryUrl)/blob/main/docs/sdk/dotnet.md) · [中文指南]($(RepositoryUrl)/blob/main/docs/zh/sdk/dotnet.md)" />
+      <None Include="$(IntermediateOutputPath)README.md" Pack="true" PackagePath="/" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(IntermediateOutputPath)README.md" Lines="@(_ReadmeLine)" Overwrite="true" Encoding="UTF-8" />
+  </Target>
+</Project>

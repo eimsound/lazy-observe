@@ -109,8 +109,8 @@ journeys_task=$(sed -n '/^\[tasks\.sdk-journeys\]$/,/^\[tasks\.install-check\]$/
 [[ $journeys_task == *'bash scripts/sdk-journeys.sh'* ]] || fail 'mise sdk-journeys must run scripts/sdk-journeys.sh'
 journeys_script=scripts/sdk-journeys.sh
 [[ -f $journeys_script ]] || fail 'scripts/sdk-journeys.sh is missing'
-rg -Fq 'all_journeys=(go node python browser)' "$journeys_script" ||
-  fail 'sdk-journeys.sh must run the go, node, python and browser journeys in that order'
+rg -Fq 'all_journeys=(go node python browser dotnet)' "$journeys_script" ||
+  fail 'sdk-journeys.sh must run the go, node, python, browser and dotnet journeys in that order'
 if rg -n 'exit 77|SKIP:' "$journeys_script"; then
   fail 'sdk-journeys.sh must fail, not skip, when a toolchain is missing'
 fi

@@ -16,7 +16,7 @@ List every command run and its real result. Do not mark a check complete if it w
 - [ ] HA E2E passes (`mise run e2e-ha`) when clustering, shared state, S3, probes, or shutdown changed.
 - [ ] Relevant performance gates pass (`mise run perf-release`, `mise run perf-ha`, or `mise run performance-gates`) when packaging or performance-sensitive behavior changed; `e2e-ha` alone is not a performance gate.
 - [ ] PostgreSQL dialect tests pass (`mise run test-meta-pg`) when metadata schema/query behavior changed.
-- [ ] Client SDK checks pass (`mise run sdk-go`, `sdk-node`, `sdk-browser`, or `sdk-python`) when `sdk/` changed; protocol changes update `docs/version-matrix.md` in this PR.
+- [ ] Client SDK checks pass (`mise run sdk-go`, `sdk-node`, `sdk-browser`, `sdk-python`, or `sdk-dotnet`) when `sdk/` changed; protocol changes update `docs/version-matrix.md` in this PR.
 - [ ] Workflows pass static validation (`mise run workflow-check`, plus `mise run ci-changes-test` when path grouping changed) when `.github/` changed, and the pull request's `ci-ok` check passes; report both results separately.
 
 ## Change checks

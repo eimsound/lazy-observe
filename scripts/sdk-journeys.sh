@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 起一个真实的 lazy-observe 平台，依次跑四个客户端 SDK 的 journey（sdk/{go,node,python,browser}/e2e.sh）。
+# 起一个真实的 lazy-observe 平台，依次跑五个客户端 SDK 的 journey。
 # 入口是 `mise run sdk-journeys`（先构建带前端的二进制、下载 storage 二进制、准备 Python venv）。
 #
 # 平台：临时 data_dir（新 SQLite 元数据库）、空 cwd、白名单环境变量、空闲的网关端口与组件端口偏移，
@@ -15,10 +15,10 @@ set -euo pipefail
 # 可选环境变量：
 #   BINARY / STORAGE_BIN_DIR          平台二进制与 storage 二进制目录，默认 bin/lazy-observe、.cache/storage-bin
 #   LO_SDK_JOURNEYS_ONLY              逗号或空格分隔的子集，例如 go,browser 或 "go browser"（CI 传的是 ci-changes 的
-#                                     sdk_journeys_only，空格分隔）；空 = 默认 go,node,python,browser（按此顺序）
+#                                     sdk_journeys_only，空格分隔）；空 = 默认 go,node,python,browser,dotnet（按此顺序）
 #   LO_SDK_JOURNEYS_READY_TIMEOUT     等 /readyz 的秒数，默认 120
 #   LO_E2E_KEEP=1                     保留临时目录（journey 自己的临时目录也由它控制）
-# 顺序不能换成并行：四个 journey 的示例端口虽已互不重叠（16320–16620），但共用同一个平台，没有为并行设计。
+# 顺序不能换成并行：各个 journey 的示例端口虽已互不重叠（16320–16620），但共用同一个平台，没有为并行设计。
 #
 # 中断清理：平台和每个 journey 各占一个独立进程组（`set -m` 下起的后台任务，组 ID 即其 PID）。
 # 收到 TERM/INT/HUP 或正常退出时，cleanup 对整个组先 TERM，到期（平台 45s、journey 15s）再 KILL。
@@ -29,7 +29,7 @@ set -euo pipefail
 root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 cd "$root"
 
-all_journeys=(go node python browser)
+all_journeys=(go node python browser dotnet)
 ready_timeout=${LO_SDK_JOURNEYS_READY_TIMEOUT:-120}
 shutdown_timeout=45 # 平台：等它自己优雅停掉受管的 Victoria 组件
 journey_stop_timeout=15 # journey：只有示例进程和临时目录要收拾
@@ -75,6 +75,9 @@ case $storage_input in
 esac
 [[ -x $binary ]] || fail "platform binary is missing or not executable: $binary (run mise run build)"
 [[ -d $storage ]] || fail "storage binary directory is missing: $storage (run mise run storage-bins)"
+if [[ " ${journeys[*]} " == *" dotnet "* ]]; then
+  mise install dotnet@11.0.100
+fi
 if [[ " ${journeys[*]} " == *" python "* ]]; then
   [[ -x $root/sdk/python/.venv/bin/python ]] ||
     fail "sdk/python/.venv is missing (run mise run sdk-python)"
@@ -272,7 +275,11 @@ for name in "${journeys[@]}"; do
   # cleanup 对整个组发信号，示例、构建和浏览器都跟着停；TMPDIR 指到 $work/journeys，journey 被 KILL 时
   # 它自己的临时目录也会随 $work 删掉。stdin 接 /dev/null，后台组读终端会被 SIGTTIN 停住。
   set -m
-  TMPDIR=$work/journeys sh "$root/sdk/$name/e2e.sh" </dev/null &
+  command_args=(sh "$root/sdk/$name/e2e.sh")
+  if [[ $name == dotnet ]]; then
+    command_args=(mise exec dotnet@11.0.100 -- "${command_args[@]}")
+  fi
+  TMPDIR=$work/journeys "${command_args[@]}" </dev/null &
   journey_pid=$!
   set +m
   status=0

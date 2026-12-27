@@ -1,6 +1,6 @@
 # lazy-observe SDKs
 
-lazy-observe 官方客户端 SDK，包含 Go、Node、Browser 和 Python 四语言包，位于本仓库 `sdk/` 目录下。各语言包相互独立，可按需选用。
+lazy-observe 官方客户端 SDK，包含 Go、Node、Browser、Python 和 C# 预览版，位于本仓库 `sdk/` 目录下。各语言包相互独立，可按需选用。
 
 ## 包目录
 
@@ -10,6 +10,7 @@ lazy-observe 官方客户端 SDK，包含 Go、Node、Browser 和 Python 四语�
 | Node | `sdk/node` | `@lazy-observe/node`（pnpm workspace，位于 `packages/node`） | [中文](../docs/zh/sdk/node.md) / [English](../docs/sdk/node.md) |
 | Browser | `sdk/browser` | `@lazy-observe/browser`、`@lazy-observe/react`、`@lazy-observe/bundler-plugin`（pnpm workspace，位于 `packages/`） | [中文](../docs/zh/sdk/browser.md) / [English](../docs/sdk/browser.md) |
 | Python | `sdk/python` | `lazy-observe`（导入模块 `lazy_observe`，含 Django / DRF 集成） | [中文](../docs/zh/sdk/python.md) / [English](../docs/sdk/python.md) |
+| C# | `sdk/dotnet` | `LazyObserve`、`LazyObserve.AspNetCore`（net8.0）、`LazyObserve.Fuju`（net11.0）（仅本地打包，丢弃计数仅本地可见） | [中文](../docs/zh/sdk/dotnet.md) / [English](../docs/sdk/dotnet.md) |
 
 网关自身通过 `go.mod` 里的 `replace github.com/eimsound/lazy-observe/sdk/go => ./sdk/go` 引用 Go SDK 做自监控，因此 Go SDK 的改动会同时触发服务端 Go 检查。
 

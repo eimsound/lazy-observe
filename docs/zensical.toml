@@ -32,6 +32,7 @@ nav = [
     { "Node.js" = "sdk/node.md" },
     { "Browser and React" = "sdk/browser.md" },
     { "Python" = "sdk/python.md" },
+    { "C# / .NET" = "sdk/dotnet.md" },
   ] },
   { "Reference" = [
     { "Platform comparison" = "comparison.md" },

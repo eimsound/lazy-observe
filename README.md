@@ -126,7 +126,7 @@ See [`sdk/go/examples/fiber/README.md`](sdk/go/examples/fiber/README.md) for all
 ```mermaid
 flowchart LR
   subgraph Producers["Producers"]
-    SDK["App SDKs (Go / Node / Browser / Python)"]
+    SDK["App SDKs (Go / Node / Browser / Python / .NET)"]
     OTLP["OpenTelemetry OTLP/HTTP (:3100) & opt-in OTLP/gRPC (:4317)"]
     PROM["Prometheus Remote Write & Exporters (vmagent)"]
   end
@@ -209,6 +209,7 @@ All four SDKs live under [`sdk/`](sdk/) and use explicit instrumentation. Import
 | Browser | `@lazy-observe/browser`, `@lazy-observe/react` | `pnpm add @lazy-observe/browser @lazy-observe/react` | Errors, Web Vitals, `fetch` and XHR tracing, session replay, React ErrorBoundary and route tracking | [docs/sdk/browser.md](docs/sdk/browser.md) |
 | Browser builds | `@lazy-observe/bundler-plugin` | `pnpm add -D @lazy-observe/bundler-plugin` | Vite plugin and `lazy-observe-sourcemaps` CLI for `los_...` source-map uploads | [docs/sdk/browser.md#source-maps](docs/sdk/browser.md#source-maps) |
 | Python | `lazy-observe` | `uv add lazy-observe` | Django (WSGI/ASGI and streaming), DRF, `logging`, DB queries, LLM calls, experimental CPU profiling on 3.15t | [docs/sdk/python.md](docs/sdk/python.md) |
+| C# / .NET | `LazyObserve`, `LazyObserve.AspNetCore` (net8.0), `LazyObserve.Fuju` (net11.0) | Local feed only | ASP.NET Core · Fuju · 0.1.0-preview.1 | [docs/sdk/dotnet.md](docs/sdk/dotnet.md) |
 
 Server and SDK compatibility rules live in [docs/version-matrix.md](docs/version-matrix.md).
 
@@ -227,7 +228,7 @@ Read the bilingual documentation site at <https://eimsound.github.io/lazy-observ
 | [docs/version-matrix.md](docs/version-matrix.md) | Server and SDK protocol contract, token boundaries, ingest rate limiting, `/metrics`, and compatibility matrix |
 | [deploy/compose/README.md](deploy/compose/README.md) | Hardened Docker Compose reference for all-in-one and `--profile standalone` stacks |
 | [deploy/systemd/README.md](deploy/systemd/README.md) | Hardened Linux systemd unit, graceful draining, and offline CLI maintenance |
-| [docs/sdk/go.md](docs/sdk/go.md), [node.md](docs/sdk/node.md), [browser.md](docs/sdk/browser.md), [python.md](docs/sdk/python.md) | Per-language SDK installation, configuration, and framework integration guides |
+| [docs/sdk/go.md](docs/sdk/go.md), [node.md](docs/sdk/node.md), [browser.md](docs/sdk/browser.md), [python.md](docs/sdk/python.md), [C# / .NET](docs/sdk/dotnet.md) | Per-language SDK installation, configuration, and framework integration guides |
 | [SECURITY.md](SECURITY.md) | Security policy, supported preview scope, and private vulnerability reporting |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Contributor setup, `mise` tasks, test layers, and PR rules |
 

@@ -11,7 +11,7 @@ By default, one binary embeds VictoriaMetrics, VictoriaLogs, VictoriaTraces, `vm
 ```mermaid
 flowchart LR
   subgraph Producers["Producers"]
-    SDK["App SDKs (Go / Node / Browser / Python)"]
+    SDK["App SDKs (Go / Node / Browser / Python / .NET)"]
     OTLP["OpenTelemetry OTLP/HTTP (:3100) & opt-in OTLP/gRPC (:4317)"]
     PROM["Prometheus Remote Write & Exporters (vmagent)"]
   end
@@ -89,7 +89,7 @@ flowchart LR
 | [Deployment](deployment.md) | All-in-one, Standalone, PostgreSQL, Redis, S3, Helm HA, configuration reference, and Query API and MCP setup |
 | [Operations](operations.md) | Hot and cold backups, restore, `doctor --ha` preflight, upgrades, rollbacks, key rotation, and emergency password reset |
 | [Grafana and Perses](grafana-perses.md) | Connect Grafana and Perses for metrics directly, and configure Nginx or Caddy path-rewriting proxies for logs and traces |
-| Client SDKs: [Go](sdk/go.md), [Node.js](sdk/node.md), [Browser and React](sdk/browser.md), [Python](sdk/python.md) | Explicit instrumentation guides without global monkey-patching |
+| Client SDKs: [Go](sdk/go.md), [Node.js](sdk/node.md), [Browser and React](sdk/browser.md), [Python](sdk/python.md), [C# / .NET](sdk/dotnet.md) | Explicit instrumentation guides without global monkey-patching |
 | [Platform comparison](comparison.md) | Architectural trade-offs compared with SigNoz, OpenObserve, Sentry, and Traceway, including when not to choose lazy-observe |
 | [Version compatibility matrix](version-matrix.md) | Server and SDK protocol contract, token boundaries, ingest rate limiting, `/metrics`, and compatibility rules |
 | [Security policy](https://github.com/eimsound/lazy-observe/blob/main/SECURITY.md) | Supported preview scope and private vulnerability reporting through GitHub Security Advisories |
