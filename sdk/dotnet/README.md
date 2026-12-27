@@ -1,8 +1,16 @@
 # LazyObserve for .NET
 
-Unpublished preview **0.1.0-preview.1**. Use `LazyObserve` for explicit errors, logs, activities and metrics. Add `LazyObserve.AspNetCore` for request duration, traces and unhandled exceptions. Call `Log` explicitly.
+Preview **0.1.0-preview.1**. Use `LazyObserve` for explicit errors, logs, activities and metrics. Add `LazyObserve.AspNetCore` for request duration, traces and unhandled exceptions. Call `Log` explicitly.
 
 For trusted deployments, see [opt-in Fuju exception capture](../../docs/sdk/dotnet.md#fuju-opt-in) with `LazyObserve.Fuju` (net11.0). Both the adapter and core support Native AOT.
+
+Once the preview is available on nuget.org, run the relevant commands in your project directory. Use the core package alone for manual capture, add ASP.NET Core for web apps (both net8.0), or add Fuju for net11.0 desktop apps.
+
+```bash
+dotnet add package LazyObserve --version 0.1.0-preview.1 --source https://api.nuget.org/v3/index.json
+dotnet add package LazyObserve.AspNetCore --version 0.1.0-preview.1 --source https://api.nuget.org/v3/index.json
+dotnet add package LazyObserve.Fuju --version 0.1.0-preview.1 --source https://api.nuget.org/v3/index.json
+```
 
 Follow the [local packaging and quickstart guide](../../docs/sdk/dotnet.md) or [中文指南](../../docs/zh/sdk/dotnet.md) to install the packages from a local feed and verify linked signals.
 

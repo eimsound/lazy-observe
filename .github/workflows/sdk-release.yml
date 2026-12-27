@@ -5,6 +5,7 @@ name: SDK release
 #   sdk-node-vX.Y.Z    npm @lazy-observe/node（environment: npm，需要 NPM_TOKEN secret）
 #   sdk-browser-vX.Y.Z npm @lazy-observe/browser、react、bundler-plugin（environment: npm，需要 NPM_TOKEN）
 #   sdk-python-vX.Y.Z  PyPI lazy-observe（PyPI trusted publishing，environment: pypi）
+#   sdk-dotnet-vX.Y.Z NuGet trusted publishing（environment: nuget）
 # workflow_dispatch 只做 dry run：校验版本、构建、测试，不发布任何东西。
 on:
   push:
@@ -13,6 +14,7 @@ on:
       - "sdk-node-v*"
       - "sdk-browser-v*"
       - "sdk-python-v*"
+      - "sdk-dotnet-v*"
   workflow_dispatch:
     inputs:
       tag:
@@ -160,3 +162,72 @@ jobs:
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: sdk/python/dist
+
+  dotnet:
+    name: Release ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+    if: startsWith(github.event_name == 'push' && github.ref_name || inputs.tag, 'sdk-dotnet-v')
+    runs-on: ubuntu-24.04
+    environment: nuget
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      SDK_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+    steps:
+      - name: Check NuGet environment
+        env:
+          NUGET_USER: ${{ vars.NUGET_USER }}
+        run: |
+          [[ "$NUGET_USER" =~ [^[:space:]] ]] || {
+            echo 'Set NUGET_USER in the nuget environment' >&2
+            exit 1
+          }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require main ancestry and successful push CI for this commit
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/sdk-dotnet-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          passed=$(gh run list --workflow ci.yml --event push --branch main --commit "$GITHUB_SHA" \
+            --status success --limit 1 --json headSha --jq '.[0].headSha // empty')
+          [[ "$passed" == "$GITHUB_SHA" ]] || {
+            echo 'A successful main push CI run is required for this commit' >&2
+            exit 1
+          }
+      - name: Calculate cache keys
+        id: cache-keys
+        run: bash scripts/ci-cache-keys.sh
+      - name: Restore mise binary cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/bin/mise
+          key: mise-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-keys.outputs.mise-bin }}
+      - name: Install mise toolchain
+        run: bash scripts/ci-setup-mise.sh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MISE_CI_TOOLS: dotnet@11.0.100
+      - name: Verify, test and pack
+        run: mise run --skip-tools sdk-dotnet-release
+      - name: Sign in to NuGet
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/sdk-dotnet-v')
+        id: nuget
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ vars.NUGET_USER }}
+      - name: Publish core before adapters
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/sdk-dotnet-v')
+        env:
+          NUGET_API_KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
+        run: |
+          version=${SDK_TAG#sdk-dotnet-v}
+          dotnet_bin=$(mise exec dotnet@11.0.100 -- which dotnet)
+          for package in LazyObserve LazyObserve.AspNetCore LazyObserve.Fuju; do
+            "$dotnet_bin" nuget push "dist/dotnet/package/release/$package.$version.nupkg" \
+              --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY" --skip-duplicate
+          done

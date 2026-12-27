@@ -119,6 +119,7 @@ untrusted_uses() {
       n=$((n + 1))
       [[ $line =~ $uses_comment_re ]] && continue
       [[ $line =~ $uses_ref_re ]] || continue
+      [[ $file == .github/workflows/sdk-release.yml && ${BASH_REMATCH[3]} == NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 ]] && continue
       [[ ${BASH_REMATCH[3]} == ./* || ${BASH_REMATCH[3]} =~ ^($trusted_action_owners)/ ]] && continue
       printf '%s:%s: %s\n' "$file" "$n" "$line"
     done <"$file"
@@ -1199,7 +1200,7 @@ sdk_release_wf=.github/workflows/sdk-release.yml
 if [[ -f $sdk_release_wf ]]; then
   grep -Eq '^[[:space:]]+MISE_GITHUB_TOKEN:' "$sdk_release_wf" ||
     fail "$sdk_release_wf: must set MISE_GITHUB_TOKEN to avoid anonymous GitHub API rate limits"
-  for sdk_job_name in go npm python; do
+  for sdk_job_name in go npm python dotnet; do
     sdk_job=$(release_job "$sdk_release_wf" "$sdk_job_name")
     [[ -n $sdk_job ]] || fail "$sdk_release_wf: missing $sdk_job_name job"
     [[ $sdk_job == *'fetch-depth: 0'* ]] ||
@@ -1213,6 +1214,23 @@ if [[ -f $sdk_release_wf ]]; then
   sdk_py_job=$(release_job "$sdk_release_wf" python)
   [[ $sdk_py_job == *'environment: pypi'* && $sdk_py_job == *'id-token: write'* ]] ||
     fail "$sdk_release_wf: python job must keep environment: pypi and id-token: write"
+  dotnet=$(release_job "$sdk_release_wf" dotnet)
+  grep -Fxq '      - "sdk-dotnet-v*"' "$sdk_release_wf" ||
+    fail "$sdk_release_wf: missing .NET tag trigger"
+  for required in 'environment: nuget' 'id-token: write' 'actions: read' 'persist-credentials: false' \
+    'NUGET_USER: ${{ vars.NUGET_USER }}' 'NUGET_API_KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}' \
+    '--source https://api.nuget.org/v3/index.json' '--api-key "$NUGET_API_KEY" --skip-duplicate'; do
+    [[ $dotnet == *"$required"* ]] || fail "$sdk_release_wf: dotnet missing $required"
+  done
+  tag_only="if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/sdk-dotnet-v')"
+  [[ $dotnet != *'continue-on-error:'* &&
+     $dotnet == *'[[ "$NUGET_USER" =~ [^[:space:]] ]]'*"$tag_only"*'git merge-base --is-ancestor'*\
+'gh run list --workflow ci.yml --event push --branch main --commit "$GITHUB_SHA"'*'--status success'*\
+'[[ "$passed" == "$GITHUB_SHA" ]]'*'mise run --skip-tools sdk-dotnet-release'*"$tag_only"*\
+'uses: NuGet/login@'*"$tag_only"*'for package in LazyObserve LazyObserve.AspNetCore LazyObserve.Fuju; do'*\
+'"$dotnet_bin" nuget push "dist/dotnet/package/release/$package.$version.nupkg"'* ]] ||
+    fail "$sdk_release_wf: require NuGet user, ancestry, successful CI, build and tag-only login/publish in order"
+
 fi
 
 # 镜像扫描例外清单：每条都要有理由和到期日，过期条目由 Trivy 自动失效。

@@ -165,7 +165,7 @@ CI runs on GitHub-hosted runners. A `changes` job classifies the diff, each busi
 | Pull request, push to `main` or `integration/**` | `ci.yml` | Change-scoped jobs above, aggregated by `ci-ok` |
 | Push to `main` touching `docs/**` or `.github/workflows/docs.yml`, or manual dispatch | `docs.yml` | Builds and deploys the bilingual Zensical documentation site to GitHub Pages |
 | `v*` tag or manual release dispatch | `release.yml` | Runs `amd64`/`arm64` container smoke, a Trivy image scan, a Trivy scan of the embedded Victoria binaries (`mise run storage-bin-vulns`), and the performance gates before building archives. Fixable `CRITICAL` or `HIGH` findings fail the image scan. Findings in the embedded upstream binaries only warn (upstream binaries are embedded as released and never rebuilt), and that scan fails only on scanner or integrity errors (Trivy error, not analyzing exactly four Go binaries, or report and exit-code mismatch) |
-| `sdk/go/v*`, `sdk-node-v*`, `sdk-browser-v*`, or `sdk-python-v*` tag, or manual dry-run dispatch | `sdk-release.yml` | Verifies and publishes the matching SDK (Go module proxy warm-up, npm, or PyPI trusted publishing). Manual dispatch runs a dry run without publishing |
+| `sdk/go/v*`, `sdk-node-v*`, `sdk-browser-v*`, `sdk-python-v*`, or `sdk-dotnet-v*` tag, or manual dry-run dispatch | `sdk-release.yml` | Verifies and publishes the matching SDK (Go module proxy warm-up, npm, PyPI, or NuGet trusted publishing). Manual dispatch runs a dry run without publishing |
 | Manual dispatch, weekly schedule on `main` | `bench.yml` | Runs ingest, release, query, and HA performance gates on demand and weekly |
 | Manual dispatch, daily schedule on `main` | `web-e2e-real.yml` | Runs `mise run web-e2e-real` against a real temporary server with embedded web assets, uploading Playwright report, traces, and redacted server log on failure |
 
@@ -218,3 +218,10 @@ Before opening a GitHub pull request:
 Use the pull request template; do not mark a check as complete unless you ran it.
 
 Protocol changes between the gateway and the SDKs update [docs/version-matrix.md](docs/version-matrix.md) in the same pull request.
+
+## .NET preview release
+
+1. Configure NuGet trusted publishing for `eimsound/lazy-observe`, workflow `.github/workflows/sdk-release.yml`, environment `nuget`. Allow branch `main` and tags matching `sdk-dotnet-v*` in that GitHub environment. Set its non-secret variable `NUGET_USER` to the individual NuGet username. Verify it in the environment settings. The workflow uses GitHub OIDC via `NuGet/login` for a short-lived key. Never store a permanent API key or log credentials.
+2. With SDK 11.0.100 and .NET 8 targeting packs installed, run `SDK_TAG=sdk-dotnet-v0.1.0-preview.1 mise run --skip-tools sdk-dotnet-release`. This validates the release, tests and packs locally, leaving only three verified `.nupkg` files in `dist/dotnet/package/release`.
+3. After merge, manually run **SDK release** on `main` with `tag` set to `sdk-dotnet-v0.1.0-preview.1`. Both the local task and manual run are dry runs.
+4. Once the compatibility matrix is updated and CI and the dry run pass on the same commit, push the tag `sdk-dotnet-v0.1.0-preview.1` on that commit. Only the tag push authorizes the workflow to publish after validation. It pushes `LazyObserve.0.1.0-preview.1.nupkg`, `LazyObserve.AspNetCore.0.1.0-preview.1.nupkg`, then `LazyObserve.Fuju.0.1.0-preview.1.nupkg`. Check all three versions on nuget.org before announcing availability.

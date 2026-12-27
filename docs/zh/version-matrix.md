@@ -1,6 +1,6 @@
 # 服务端与客户端 SDK 版本兼容矩阵
 
-本文件是 lazy-observe 服务端与四种客户端 SDK（Go / Node / Browser / Python）之间版本兼容关系的事实来源（source of truth）。服务端发版、SDK 发版、协议变更都以此文档为准，并随发布持续更新。
+本文件是 lazy-observe 服务端与五种客户端 SDK（Go / Node / Browser / Python / C#）之间版本兼容关系的事实来源（source of truth）。服务端发版、SDK 发版、协议变更都以此文档为准，并随发布持续更新。
 
 ## 1. 总则：为什么用声明式矩阵，而不是运行时握手
 
@@ -10,7 +10,7 @@
 
 - 统一协议版本号：见“协议锚点”，由矩阵文档承载；
 - 声明式矩阵文档：即本文件，服务端协议版本为锚点，`sdk/` 下各语言 README 引用本文件；
-- 单仓强制：服务端与四个 SDK 位于同一仓库（`sdk/{go,node,browser,python}`），协议改动与本矩阵在同一个 PR 里修改，同一次 CI 同时覆盖两端（见第 4 节“维护规则”）；
+- 单仓强制：服务端与五个 SDK 位于同一仓库（`sdk/{go,node,browser,python,dotnet}`），协议改动与本矩阵在同一个 PR 里修改，同一次 CI 同时覆盖两端（见第 4 节“维护规则”）；
 - SDK 降级守则：私有 ingest 端点返回 404/4xx 时静默降级并上报 diagnostics，绝不对应用抛错。
 
 进入正式可用（GA）后，矩阵将升级为强校验：服务端与 SDK 上线 `X-LO-Protocol-Version` 请求头与 SDK diagnostics 版本上报，CI 把“矩阵一致性”从人工维护的文档约定提升为自动化检查。第 6 节给出了完整迁移路径。
@@ -254,6 +254,10 @@ Replay 与 Profile 在请求体上限之后按从细到粗的顺序检查配额�
 
 ## 3. 兼容矩阵
 
+**C# 预览版（dev）**。`LazyObserve` 和 `LazyObserve.AspNetCore` 面向 net8.0，`LazyObserve.Fuju` 面向 net11.0，依赖 `Fuju` 0.1.0-preview.32。三个包计划以 `sdk-dotnet-v0.1.0-preview.1` 发布到 NuGet。本地打包的 0.1.0-preview.1 已通过服务端 v0.2.0 的 .NET 旅程，下表的历史验证范围不包含此预览版。
+
+沿用项目 DSN 和 Bearer 鉴权，错误通过 `/api/events/errors` 发送 JSON，其他信号通过 `/v1/{logs,traces,metrics}` 发送未压缩的 OTLP/HTTP protobuf。ASP.NET Core 以秒记录请求耗时，不上报活跃请求数。丢弃仅计入本地 `DroppedCount`。
+
 | 服务端版本 | Go SDK | Node SDK | Browser SDK | Python SDK | 兼容状态 |
 | --- | --- | --- | --- | --- | --- |
 | `dev`（`main` 开发基线） | 0.1.0 | 0.1.0 | 0.1.0 | 0.1.0 | 已验证 |
@@ -288,10 +292,10 @@ SDK 运行时下限属于对外兼容面，变更需与 SDK 代码在同一个 P
 
 ### 4.2 SDK 发版
 
-SDK 以带前缀的 tag 从本仓库发布：Go 用 `sdk/go/vX.Y.Z`（Go 嵌套模块约定），Node / Browser / Python 分别用 `sdk-node-vX.Y.Z`、`sdk-browser-vX.Y.Z`、`sdk-python-vX.Y.Z`。
+SDK 以带前缀的 tag 从本仓库发布：Go 用 `sdk/go/vX.Y.Z`（Go 嵌套模块约定），Node、Browser、Python 和 .NET 分别用 `sdk-node-vX.Y.Z`、`sdk-browser-vX.Y.Z`、`sdk-python-vX.Y.Z` 和 `sdk-dotnet-vX.Y.Z`。预览版标签保留预发布后缀，例如 `sdk-dotnet-v0.1.0-preview.1`。
 
 1. 打 tag 的提交上，服务端构建、e2e 与该 SDK 的测试必须为绿（同一次 CI 覆盖）。
-2. 更新本矩阵表中对应 SDK 列。
+2. 更新第 3 节中对应 SDK 列或预览说明。
 3. 再打 tag 并对外发布。
 
 ### 4.3 协议变更

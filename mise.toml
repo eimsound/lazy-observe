@@ -426,6 +426,19 @@ set -euo pipefail
 bash sdk/scripts/sdk-publish.sh "${SDK_TAG:?SDK_TAG must be set, e.g. sdk-python-v0.1.0}" ${PUBLISH_FLAG:-}
 '''
 
+[tasks.sdk-dotnet-release]
+description = "Validate SDK_TAG, test and pack the three NuGet packages without publishing"
+run = '''
+set -eu
+case "${SDK_TAG:?SDK_TAG is required}" in
+  sdk-dotnet-v*) bash sdk/scripts/sdk-publish.sh "$SDK_TAG" ;;
+  *) echo "expected sdk-dotnet-v* tag" >&2; exit 1 ;;
+esac
+'''
+
+[tasks.sdk-dotnet-release-test]
+run = "bash sdk/scripts/test-dotnet-release.sh"
+
 [tasks.sdk-dotnet]
 description = "Run the .NET 11 test executables and pack the core, ASP.NET Core and Fuju libraries"
 run = '''
@@ -434,7 +447,7 @@ for name in LazyObserve LazyObserve.AspNetCore LazyObserve.Fuju; do
   mise exec dotnet@11.0.100 -- dotnet run --project "sdk/dotnet/tests/$name.Tests/$name.Tests.csproj" \
     -c Release -f net11.0 --artifacts-path "$PWD/dist/dotnet"
   mise exec dotnet@11.0.100 -- dotnet pack "sdk/dotnet/src/$name/$name.csproj" \
-    -c Release --artifacts-path "$PWD/dist/dotnet"
+    -c Release --artifacts-path "$PWD/dist/dotnet" -p:PackageOutputPath="${LO_DOTNET_PACK_DIR:-$PWD/dist/dotnet/package/release}"
 done
 '''
 

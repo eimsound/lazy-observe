@@ -43,3 +43,19 @@ SDK 保护自身 DSN 和项目令牌，拒绝重定向。中间件记录方法�
 - 2026-12-27 20:00 +0800 `mise run docs-build` → 双语站通过。945d5148 修正本地包源路径，按文档安装后 `dotnet build` 与两个示例运行成功。接收端不可用时请求仍按预期返回 200 或 500。
 - 2026-12-27 20:01 +0800 `mise run sdk-dotnet`、`LO_SDK_JOURNEYS_ONLY=dotnet mise run sdk-journeys` → 7102d809 收窄对上报路径的排除，Kestrel 测试由 5/10 次上报恢复为 10/10。三包构建与真实平台回读均通过。另验证 .NET 8 自包含应用运行成功。
 - 2026-12-27 20:03 +0800 独立规范与规格审查 → 凭据保护、业务路径、安装指南与贡献说明修正已复核通过。未修改服务端或发版流程。
+
+## 后续切片 · NuGet 首次发布
+
+#529 已在 d9e3a3b0 合并。负责人确认在试跑与 CI 通过后发布三个 0.1.0-preview.1 包。复用 sdk-release.yml 与 nuget 环境，通过 GitHub OIDC 获取短期凭据。服务端继续使用独立版本号。
+
+1. 用 sdk-dotnet-v0.1.0-preview.1 校验三个项目和包清单，检查两个适配包对核心包的依赖。错误标签、错误版本和本地上传请求都应失败。
+2. 合并后在 main 手动试跑，检查 NUGET_USER 已设置、三个包都能构建且跳过登录和上传。确认同一提交的 main push CI 通过。
+3. 仅推 SDK 标签，依次发布核心、ASP.NET Core 和 Fuju。若部分成功，复核已发布包的来源后重跑同一标签的任务。NuGet 同版本不可覆盖。
+4. 用公共源核对三个包的版本、所有者和依赖，再通过独立应用验证安装。
+
+### 执行记录
+
+- 2026-12-27 21:46 +0800 复核 d9e3a3b0 的 main CI 52106986346 成功，nuget 环境允许 main 分支和 sdk-dotnet-v* 标签。原有 sdk-publish.sh 拒绝该 SDK 标签。服务端 release-publish-check 需 GITHUB_TOKEN 和 v* 标签，本切片走独立 SDK 流程。
+- 2026-12-27 21:47 +0800 对 v0.2.0 运行 dotnet 旅程，链路、日志、指标、HTTP 直方图和异常均回读成功。
+- 2026-12-27 21:50 +0800 `mise run --skip-tools sdk-dotnet-release-test` 通过，错误 SDK、非法标签、版本不符和本地 --publish 均被拒绝。`SDK_TAG=sdk-dotnet-v0.1.0-preview.1 mise run --skip-tools sdk-dotnet-release` 通过，三个包的文件名、清单、依赖、MIT 声明和程序集目标框架均已核对。CI 改动面测试、发版前置条件测试和快照配置检查均通过。
+- 2026-12-27 21:56 +0800 `mise run workflow-check` 与 `mise run ci-changes-test` 通过。补齐通用 SDK 标签列表后，`mise run docs-build` 双语站均无问题。

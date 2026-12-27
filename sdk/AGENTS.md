@@ -34,12 +34,12 @@ SDK 面向 lazy-observe 服务端上报遥测时必须遵守以下守则（与 `
    时，`docs/version-matrix.md`（协议面清单 + 兼容矩阵）、服务端与 SDK 在同一个 PR
    里修改。向后不兼容变更视为服务端协议版本升级（当前基线 v0）。
 4. **发布**：SDK 用带前缀的 tag 发布——`sdk/go/vX.Y.Z`、`sdk-node-vX.Y.Z`、
-   `sdk-browser-vX.Y.Z`、`sdk-python-vX.Y.Z`。打 tag 的提交上服务端构建、e2e 与该
+   `sdk-browser-vX.Y.Z`、`sdk-python-vX.Y.Z`、`sdk-dotnet-vX.Y.Z`（预览版保留后缀）。打 tag 的提交上服务端构建、e2e 与该
    SDK 的测试必须为绿。
 
 ## 目录约定
 
-- `sdk/dotnet` 预览版只本地打包，不发 tag。核心库和 ASP.NET Core 适配器为 net8.0，`LazyObserve.Fuju` 为 net11.0，测试用 SDK 11.0.100 跑 net11.0。丢弃仅累加本地 DroppedCount。单跑旅程用 `LO_SDK_JOURNEYS_ONLY=dotnet mise run sdk-journeys`。
+- `sdk/dotnet` 三个包使用同一版本，预览版 tag 为 `sdk-dotnet-v0.1.0-preview.1`。本地和手动触发只验证，只有推送 tag 后才能由 sdk-release.yml 发布到 NuGet。核心库和 ASP.NET Core 适配器为 net8.0，`LazyObserve.Fuju` 为 net11.0，测试用 SDK 11.0.100 跑 net11.0。丢弃仅累加本地 DroppedCount。单跑旅程用 `LO_SDK_JOURNEYS_ONLY=dotnet mise run sdk-journeys`。
 
 - .NET SDK 须保护自身 DSN 和令牌、拒绝重定向，不自动采集 Authorization、Cookie 或查询串。应用负责文本、属性及自动捕获的异常消息脱敏。常见凭据遮蔽尽力而为，不要求递归解析 JSON。
 

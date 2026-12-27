@@ -12,13 +12,14 @@ set -euo pipefail
 #   sdk-node-vX.Y.Z      npm @lazy-observe/node (sdk/node/packages/node)
 #   sdk-browser-vX.Y.Z   npm @lazy-observe/browser, @lazy-observe/react,
 #                        @lazy-observe/bundler-plugin (sdk/browser/packages/*)
+#   sdk-dotnet-vX.Y.Z   NuGet (verification only, workflow owns upload)
 #   sdk-python-vX.Y.Z    PyPI lazy-observe (sdk/python); the workflow uploads the
 #                        built dist/ with PyPI trusted publishing.
 #
 # Without --publish (the default) the script only verifies that the tag matches
 # the package versions and builds the artifacts: nothing leaves the runner.
 # Verification (build, test, lint, license checks) delegates directly to the
-# single-source mise tasks (sdk-go, sdk-node, sdk-browser, sdk-python).
+# single-source mise tasks (sdk-go, sdk-node, sdk-browser, sdk-dotnet, sdk-python).
 # npm publishing reads NODE_AUTH_TOKEN (set by actions/setup-node from NPM_TOKEN).
 
 usage() {
@@ -48,8 +49,9 @@ case $tag in
   sdk/go/v*) sdk=go version=${tag#sdk/go/v} ;;
   sdk-node-v*) sdk=node version=${tag#sdk-node-v} ;;
   sdk-browser-v*) sdk=browser version=${tag#sdk-browser-v} ;;
+  sdk-dotnet-v*) sdk=dotnet version=${tag#sdk-dotnet-v} ;;
   sdk-python-v*) sdk=python version=${tag#sdk-python-v} ;;
-  *) fail "unsupported SDK tag: $tag (want sdk/go/v*, sdk-node-v*, sdk-browser-v*, or sdk-python-v*)" ;;
+  *) fail "unsupported SDK tag: $tag (want sdk/go/v*, sdk-node-v*, sdk-browser-v*, sdk-dotnet-v*, or sdk-python-v*)" ;;
 esac
 [[ $version =~ ^${semver}$ ]] || fail "tag version is not SemVer: $version"
 
@@ -60,6 +62,10 @@ json_version() { # package.json
 expect_version() { # file actual
   [[ $2 == "$version" ]] || fail "$1 has version $2, tag $tag wants $version"
 }
+
+if [[ $sdk == dotnet && $publish == 1 ]]; then
+  fail "NuGet upload is workflow-only"
+fi
 
 printf '== SDK release ==\ntag: %s\nsdk: %s\nversion: %s\npublish: %s\n' \
   "$tag" "$sdk" "$version" "$([[ $publish == 1 ]] && echo yes || echo 'no (dry run)')"
@@ -100,6 +106,30 @@ case $sdk in
         (cd "$package" && pnpm publish --access public --no-git-checks --dry-run)
       fi
     done
+    ;;
+  dotnet)
+    for id in LazyObserve LazyObserve.AspNetCore LazyObserve.Fuju; do
+      project="sdk/dotnet/src/$id/$id.csproj"
+      expect_version "$project" "$(sed -n 's/^[[:space:]]*<Version>\([^<]*\)<\/Version>.*/\1/p' "$project")"
+    done
+    output="$root/dist/dotnet/package/release"
+    [[ ! -L $output ]] || fail "refusing symlink output"
+    shopt -s nullglob dotglob
+    previous=("$output"/*)
+    for file in "${previous[@]}"; do
+      [[ -f $file && ${file##*/} =~ ^LazyObserve(\.AspNetCore|\.Fuju)?\.${semver}\.nupkg$ ]] ||
+        fail "unexpected files in $output"
+    done
+    mkdir -p "$(dirname "$output")"
+    stage=$(mktemp -d "${output}.XXXXXXXX")
+    trap 'rm -rf "$stage"' EXIT
+    LO_DOTNET_PACK_DIR="$stage" mise run --skip-tools sdk-dotnet
+    mise exec dotnet@11.0.100 -- dotnet run --file sdk/scripts/verify-dotnet.cs -- "$stage" "$version"
+    if [[ -d $output ]]; then
+      rm -f -- "${previous[@]}"
+      rmdir "$output" || fail "unexpected files in $output"
+    fi
+    mv "$stage" "$output"
     ;;
   python)
     # 同上：pyproject 里可能有多个 version 键，先收齐再取首行。
