@@ -126,7 +126,7 @@ mise exec -- go run . load --url http://127.0.0.1:3320 --duration 30s --concurre
 ```mermaid
 flowchart LR
   subgraph Producers["数据上报端"]
-    SDK["应用 SDK (Go / Node / Browser / Python)"]
+    SDK["应用 SDK (Go / Node / Browser / Python / .NET)"]
     OTLP["OpenTelemetry OTLP/HTTP (:3100) 与可选 OTLP/gRPC (:4317)"]
     PROM["Prometheus Remote Write 与 Exporter 抓取 (vmagent)"]
   end
@@ -209,6 +209,7 @@ flowchart LR
 | 浏览器 | `@lazy-observe/browser`、`@lazy-observe/react` | `pnpm add @lazy-observe/browser @lazy-observe/react` | 错误捕获、Web Vitals、`fetch`/XHR 链路、会话回放、React 错误边界与路由追踪 | [docs/zh/sdk/browser.md](docs/zh/sdk/browser.md) |
 | 浏览器构建 | `@lazy-observe/bundler-plugin` | `pnpm add -D @lazy-observe/bundler-plugin` | Vite 插件与 `lazy-observe-sourcemaps` CLI（使用 `los_...` 上传令牌） | [docs/zh/sdk/browser.md#source-map](docs/zh/sdk/browser.md#source-map) |
 | Python | `lazy-observe` | `uv add lazy-observe` | Django（WSGI/ASGI 与流式响应）、DRF、`logging`、DB 查询、LLM 埋点、实验性 CPU 剖析（3.15t） | [docs/zh/sdk/python.md](docs/zh/sdk/python.md) |
+| C# / .NET | `LazyObserve`, `LazyObserve.AspNetCore` (net8.0), `LazyObserve.Fuju` (net11.0) | 仅本地源 | ASP.NET Core · Fuju · 0.1.0-preview.1 | [docs/zh/sdk/dotnet.md](docs/zh/sdk/dotnet.md) |
 
 服务端与各端 SDK 的协议及版本兼容关系见 [docs/zh/version-matrix.md](docs/zh/version-matrix.md)。
 
@@ -227,7 +228,7 @@ flowchart LR
 | [docs/zh/version-matrix.md](docs/zh/version-matrix.md) | 服务端与 SDK 协议契约、四类隔离凭据边界、摄入限速、`/metrics` 与版本兼容矩阵 |
 | [deploy/compose/README.md](deploy/compose/README.md) | 加固的 Docker Compose 参考部署（All-in-One 与 `--profile standalone` 外置存储栈） |
 | [deploy/systemd/README.md](deploy/systemd/README.md) | 加固的 Linux systemd 服务单元、优雅摘流与离线 CLI 维护 |
-| [docs/zh/sdk/go.md](docs/zh/sdk/go.md)、[node.md](docs/zh/sdk/node.md)、[browser.md](docs/zh/sdk/browser.md)、[python.md](docs/zh/sdk/python.md) | 四端客户端 SDK 安装、配置与框架集成指南 |
+| [docs/zh/sdk/go.md](docs/zh/sdk/go.md)、[node.md](docs/zh/sdk/node.md)、[browser.md](docs/zh/sdk/browser.md)、[python.md](docs/zh/sdk/python.md)、[C# / .NET](docs/zh/sdk/dotnet.md) | 客户端 SDK 安装、配置与框架集成指南 |
 | [SECURITY.md](SECURITY.md) | 安全策略、预览期支持范围与私下漏洞上报流程 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 贡献者指南：`mise` 任务、测试分层与 PR 规则 |
 

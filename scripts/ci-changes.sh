@@ -18,7 +18,7 @@ set -euo pipefail
 # 本地测试：`printf '%s\n' a.go b.md | bash scripts/ci-changes.sh --stdin`，
 # 标志写到 stdout（以及 $GITHUB_OUTPUT，若设置）。见 scripts/ci-changes-test.sh。
 
-flags=(go build e2e ha web meta_pg arm64 sdk_go sdk_node sdk_browser sdk_python sdk_journeys trivy_pin docs design)
+flags=(go build e2e ha web meta_pg arm64 sdk_go sdk_node sdk_browser sdk_python sdk_dotnet sdk_journeys trivy_pin docs design)
 
 # ha：多副本 HA 功能门禁（mise run e2e-ha → scripts/e2e-multi-replica.sh，只做功能断言，
 # 不含 perf-ha 的性能部分）。它跑的是 build-binary 产出的服务端二进制、外置的 storage-bins
@@ -34,8 +34,8 @@ flags=(go build e2e ha web meta_pg arm64 sdk_go sdk_node sdk_browser sdk_python 
 # scripts/e2e.sh / e2e-restart.sh 等单副本 e2e 脚本、非 Go 的 SDK 与纯文档。
 # 与 e2e 不完全同范围，所以单列一个标志。
 
-# sdk_journeys：四个 SDK 的 journey（mise run sdk-journeys → scripts/sdk-journeys.sh）。它起一个真实平台
-# （带嵌入前端的 build-binary + 外置 storage-bins），再对着它跑 sdk/{go,node,python,browser}/e2e.sh，
+# sdk_journeys：五个 SDK 的 journey（mise run sdk-journeys → scripts/sdk-journeys.sh）。它起一个真实平台
+# （带嵌入前端的 build-binary + 外置 storage-bins），再对着它跑各语言的 journey，
 # 所以输入是 SDK 自身、服务端 Go 代码与依赖、会被嵌进二进制的前端、storage 二进制下载和门禁脚本：
 #   - sdk/**（任一语言的 SDK，含各自的 e2e.sh 与示例；纯文档由 *.md 规则先挡掉）；
 #   - cmd/**（cmd/perf-gate/** 除外：它是独立的性能门禁程序，不被平台二进制引用）、internal/**、go.mod/go.sum、ent 生成链路；
@@ -44,13 +44,14 @@ flags=(go build e2e ha web meta_pg arm64 sdk_go sdk_node sdk_browser sdk_python 
 #   - 全量路径（.github/**、mise.toml、scripts/ci-*、scripts/mise-release.env、Dockerfile*、未分类路径）。
 # 刻意不打开的：deploy/**、config.example.yaml、bench/**、单副本 e2e 与 HA 脚本、cmd/perf-gate/**。
 #
-# sdk_journeys_only：sdk_journeys 为 true 时要跑哪几个 journey。空 = 四个都跑；否则是空格分隔的语言列表
-# （按 go node python browser 的固定顺序），ci.yml 原样传给 LO_SDK_JOURNEYS_ONLY。只有下面这些改动面是「窄」的，
+# sdk_journeys_only：sdk_journeys 为 true 时要跑哪几个 journey。空 = 五个都跑；否则是空格分隔的语言列表
+# （按 go node python browser dotnet 的固定顺序），ci.yml 原样传给 LO_SDK_JOURNEYS_ONLY。只有下面这些改动面是「窄」的，
 # 混合改动时取并集，其它任何会打开 sdk_journeys 的「宽」路径（服务端、Go 依赖、journey/storage/web 资产脚本、sdk/ 根共享文件、
 # CI、未分类）都让它回到空：
 #   - sdk/go/**      → go browser    （browser journey 会现场编译并运行 sdk/go 的 fiber 示例）
 #   - sdk/node/**    → node browser  （browser journey 会构建并运行 sdk/node 的 express 示例）
 #   - sdk/python/**  → python
+#   - sdk/dotnet/**  → dotnet
 #   - sdk/browser/** → browser
 #   - web/**         → browser       （只有 browser journey 登录嵌入的前端）
 #   - scripts/e2e-web-self-monitoring.mjs → browser （Web 控制台自观测真实 Chromium 门禁）
@@ -83,8 +84,8 @@ for flag in "${flags[@]}"; do
   out[$flag]=false
 done
 
-# SDK journey 的范围：journey_full=true 表示四个都跑；否则只跑 journey_langs 里的语言。
-journey_languages=(go node python browser)
+# SDK journey 的范围：journey_full=true 表示五个都跑；否则只跑 journey_langs 里的语言。
+journey_languages=(go node python browser dotnet)
 journey_full=false
 declare -A journey_langs=()
 
@@ -96,7 +97,7 @@ set_flags() {
   local flag
   for flag in "$@"; do
     out[$flag]=true
-    # 没有显式限定语言的 sdk_journeys 就是四个全跑。
+    # 没有显式限定语言的 sdk_journeys 就是五个全跑。
     [[ $flag == sdk_journeys ]] && journey_full=true
   done
   return 0
@@ -187,23 +188,27 @@ classify() {
     set_flags sdk_browser web build
     set_journeys browser
     ;;
+  sdk/dotnet/*)
+    set_flags sdk_dotnet
+    set_journeys dotnet
+    ;;
   sdk/python/*)
     set_flags sdk_python
     set_journeys python
     ;;
   sdk/scripts/*)
-    set_flags go sdk_go sdk_node sdk_browser sdk_python sdk_journeys
+    set_flags go sdk_go sdk_node sdk_browser sdk_python sdk_dotnet sdk_journeys
     ;;
   # HTTP 路由契约同时被 internal/gateway、web 与后端 SDK 的单元测试读取。
   sdk/testdata/http/*)
-    set_flags go web sdk_go sdk_node sdk_browser sdk_python sdk_journeys
+    set_flags go web sdk_go sdk_node sdk_browser sdk_python sdk_dotnet sdk_journeys
     ;;
-  # 跨语言共享测试集同时被服务端（如 internal/mcp、internal/gateway）与四端 SDK 的单元测试读取。
+  # 跨语言共享测试集同时被服务端（如 internal/mcp、internal/gateway）与五端 SDK 的单元测试读取。
   sdk/testdata/*)
-    set_flags go sdk_go sdk_node sdk_browser sdk_python sdk_journeys
+    set_flags go sdk_go sdk_node sdk_browser sdk_python sdk_dotnet sdk_journeys
     ;;
   sdk/*)
-    set_flags sdk_go sdk_node sdk_browser sdk_python sdk_journeys
+    set_flags sdk_go sdk_node sdk_browser sdk_python sdk_dotnet sdk_journeys
     ;;
   web/*)
     set_flags web build
@@ -243,7 +248,7 @@ classify() {
   scripts/prepare-web-assets.sh)
     set_flags go e2e sdk_journeys
     ;;
-  # SDK journey 门禁自身：起真实平台跑四个 SDK 的 journey。
+  # SDK journey 门禁自身：起真实平台跑五个 SDK 的 journey。
   scripts/sdk-journeys.sh)
     set_flags go sdk_journeys
     ;;

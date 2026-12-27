@@ -426,8 +426,20 @@ set -euo pipefail
 bash sdk/scripts/sdk-publish.sh "${SDK_TAG:?SDK_TAG must be set, e.g. sdk-python-v0.1.0}" ${PUBLISH_FLAG:-}
 '''
 
+[tasks.sdk-dotnet]
+description = "Run the .NET 11 test executables and pack the core, ASP.NET Core and Fuju libraries"
+run = '''
+set -eu
+for name in LazyObserve LazyObserve.AspNetCore LazyObserve.Fuju; do
+  mise exec dotnet@11.0.100 -- dotnet run --project "sdk/dotnet/tests/$name.Tests/$name.Tests.csproj" \
+    -c Release -f net11.0 --artifacts-path "$PWD/dist/dotnet"
+  mise exec dotnet@11.0.100 -- dotnet pack "sdk/dotnet/src/$name/$name.csproj" \
+    -c Release --artifacts-path "$PWD/dist/dotnet"
+done
+'''
+
 [tasks.sdk-journeys]
-description = "Start a real platform (temp data dir, free ports) and run the Go, Node, Python, and Browser SDK journeys against it"
+description = "Start a real platform (temp data dir, free ports) and run the Go, Node, Python, Browser, and .NET SDK journeys against it"
 # build 带嵌入的前端（browser journey 要登录真实 UI）；sdk-python 准备 sdk/python/.venv。
 depends = ["build", "storage-bins", "sdk-python"]
 run = "bash scripts/sdk-journeys.sh"

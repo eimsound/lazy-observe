@@ -1,6 +1,6 @@
 # Server and client SDK version compatibility matrix
 
-This document is the source of truth for version compatibility between the lazy-observe server and the four client SDKs (Go, Node, Browser, and Python). Server releases, SDK releases, and protocol changes follow this file and update it on every release.
+This document is the source of truth for version compatibility between the lazy-observe server and the released client SDKs (Go, Node, Browser, and Python). Server releases, SDK releases, and protocol changes follow this file and update it on every release.
 
 ## 1. Why a declarative matrix instead of runtime handshakes
 
@@ -10,7 +10,7 @@ For now, lazy-observe combines a declarative matrix with CI enforcement:
 
 - **Single protocol version number.** Section 2 defines the protocol baseline in this document.
 - **Declarative matrix document.** This file anchors compatibility to the server protocol version, and every SDK README under `sdk/` links to it.
-- **Monorepo enforcement.** The server and all four SDKs live in one repository (`sdk/{go,node,browser,python}`). Protocol changes update this matrix in the same PR and run one CI suite across both sides (Section 4).
+- **Monorepo enforcement.** The server and the released SDKs live in one repository (`sdk/{go,node,browser,python}`). Protocol changes update this matrix in the same PR and run one CI suite across both sides (Section 4).
 - **SDK degradation rules.** When a private ingest endpoint returns 404 or another 4xx status, SDKs degrade silently, record diagnostics, and never throw into application code.
 
 At general availability (GA), the project will move to runtime enforcement with an `X-LO-Protocol-Version` header, SDK version reporting in diagnostics, and automated CI checks for matrix consistency. Section 6 outlines that migration path.
@@ -86,7 +86,7 @@ Enum values unknown to the server do not reject the entire batch (Sections 2.3 a
 
 Backend SDKs (Go, Node, and Python) default OTLP/HTTP payload compression to `"none"` and support opt-in `"gzip"` via explicit SDK `Compression` / `compression` configuration or standard `OTEL_EXPORTER_OTLP_COMPRESSION` and per-signal `OTEL_EXPORTER_OTLP_<SIGNAL>_COMPRESSION` environment variables (precedence: explicit SDK setting > signal-specific env var > shared env var > `"none"`). The gateway enforces the 52 MiB decoded body limit and meters `ingest_rate_limit` on decoded byte size uniformly across uncompressed, decoded, and gzip-passthrough requests.
 
-**Backend SDK HTTP server telemetry contract.** All three backend SDKs (Go Fiber, Node Express, and Python Django WSGI/ASGI and DRF) emit the same HTTP server metrics—`http.server.request.duration` (histogram in seconds) and `http.server.active_requests` (up-down counter). The former Express-only request-count counter has been removed; derive request counts from `http.server.request.duration_count`. Following OpenTelemetry HTTP semantic conventions:
+**Backend SDK HTTP server telemetry contract.** The three released backend SDKs (Go Fiber, Node Express, and Python Django WSGI/ASGI and DRF) emit the same HTTP server metrics—`http.server.request.duration` (histogram in seconds) and `http.server.active_requests` (up-down counter). The former Express-only request-count counter has been removed; derive request counts from `http.server.request.duration_count`. Following OpenTelemetry HTTP semantic conventions:
 
 - **Scheme and errors.** Both HTTP metrics use the server span’s `url.scheme` (`http` or `https`). The active counter uses the same method and scheme at request start and finish. For 5xx responses, the duration histogram and span set `error.type` to the status code string (for example, `"503"`). They omit it for 2xx, 3xx and 4xx responses. Exceptions and panics mapped to HTTP 500 use `"500"`. Express reads `req.protocol` according to the app’s `trust proxy` setting. If the connection closes before headers are sent, the SDK records `error.type="connection_closed"` and omits `http.response.status_code`. The Performance API aggregates across both labels by service, method and route.
 - **Route templates.** Matched string-template routes (including Go Fiber groups, Express fixed-segment static/parameterized/nested string mounts registered after `init()` / `lo.express()`, and Django `include` mounts) set `http.route` to the low-cardinality route template and name the server span `<METHOD> <route>` without leaking concrete request paths, `req.baseUrl`, or request casing. Requests that match no route, or match a route/mount without a statically fixed string template (such as Express `RegExp`, array, or variable-segment routes/mounts, mounts registered before `init()` / `lo.express()`, or `lo.express()` installed only inside an already-mounted router), omit `http.route` from spans, metrics, and error-event tags and use only the method prefix as the span name (replacing the previous per-SDK placeholders `"_unmatched"`, `"/*"`, and `"unmatched"`, with no legacy compatibility mapping; update PromQL queries and alert rules to filter unmatched series with `http.route=""`).
@@ -253,6 +253,8 @@ Replay and Profile check quotas from the narrowest key to the broadest after the
 - **New request-side enum values** are backward-compatible. The server skips and counts unknown values while still writing known values in the same batch instead of rejecting the batch. Both `POST /api/events/vitals` (metric names) and `POST /api/events/diagnostics` (`signal` and `reason`) implement this and return `accepted` and `rejected` counts. Structural errors (missing fields, empty `signal` or `reason`, invalid timestamps, non-positive counts, overly long `service` values) still reject the entire batch with `422` and write nothing.
 
 ## 3. Compatibility matrix
+
+**C# preview against dev.** `LazyObserve` and `LazyObserve.AspNetCore` target net8.0. `LazyObserve.Fuju` targets net11.0 and depends on `Fuju` 0.1.0-preview.32. All three SDK packages are unpublished at 0.1.0-preview.1 (local feed only). They use the existing project DSN and Bearer authentication, JSON at `/api/events/errors` and uncompressed OTLP/HTTP protobuf at `/v1/{logs,traces,metrics}`. ASP.NET Core emits request duration in seconds and omits active requests. Drop diagnostics are local only (`DroppedCount`). The verified release table below excludes this preview.
 
 | Server version | Go SDK | Node SDK | Browser SDK | Python SDK | Status |
 | --- | --- | --- | --- | --- | --- |

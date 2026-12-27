@@ -1,7 +1,7 @@
 # sdk/ — worker 约定
 
-本目录是 lazy-observe 官方客户端 SDK，四语言包（Go / Node / Browser / Python）位于
-`sdk/{go,node,browser,python}`。仓库根 `AGENTS.md` 的全部约定同样适用；本文件只补充
+本目录是 lazy-observe 官方客户端 SDK，五个 SDK（Go / Node / Browser / Python / C#）位于
+`sdk/{go,node,browser,python,dotnet}`。仓库根 `AGENTS.md` 的全部约定同样适用；本文件只补充
 SDK 特有的规则。服务端 ↔ SDK 的版本兼容关系以 `docs/version-matrix.md` 为事实来源。
 
 ## 版本兼容与降级守则
@@ -39,12 +39,16 @@ SDK 面向 lazy-observe 服务端上报遥测时必须遵守以下守则（与 `
 
 ## 目录约定
 
-- 四语言包各自独立：`sdk/go`（嵌套模块 `github.com/eimsound/lazy-observe/sdk/go`，
+- `sdk/dotnet` 预览版只本地打包，不发 tag。核心库和 ASP.NET Core 适配器为 net8.0，`LazyObserve.Fuju` 为 net11.0，测试用 SDK 11.0.100 跑 net11.0。丢弃仅累加本地 DroppedCount。单跑旅程用 `LO_SDK_JOURNEYS_ONLY=dotnet mise run sdk-journeys`。
+
+- .NET SDK 须保护自身 DSN 和令牌、拒绝重定向，不自动采集 Authorization、Cookie 或查询串。应用负责文本、属性及自动捕获的异常消息脱敏。常见凭据遮蔽尽力而为，不要求递归解析 JSON。
+
+- 语言包各自独立：`sdk/go`（嵌套模块 `github.com/eimsound/lazy-observe/sdk/go`，
   网关经根 `go.mod` 的 `replace => ./sdk/go` 引用）、`sdk/node`（pnpm workspace，包在
   `packages/`）、`sdk/browser`（pnpm workspace，含 browser/react/bundler-plugin）、
   `sdk/python`（PyPI 包 `lazy-observe`，导入模块 `lazy_observe`，含 Django/DRF 适配）。
 - 本地入口：`mise run sdk-go`、`mise run sdk-node`、`mise run sdk-browser`、
-  `mise run sdk-python`；四个语言的 journey（对着真实平台的端到端）由 `mise run sdk-journeys`
+  `mise run sdk-python`、`mise run sdk-dotnet`；五个语言的 journey（对着真实平台的端到端）由 `mise run sdk-journeys`
   起临时平台后依次跑。CI 由根 `.github/workflows/ci.yml` 的 `changes` 作业按目录
-  只跑改动到的语言包，`sdk-journeys` job 在 SDK、服务端或前端改动时跑：只改单个 SDK 或 `web/` 时只跑相关语言，服务端与平台改动跑四个 journey（范围见 `scripts/ci-changes.sh` 的 `sdk_journeys_only`）。
+  只跑改动到的语言包，`sdk-journeys` job 在 SDK、服务端或前端改动时跑：只改单个 SDK 或 `web/` 时只跑相关语言，服务端与平台改动跑五个 journey（范围见 `scripts/ci-changes.sh` 的 `sdk_journeys_only`）。
 - 所有脚本用 `bash`，命名小写连字符；新增脚本需 `sh -n` 通过。

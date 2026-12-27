@@ -11,7 +11,7 @@ lazy-observe 是纯 Go 静态编译（`CGO_ENABLED=0`，支持 Linux `amd64` 与
 ```mermaid
 flowchart LR
   subgraph Producers["数据上报端"]
-    SDK["应用 SDK (Go / Node / Browser / Python)"]
+    SDK["应用 SDK (Go / Node / Browser / Python / .NET)"]
     OTLP["OpenTelemetry OTLP/HTTP (:3100) 与可选 OTLP/gRPC (:4317)"]
     PROM["Prometheus Remote Write 与 Exporter 抓取 (vmagent)"]
   end
@@ -89,7 +89,7 @@ flowchart LR
 | [部署指南](deployment.md) | All-in-One、Standalone、PostgreSQL、Redis、S3、Helm HA、配置参考以及查询 API 与 MCP 接入 |
 | [运维手册](operations.md) | 冷热备份、恢复、`doctor --ha` 预检、升级与回滚、密钥轮换以及应急密码重置 |
 | [Grafana 与 Perses 对接指南](grafana-perses.md) | Prometheus 指标直连、Nginx 与 Caddy 日志/链路重写代理以及 Provisioning 清单 |
-| 客户端 SDK：[Go](sdk/go.md)、[Node.js](sdk/node.md)、[Browser 与 React](sdk/browser.md)、[Python](sdk/python.md) | 显式接入指南，不做全局 Monkey-Patch |
+| 客户端 SDK：[Go](sdk/go.md)、[Node.js](sdk/node.md)、[Browser 与 React](sdk/browser.md)、[Python](sdk/python.md)、[C# / .NET](sdk/dotnet.md) | 显式接入指南，不做全局 Monkey-Patch |
 | [平台对比](comparison.md) | 与 SigNoz、OpenObserve、Sentry、Traceway 的架构取舍对比，以及何时不要选 lazy-observe |
 | [版本兼容矩阵](version-matrix.md) | 服务端与 SDK 协议契约、四类隔离凭据边界、摄入限速、`/metrics` 与兼容规则 |
 | [安全策略](https://github.com/eimsound/lazy-observe/blob/main/SECURITY.md) | 预览期支持范围与通过 GitHub Security Advisories 私下提交漏洞的流程 |

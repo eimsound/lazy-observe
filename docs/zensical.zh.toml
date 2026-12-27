@@ -22,6 +22,7 @@ nav = [
     { "Node.js" = "sdk/node.md" },
     { "Browser 与 React" = "sdk/browser.md" },
     { "Python" = "sdk/python.md" },
+    { "C# / .NET" = "sdk/dotnet.md" },
   ] },
   { "参考" = [
     { "平台对比" = "comparison.md" },

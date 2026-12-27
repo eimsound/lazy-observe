@@ -8,7 +8,7 @@ set -euo pipefail
 
 root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 script="$root/scripts/ci-changes.sh"
-flags=(go build e2e ha web meta_pg arm64 sdk_go sdk_node sdk_browser sdk_python sdk_journeys trivy_pin docs design)
+flags=(go build e2e ha web meta_pg arm64 sdk_go sdk_node sdk_browser sdk_python sdk_dotnet sdk_journeys trivy_pin docs design)
 failures=0
 
 changes_for() {
@@ -146,10 +146,24 @@ expect_flag 'sdk/go/client.go' go sdk_go build e2e ha sdk_journeys
 expect_flag 'sdk/node/packages/node/src/index.ts' sdk_node sdk_journeys
 expect_flag 'sdk/browser/packages/browser/src/index.ts' sdk_browser web build sdk_journeys
 expect_flag 'sdk/python/lazy_observe/__init__.py' sdk_python sdk_journeys
-expect_flag 'sdk/scripts/sdk-publish.sh' go sdk_go sdk_node sdk_browser sdk_python sdk_journeys
-expect_flag 'sdk/testdata/dsn/cases.json' go sdk_go sdk_node sdk_browser sdk_python sdk_journeys
-expect_flag 'sdk/testdata/vitals/ua_cases.json' go sdk_go sdk_node sdk_browser sdk_python sdk_journeys
-expect_flag 'sdk/testdata/http/route_contract.json' go web sdk_go sdk_node sdk_browser sdk_python sdk_journeys
+expect_only_flags sdk/dotnet/src/LazyObserve/Client.cs sdk_dotnet sdk_journeys
+expect_only_flags sdk/dotnet/journey/Journey.csproj sdk_dotnet sdk_journeys
+expect_only_flags sdk/python/example.py sdk_python sdk_journeys
+expect_scope() {
+  local got
+  got=$(changes_for "$1")
+  if ! grep -qx "sdk_journeys_only=$2" <<<"$got"; then
+    printf "FAIL [%s] expected journey scope [%s]\n" "$1" "$2" >&2
+    failures=$((failures + 1))
+  fi
+}
+expect_scope sdk/dotnet/tests/Program.cs dotnet
+expect_scope sdk/dotnet/Client.cs,sdk/node/index.ts "node browser dotnet"
+expect_scope sdk/dotnet/Client.cs,internal/config/config.go ""
+expect_flag 'sdk/scripts/sdk-publish.sh' go sdk_go sdk_node sdk_browser sdk_python sdk_dotnet sdk_journeys
+expect_flag 'sdk/testdata/dsn/cases.json' go sdk_go sdk_node sdk_browser sdk_python sdk_dotnet sdk_journeys
+expect_flag 'sdk/testdata/vitals/ua_cases.json' go sdk_go sdk_node sdk_browser sdk_python sdk_dotnet sdk_journeys
+expect_flag 'sdk/testdata/http/route_contract.json' go web sdk_go sdk_node sdk_browser sdk_python sdk_dotnet sdk_journeys
 expect_flag 'scripts/sdk-journeys.sh' go sdk_journeys
 expect_flag 'scripts/e2e-web-self-monitoring.mjs' go sdk_journeys
 

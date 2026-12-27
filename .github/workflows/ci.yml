@@ -4,7 +4,7 @@ name: CI
 # 决定跑还是跳过；最后的 ci-ok 汇总 job 是唯一的 required check，被跳过的 job 算通过。
 # 纯文档改动所有业务 job 跳过。动到打包链路时 arm64 构建与冒烟进入 build 矩阵，
 # 发版前 release.yml 再对两个架构兜底。服务端改动另跑多副本 HA 功能门禁（e2e-ha）；
-# SDK、服务端与前端改动另跑 SDK journeys（真实平台 + Go/Node/Python/Browser 四个 SDK 的端到端 journey）；
+# SDK、服务端与前端改动另跑 SDK journeys（真实平台 + Go/Node/Python/Browser/.NET 五个 SDK 的端到端 journey）；
 # 性能门禁（perf-ha、perf-release、bench）不进 PR，只在 bench.yml（手动触发与每周定时）和 release.yml 发版前跑。
 #
 # 所有 job 直接跑在 GitHub 托管 runner 上，工具由 scripts/ci-setup-mise.sh 安装，mise 目录按工具集缓存。
@@ -71,6 +71,7 @@ jobs:
       sdk_go: ${{ steps.detect.outputs.sdk_go }}
       sdk_node: ${{ steps.detect.outputs.sdk_node }}
       sdk_browser: ${{ steps.detect.outputs.sdk_browser }}
+      sdk_dotnet: ${{ steps.detect.outputs.sdk_dotnet }}
       sdk_python: ${{ steps.detect.outputs.sdk_python }}
       sdk_journeys: ${{ steps.detect.outputs.sdk_journeys }}
       sdk_journeys_only: ${{ steps.detect.outputs.sdk_journeys_only }}
@@ -846,10 +847,25 @@ jobs:
           path: ~/.cache/uv
           key: ${{ steps.uv-cache.outputs.cache-primary-key }}
 
+  sdk-dotnet:
+    name: .NET SDK preview (test and pack)
+    needs: changes
+    if: needs.changes.outputs.sdk_dotnet == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install mise toolchain
+        run: bash scripts/ci-setup-mise.sh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MISE_CI_TOOLS: dotnet@11.0.100
+      - run: mise run --skip-tools sdk-dotnet
+
   # SDK journeys：起一个真实平台（带嵌入前端的二进制 + 外置 storage），对着它依次跑 Go、Node、Python、
-  # Browser 四个 SDK 的 journey。任一语言工具链缺失都直接失败，不 skip。
+  # Browser、.NET 五个 SDK 的 journey。任一语言工具链缺失都直接失败，不 skip。
   sdk-journeys:
-    name: SDK journeys (Go, Node, Python, Browser)
+    name: SDK journeys (Go, Node, Python, Browser, .NET)
     needs: changes
     if: needs.changes.outputs.sdk_journeys == 'true'
     runs-on: ubuntu-24.04
@@ -953,7 +969,7 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-sdk-journeys-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-keys.outputs.playwright-sdk-browser }}
-      # sdk_journeys_only 为空 = 四个 journey 都跑；否则是空格分隔的语言列表（只改 web/ 或单个 SDK 时收窄）。
+      # sdk_journeys_only 为空 = 五个 journey 都跑；否则是空格分隔的语言列表（只改 web/ 或单个 SDK 时收窄）。
       - run: mise run sdk-journeys
         env:
           LO_SDK_JOURNEYS_ONLY: ${{ needs.changes.outputs.sdk_journeys_only }}
@@ -1082,6 +1098,7 @@ jobs:
       - sdk-node
       - sdk-browser
       - sdk-python
+      - sdk-dotnet
       - sdk-journeys
       - trivy-pin
       - docs

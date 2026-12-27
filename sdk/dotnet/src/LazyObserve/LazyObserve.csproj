@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <IsAotCompatible>true</IsAotCompatible>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackageId>LazyObserve</PackageId>
+    <Version>0.1.0-preview.1</Version>
+    <Description>Report errors, logs, activities and metrics to lazy-observe from .NET applications.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="LazyObserve.Tests" />
+  </ItemGroup>
+</Project>

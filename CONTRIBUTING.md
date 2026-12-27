@@ -58,7 +58,7 @@ mise run web
 | `mise run performance-gates` | Run the release, query, and HA scaling gates sequentially |
 | `mise run web` | Frozen pnpm install, Oxlint (`pnpm lint`), Vitest (`pnpm test`), typecheck and Vite build (`pnpm build`), Playwright mock E2E (`pnpm test:e2e`), and `scripts/check-js-licenses.sh web` |
 | `mise run web-e2e-real` | Build the gateway with embedded web UI, start a real temporary instance, and run the real-backend Playwright E2E suite (`web/e2e-real`) |
-| `mise run sdk-go` / `sdk-node` / `sdk-browser` / `sdk-python` | Build and test one client SDK under `sdk/` (frozen installs for JS packages). `sdk-python` uses uv with no pip or system Python, and `sdk/python/pyproject.toml` sets `[tool.uv] exclude-newer = "7 days"` to match `scripts/release-age.env`. Set `LO_SDK_PYTHON_VERSION` (default `3.13`, for example `3.15t`) to pick the interpreter, and use `mise run sdk-python-release` to build PyPI artifacts with `uv build`. The CI matrix runs Python `3.9`, `3.13`, `3.15`, `3.15t`, and a non-blocking `3.16` pre-release |
+| `mise run sdk-go` / `sdk-node` / `sdk-browser` / `sdk-python` / `sdk-dotnet` | Build and test one client SDK under `sdk/` (frozen installs for JS packages). `sdk-python` uses uv with no pip or system Python, and `sdk/python/pyproject.toml` sets `[tool.uv] exclude-newer = "7 days"` to match `scripts/release-age.env`. Set `LO_SDK_PYTHON_VERSION` (default `3.13`, for example `3.15t`) to pick the interpreter, and use `mise run sdk-python-release` to build PyPI artifacts with `uv build`. The CI matrix runs Python `3.9`, `3.13`, `3.15`, `3.15t`, and a non-blocking `3.16` pre-release |
 | `mise run docs-build` | Build the bilingual Zensical documentation site into `site/` (English) and `site/zh/` (Simplified Chinese) using uv-managed Python |
 | `mise run docs-serve` | Serve the Zensical documentation site locally (`LO_DOCS_LANG=zh` for Simplified Chinese) |
 | `mise run design-lint` | Lint the root `DESIGN.md` with `designmd lint DESIGN.md` (token references, section order, and contrast) |
@@ -82,10 +82,11 @@ mise run sdk-go
 mise run sdk-node
 mise run sdk-browser
 mise run sdk-python
+mise run sdk-dotnet
 mise run web
 ```
 
-Go tests run without CGO. Browser and Node SDK package tests use Vitest; the Python SDK uses pytest. Web contract and route tests use Vitest as well, and `mise run web` also runs Oxlint (`web/.oxlintrc.json`), typecheck and Vite build, Playwright mock E2E, and `scripts/check-js-licenses.sh web`. SDK packages build with tsdown.
+Go tests run without CGO. Browser and Node SDK package tests use Vitest; the Python SDK uses pytest. The .NET task runs tests and packs the preview libraries locally with SDK 11.0.100. Web contract and route tests use Vitest as well, and `mise run web` also runs Oxlint (`web/.oxlintrc.json`), typecheck and Vite build, Playwright mock E2E, and `scripts/check-js-licenses.sh web`. Browser and Node SDK packages build with tsdown.
 
 ### Storage E2E
 
@@ -111,9 +112,9 @@ This builds the gateway with the embedded web UI, prepares the pinned Victoria s
 mise run sdk-journeys
 ```
 
-This builds the gateway with the embedded web UI and starts a real platform with a temporary data directory, free ports, and a known admin password provided via `security.admin_password_file` (so no forced password change occurs). It reads the `default` project ingest token from the bootstrap log and runs the Go, Node, Python, and Browser SDK journeys (`sdk/*/e2e.sh`) in that order. A missing toolchain is an error, never a skip. `LO_SDK_JOURNEYS_ONLY=go,browser` (comma or space separated) runs a subset. The Browser journey installs Chromium with `playwright install` and adds `--with-deps` only when root or passwordless sudo is available. Pull request CI runs it as the `SDK journeys` job when SDK, server, or web code changes, passing `sdk_journeys_only` from `scripts/ci-changes.sh` as `LO_SDK_JOURNEYS_ONLY`.
+This builds the gateway with the embedded web UI and starts a real platform with a temporary data directory, free ports, and a known admin password provided via `security.admin_password_file` (so no forced password change occurs). It reads the `default` project ingest token from the bootstrap log and runs the Go, Node, Python, Browser, and .NET SDK journeys (`sdk/*/e2e.sh`) in that order. A missing toolchain is an error, never a skip. `LO_SDK_JOURNEYS_ONLY=go,browser` (comma or space separated) runs a subset. To run only the .NET journey, use `LO_SDK_JOURNEYS_ONLY=dotnet mise run sdk-journeys`. The Browser journey installs Chromium with `playwright install` and adds `--with-deps` only when root or passwordless sudo is available. Pull request CI runs it as the `SDK journeys` job when SDK, server, or web code changes, passing `sdk_journeys_only` from `scripts/ci-changes.sh` as `LO_SDK_JOURNEYS_ONLY`.
 
-SDK journey scope: `sdk/go/**` runs Go and Browser (the Browser journey builds and runs the Go Fiber example), `sdk/node/**` runs Node and Browser (it runs the Node Express example), `sdk/python/**` runs Python, and `sdk/browser/**`, `web/**`, and `scripts/e2e-web-self-monitoring.mjs` run Browser. Mixed changes take the union. Any other path that triggers SDK journeys (server code, Go dependencies, `scripts/sdk-journeys.sh`, `scripts/download-storage-bins.sh`, `scripts/prepare-web-assets.sh`, shared `sdk/` files, CI, and unclassified paths) runs all four.
+SDK journey scope: `sdk/go/**` runs Go and Browser (the Browser journey builds and runs the Go Fiber example), `sdk/node/**` runs Node and Browser (it runs the Node Express example), `sdk/python/**` runs Python, `sdk/dotnet/**` runs .NET, and `sdk/browser/**`, `web/**`, and `scripts/e2e-web-self-monitoring.mjs` run Browser. Mixed changes take the union. Any other path that triggers SDK journeys (server code, Go dependencies, `scripts/sdk-journeys.sh`, `scripts/download-storage-bins.sh`, `scripts/prepare-web-assets.sh`, shared `sdk/` files, CI, and unclassified paths) runs all five.
 
 The platform and each journey run in their own process group. Interrupting `scripts/sdk-journeys.sh` (`SIGTERM`, `SIGINT`, `SIGHUP`) sends `SIGTERM` to those groups and `SIGKILL` after a timeout, leaving no example process, port, or temporary directory behind. The gateway port is picked from `14000` to `14999`, below the Linux ephemeral port range.
 
@@ -138,16 +139,16 @@ CI runs on GitHub-hosted runners. A `changes` job classifies the diff, each busi
 | `docs/**` | `docs` (Zensical bilingual docs build; `docs/pyproject.toml` also triggers `go` via `*pyproject.toml`) |
 | `DESIGN.md` | `design` (`mise run design-lint`) |
 | `web/THIRD_PARTY_LICENSES.md` | `web` |
-| `sdk/node/**`, `sdk/python/**` | The matching SDK job, plus SDK journeys limited to the languages in the "SDK journey scope" list above |
+| `sdk/node/**`, `sdk/python/**`, `sdk/dotnet/**` | The matching SDK job, plus SDK journeys limited to the languages in the "SDK journey scope" list above |
 | `sdk/browser/**` | Browser SDK job, `web`, embedded-UI `build`, and the Browser SDK journey (the embedded web UI bundles `sdk/browser`) |
 | `sdk/go/**` | Go SDK job plus gateway Go checks, build, E2E, restart, and HA E2E (the server links `sdk/go` through `replace`), plus Go and Browser SDK journeys |
 | `web/**` | `web`, embedded-UI `build`, and the Browser SDK journey |
 | `scripts/e2e-web-self-monitoring.mjs` | Go checks and the Browser SDK journey |
 | Other `sdk/**` files (`sdk/scripts/**` and shared root files) | Every SDK job and every SDK journey (`sdk/scripts/**` also triggers `go`) |
 | `*pnpm-workspace.yaml`, `*pnpm-lock.yaml`, `*pyproject.toml`, `*.sh` | Adds `go` (`workflow-check` validates the 7-day release age and `pipefail` rules) on top of the file's normal group |
-| `cmd/**` except `cmd/perf-gate/**`, `internal/**`, `go.mod`, `go.sum`, `scripts/sdk-journeys.sh`, `scripts/prepare-web-assets.sh`, `scripts/download-storage-bins.sh` | Adds all four SDK journeys |
+| `cmd/**` except `cmd/perf-gate/**`, `internal/**`, `go.mod`, `go.sum`, `scripts/sdk-journeys.sh`, `scripts/prepare-web-assets.sh`, `scripts/download-storage-bins.sh` | Adds all five SDK journeys |
 | `cmd/perf-gate/**` | Same as `cmd/**` minus SDK journeys (the performance gate is not part of the platform binary) |
-| `internal/db/**`, `internal/meta/**`, `internal/embeddedpg/**`, `entc.mod`, `entc.sum`, `tools/entgen/**`, `scripts/generate-ent.sh` | Go checks, build, E2E, restart, HA E2E, PostgreSQL metadata tests, and all four SDK journeys |
+| `internal/db/**`, `internal/meta/**`, `internal/embeddedpg/**`, `entc.mod`, `entc.sum`, `tools/entgen/**`, `scripts/generate-ent.sh` | Go checks, build, E2E, restart, HA E2E, PostgreSQL metadata tests, and all five SDK journeys |
 | `cmd/**`, `internal/**` | Go checks, build, E2E, restart, and HA E2E |
 | `go.mod`, `go.sum` | Same as above plus PostgreSQL metadata tests and the packaging chain |
 | `scripts/e2e-multi-replica.sh` and its helpers (`scripts/e2e-{path-router,otlp-payload,otlp-sink}/**`), `scripts/lib/uv-python.sh`, `bench/performance-gates.json`, `scripts/download-storage-bins.sh` | Adds HA E2E |
