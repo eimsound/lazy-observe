@@ -39,7 +39,7 @@ SDK 面向 lazy-observe 服务端上报遥测时必须遵守以下守则（与 `
 
 ## 目录约定
 
-- `sdk/dotnet` 三个包使用同一版本，预览版 tag 为 `sdk-dotnet-v0.1.0-preview.1`。本地和手动触发只验证，只有推送 tag 后才能由 sdk-release.yml 发布到 NuGet。核心库和 ASP.NET Core 适配器为 net8.0，`LazyObserve.Fuju` 为 net11.0，测试用 SDK 11.0.100 跑 net11.0。丢弃仅累加本地 DroppedCount。单跑旅程用 `LO_SDK_JOURNEYS_ONLY=dotnet mise run sdk-journeys`。
+- `sdk/dotnet` 三个包使用同一版本，预览版 tag 为 `sdk-dotnet-v0.1.0-preview.2`。本地和手动触发只验证，只有推送 tag 后才能由 sdk-release.yml 发布到 NuGet。核心库和 ASP.NET Core 适配器为 net10.0，`LazyObserve.Fuju` 为 net11.0，使用 SDK 11.0.100 运行测试，核心库与 ASP.NET Core 覆盖 .NET 10 和 11，Fuju 仅跑 .NET 11。丢弃仅累加本地 DroppedCount。单跑旅程用 `LO_SDK_JOURNEYS_ONLY=dotnet mise run sdk-journeys`。
 
 - .NET SDK 须保护自身 DSN 和令牌、拒绝重定向，不自动采集 Authorization、Cookie 或查询串。应用负责文本、属性及自动捕获的异常消息脱敏。常见凭据遮蔽尽力而为，不要求递归解析 JSON。
 

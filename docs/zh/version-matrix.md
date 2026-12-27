@@ -254,7 +254,7 @@ Replay 与 Profile 在请求体上限之后按从细到粗的顺序检查配额�
 
 ## 3. 兼容矩阵
 
-**C# 预览版（dev）**。`LazyObserve` 和 `LazyObserve.AspNetCore` 面向 net8.0，`LazyObserve.Fuju` 面向 net11.0，依赖 `Fuju` 0.1.0-preview.32。三个包计划以 `sdk-dotnet-v0.1.0-preview.1` 发布到 NuGet。本地打包的 0.1.0-preview.1 已通过服务端 v0.2.0 的 .NET 旅程，下表的历史验证范围不包含此预览版。
+**C# 预览版（dev）**。`LazyObserve` 和 `LazyObserve.AspNetCore` 面向 net10.0，`LazyObserve.Fuju` 面向 net11.0，依赖 `Fuju` 0.1.0-preview.32。三个包的发布标签为 `sdk-dotnet-v0.1.0-preview.2`。本地打包的 0.1.0-preview.2 已通过服务端 v0.2.0 的 .NET 旅程，下表的历史验证范围不包含此预览版。
 
 沿用项目 DSN 和 Bearer 鉴权，错误通过 `/api/events/errors` 发送 JSON，其他信号通过 `/v1/{logs,traces,metrics}` 发送未压缩的 OTLP/HTTP protobuf。ASP.NET Core 以秒记录请求耗时，不上报活跃请求数。丢弃仅计入本地 `DroppedCount`。
 
@@ -292,7 +292,7 @@ SDK 运行时下限属于对外兼容面，变更需与 SDK 代码在同一个 P
 
 ### 4.2 SDK 发版
 
-SDK 以带前缀的 tag 从本仓库发布：Go 用 `sdk/go/vX.Y.Z`（Go 嵌套模块约定），Node、Browser、Python 和 .NET 分别用 `sdk-node-vX.Y.Z`、`sdk-browser-vX.Y.Z`、`sdk-python-vX.Y.Z` 和 `sdk-dotnet-vX.Y.Z`。预览版标签保留预发布后缀，例如 `sdk-dotnet-v0.1.0-preview.1`。
+SDK 以带前缀的 tag 从本仓库发布：Go 用 `sdk/go/vX.Y.Z`（Go 嵌套模块约定），Node、Browser、Python 和 .NET 分别用 `sdk-node-vX.Y.Z`、`sdk-browser-vX.Y.Z`、`sdk-python-vX.Y.Z` 和 `sdk-dotnet-vX.Y.Z`。预览版标签保留预发布后缀，例如 `sdk-dotnet-v0.1.0-preview.2`。
 
 1. 打 tag 的提交上，服务端构建、e2e 与该 SDK 的测试必须为绿（同一次 CI 覆盖）。
 2. 更新第 3 节中对应 SDK 列或预览说明。

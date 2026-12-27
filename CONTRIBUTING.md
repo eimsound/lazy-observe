@@ -86,7 +86,7 @@ mise run sdk-dotnet
 mise run web
 ```
 
-Go tests run without CGO. Browser and Node SDK package tests use Vitest; the Python SDK uses pytest. The .NET task runs tests and packs the preview libraries locally with SDK 11.0.100. Web contract and route tests use Vitest as well, and `mise run web` also runs Oxlint (`web/.oxlintrc.json`), typecheck and Vite build, Playwright mock E2E, and `scripts/check-js-licenses.sh web`. Browser and Node SDK packages build with tsdown.
+Go tests run without CGO. Browser and Node SDK package tests use Vitest; the Python SDK uses pytest. The .NET task uses SDK 11.0.100 to test core and ASP.NET Core on .NET 10 and 11 and Fuju on .NET 11, then packs all three libraries. The .NET 10 tests are self-contained. Web contract and route tests use Vitest as well, and `mise run web` also runs Oxlint (`web/.oxlintrc.json`), typecheck and Vite build, Playwright mock E2E, and `scripts/check-js-licenses.sh web`. Browser and Node SDK packages build with tsdown.
 
 ### Storage E2E
 
@@ -222,6 +222,6 @@ Protocol changes between the gateway and the SDKs update [docs/version-matrix.md
 ## .NET preview release
 
 1. Configure NuGet trusted publishing for `eimsound/lazy-observe`, workflow `.github/workflows/sdk-release.yml`, environment `nuget`. Allow branch `main` and tags matching `sdk-dotnet-v*` in that GitHub environment. Set its non-secret variable `NUGET_USER` to the individual NuGet username. Verify it in the environment settings. The workflow uses GitHub OIDC via `NuGet/login` for a short-lived key. Never store a permanent API key or log credentials.
-2. With SDK 11.0.100 and .NET 8 targeting packs installed, run `SDK_TAG=sdk-dotnet-v0.1.0-preview.1 mise run --skip-tools sdk-dotnet-release`. This validates the release, tests and packs locally, leaving only three verified `.nupkg` files in `dist/dotnet/package/release`.
-3. After merge, manually run **SDK release** on `main` with `tag` set to `sdk-dotnet-v0.1.0-preview.1`. Both the local task and manual run are dry runs.
-4. Once the compatibility matrix is updated and CI and the dry run pass on the same commit, push the tag `sdk-dotnet-v0.1.0-preview.1` on that commit. Only the tag push authorizes the workflow to publish after validation. It pushes `LazyObserve.0.1.0-preview.1.nupkg`, `LazyObserve.AspNetCore.0.1.0-preview.1.nupkg`, then `LazyObserve.Fuju.0.1.0-preview.1.nupkg`. Check all three versions on nuget.org before announcing availability.
+2. With SDK 11.0.100 installed, run `SDK_TAG=sdk-dotnet-v0.1.0-preview.2 mise run --skip-tools sdk-dotnet-release`. This validates the release, tests and packs locally, leaving only three verified `.nupkg` files in `dist/dotnet/package/release`.
+3. After merge, manually run **SDK release** on `main` with `tag` set to `sdk-dotnet-v0.1.0-preview.2`. Both the local task and manual run are dry runs.
+4. Once the compatibility matrix is updated and CI and the dry run pass on the same commit, push the tag `sdk-dotnet-v0.1.0-preview.2` on that commit. Only the tag push authorizes the workflow to publish after validation. It pushes `LazyObserve.0.1.0-preview.2.nupkg`, `LazyObserve.AspNetCore.0.1.0-preview.2.nupkg`, then `LazyObserve.Fuju.0.1.0-preview.2.nupkg`. Check all three versions on nuget.org before announcing availability.

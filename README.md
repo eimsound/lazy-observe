@@ -209,7 +209,7 @@ All SDKs live under [`sdk/`](sdk/) and use explicit instrumentation. Importing a
 | Browser | `@lazy-observe/browser`, `@lazy-observe/react` | `pnpm add @lazy-observe/browser @lazy-observe/react` | Errors, Web Vitals, `fetch` and XHR tracing, session replay, React ErrorBoundary and route tracking | [docs/sdk/browser.md](docs/sdk/browser.md) |
 | Browser builds | `@lazy-observe/bundler-plugin` | `pnpm add -D @lazy-observe/bundler-plugin` | Vite plugin and `lazy-observe-sourcemaps` CLI for `los_...` source-map uploads | [docs/sdk/browser.md#source-maps](docs/sdk/browser.md#source-maps) |
 | Python | `lazy-observe` | `uv add lazy-observe` | Django (WSGI/ASGI and streaming), DRF, `logging`, DB queries, LLM calls, experimental CPU profiling on 3.15t | [docs/sdk/python.md](docs/sdk/python.md) |
-| C# / .NET | `LazyObserve`, `LazyObserve.AspNetCore` (net8.0), `LazyObserve.Fuju` (net11.0) | Local feed · NuGet after release | ASP.NET Core · Fuju · 0.1.0-preview.1 | [docs/sdk/dotnet.md](docs/sdk/dotnet.md) |
+| C# / .NET | `LazyObserve`, `LazyObserve.AspNetCore` (net10.0), `LazyObserve.Fuju` (net11.0) | [NuGet](https://www.nuget.org/packages/LazyObserve) · Local feed | ASP.NET Core · Fuju · 0.1.0-preview.2 | [docs/sdk/dotnet.md](docs/sdk/dotnet.md) |
 
 Server and SDK compatibility rules live in [docs/version-matrix.md](docs/version-matrix.md).
 
