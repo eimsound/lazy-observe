@@ -4,7 +4,7 @@ lazy-observe is a self-hosted, full-stack observability platform compiled into a
 
 By default, one binary embeds VictoriaMetrics, VictoriaLogs, VictoriaTraces, `vmagent`, and the web UI so you can start with zero external dependencies. When a single host is no longer enough, the same binary switches to an external Victoria cluster backed by PostgreSQL, Valkey or Redis, and S3-compatible object storage.
 
-> **Public preview (v0.x).** `v0.1.0` is a pre-GA preview release. Until GA (`v1.0`), metadata uses a single mutable baseline (`001_baseline.sql`). Upgrading across incompatible schema changes may require recreating the metadata database, and protocols or SDKs may change incompatibly between `v0.x` preview releases. Check the [version compatibility matrix](version-matrix.md) before upgrading.
+> **Public preview (`v0.x`).** [View the latest release](https://github.com/eimsound/lazy-observe/releases/latest).
 
 ## Architecture
 

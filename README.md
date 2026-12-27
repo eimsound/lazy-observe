@@ -10,7 +10,7 @@
 
 **lazy-observe** is a self-hosted observability platform compiled into a single pure-Go binary (`CGO_ENABLED=0`) for Linux `amd64` and `arm64`. It brings metrics, logs, traces, error tracking, Web Vitals, session replay, continuous profiling, alerting, and GenAI cost reporting into one project-isolated gateway. By default, it embeds VictoriaMetrics, VictoriaLogs, VictoriaTraces, `vmagent`, and the web UI for zero-dependency startup. When a single host is no longer enough, the same binary switches to a clustered high-availability topology backed by external Victoria clusters, PostgreSQL, Valkey or Redis, and S3-compatible object storage.
 
-> **Public preview (`v0.x`). Upgrading from `v0.1.0` to `v0.2.0` requires a new metadata database.** Neither SQLite nor PostgreSQL supports this upgrade in place. Back up the old deployment and keep it available for rollback. Protocols and SDKs may also change incompatibly between previews. Check the [compatibility matrix](docs/version-matrix.md) before upgrading.
+> **Public preview (`v0.x`).** [View the latest release](https://github.com/eimsound/lazy-observe/releases/latest).
 
 ## Quickstart
 
@@ -235,7 +235,7 @@ Read the bilingual documentation site at <https://eimsound.github.io/lazy-observ
 
 - **Victoria-only signal storage.** Metrics, logs, and traces storage stays fixed to VictoriaMetrics, VictoriaLogs, and VictoriaTraces. Loki/LogQL and Tempo/TraceQL backends are out of scope.
 - **No built-in drag-and-drop dashboards.** lazy-observe provides fixed diagnostic screens (Overview, Performance, Hosts, LLM observability, Metrics/Logs/Traces explorers, and Profiling) and delegates custom dashboards to Grafana or Perses; see [docs/grafana-perses.md](docs/grafana-perses.md).
-- **Public preview (`v0.x`).** Until GA (`v1.0`) introduces append-only migrations, schema baseline changes may require recreating the metadata database. Review [docs/comparison.md](docs/comparison.md) for product boundaries before adopting in production.
+- **Deployment considerations.** See the [product comparison](docs/comparison.md) for supported use cases and limitations.
 - **Security disclosures.** Report suspected vulnerabilities privately through GitHub Security Advisories on `eimsound/lazy-observe` rather than opening a public issue; see [SECURITY.md](SECURITY.md).
 
 ## Development

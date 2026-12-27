@@ -17,7 +17,7 @@ At general availability (GA), the project will move to runtime enforcement with 
 
 ## 2. Protocol anchor
 
-The current v0.x (pre-GA) server protocol baseline is **v0** (no handshake and no version negotiation field). The server pairs this protocol version with its compile-time `main.Version`: `dev` for unreleased development builds, or a semantic version such as `0.1.0` (the release tag without its `v` prefix) injected through `-ldflags` during releases. Only this document records the server protocol version; no request field carries it.
+The current v0.x (pre-GA) server protocol baseline is **v0** (no handshake and no version negotiation field). The server pairs this protocol version with its compile-time `main.Version`: `dev` for unreleased development builds, or a semantic version such as `0.2.0` (the release tag without its `v` prefix) injected through `-ldflags` during releases. Only this document records the server protocol version; no request field carries it.
 
 ### 2.1 Supported protocol endpoints
 
@@ -262,19 +262,9 @@ Replay and Profile check quotas from the narrowest key to the broadest after the
 
 Notes:
 
-- `v0.1.0` is the initial preview release on protocol **v0**, paired with all four SDK packages in `sdk/{go,node,browser,python}` at version `0.1.0`. `dev` tracks the unreleased `main` branch baseline (`main.Version=dev`) on protocol **v0**.
+- The server and SDKs ship independently. The `dev` row tracks development builds from `main`.
 - `Verified` means the server build, e2e suite, and each SDK's test suite passed on the same repository commit (Section 4).
 - This file is authoritative and updates on every server or SDK release. Any unlisted combination, such as a newly released SDK before server re-verification, is unverified and unsupported until tested.
-
-### Upgrading the server from `v0.1.0` to `v0.2.0`
-
-**Use a new metadata database.** The `001_baseline.sql` files changed for both SQLite and PostgreSQL. The new server refuses to start against the old database with `metadata migration 1 checksum mismatch`. Replacing the binary in place or rolling out new replicas against the same metadata database will fail.
-
-1. Follow the [operations guide](operations.md) to back up data, configuration and the platform key. Keep the old binary or image digest and the matching backups for rollback.
-2. For All-in-One, start with an empty data directory. For HA, provision a separate empty PostgreSQL database and check the new configuration with `lazy-observe doctor --ha` first.
-3. The new database does not inherit projects, tokens or alert rules. Reconfigure them and verify ingestion and queries before switching traffic.
-
-All four SDKs still use ingest protocol **v0**. Clients calling Issue AI directly must handle asynchronous analysis. Send a new `Idempotency-Key` with each new `POST /api/issues/:id/ai-analysis` request and reuse it for retries. After `202 Accepted`, poll the job at the returned `Location`. On success, read the result from `GET /api/issues/:id/ai-analysis`.
 
 ### 3.1 SDK runtime requirements
 

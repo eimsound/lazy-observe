@@ -2,13 +2,6 @@
 
 本手册覆盖 lazy-observe 的单机嵌入式（All-in-One）与多副本高可用（HA）两种运行形态，说明备份、恢复、只读预检、升级回滚以及密钥和密码的应急处置。
 
-> **v0.x 公开预览期兼容性约束**
->
-> 首个受支持版本发布前，SQLite 与 PostgreSQL 各自只维护一份可变的 `001_baseline.sql` 元数据基线，不提供跨不兼容 Schema 变更的原地升级或降级迁移链。
->
-> - 同一元数据基线版本内：正常与异常重启均保持已提交数据持久化，可以原地替换二进制或滚动更新镜像。
-> - 跨元数据基线版本：旧库启动时会因基线校验和不匹配直接失败退出（`metadata migration 1 checksum mismatch`），需要重建元数据数据库。升级前请先确认目标版本发布说明与 [version-matrix.md](version-matrix.md)。
-
 ## 1. 持久化状态与备份资产清单
 
 备份前须分清哪些状态属于权威持久化数据，哪些可由启动流程自动重建。
@@ -136,7 +129,7 @@ HA 模式下每个应用副本的 `<data_dir>` 都是临时工作目录（用于
 4. 平台密钥与部署配置备份：
 
    - 加密备份 `security.secret_key_file`（Kubernetes 中为 `encryptionKey.existingSecret` 或 `<fullname>-encryption-key` Secret）；
-   - 备份 `config.yaml`、Helm values 以及当前容器镜像的不可变 digest（例如 `ghcr.io/eimsound/lazy-observe:0.1.0@sha256:...`）。
+   - 备份 `config.yaml`、Helm values 以及当前容器镜像的不可变 digest（例如 `ghcr.io/eimsound/lazy-observe:<tag>@sha256:...`）。
 
 5. Redis / Valkey：
 
@@ -243,9 +236,7 @@ curl -fsS http://127.0.0.1:3100/api/traces/services \
 
 ### 4.1 升级前检查清单
 
-1. 阅读目标版本发布说明与 [version-matrix.md](version-matrix.md)：
-   - 确认 `001_baseline.sql` 是否有变更（`v0.x` 预览期基线变更需重建元数据数据库，不能原地升级）；
-   - 确认协议面与四端 SDK 兼容矩阵是否要求同步升级客户端 SDK。
+1. 阅读[目标版本发布说明](https://github.com/eimsound/lazy-observe/releases)，确认当前部署适用以下步骤。
 2. 完成第 2 节的对应备份，并记录当前二进制版本或镜像 `tag@sha256:<digest>`。
 3. 容器或 Helm 部署优先使用 GitHub Release 附带的 `helm-values-lazy-observe-<version>.yaml` 固定镜像不可变 digest。
 4. Standalone/HA 模式下，确认 `error_inbox.receipt_retention`（Helm `errorInbox.receiptRetention`，环境变量 `LO_ERROR_INBOX_RECEIPT_RETENTION`）与外部 VictoriaLogs 保留期一致。`retention.logs` 只作用于内嵌存储，未设置时回执会继承它。启动时关于信号保留配置被忽略的告警日志会打印实际生效的回执保留期。
@@ -255,7 +246,7 @@ curl -fsS http://127.0.0.1:3100/api/traces/services \
 1. 发送 `SIGTERM` 优雅停止服务。
 2. 执行 2.1 节方案 A 冷备份。
 3. 替换单一 `lazy-observe` 二进制（或更新 Docker Compose 镜像的 tag 与 digest）。发布包已内嵌 Web UI、校验清单和四套匹配的 Victoria 二进制；切勿在 `storage_bin_dir` 中混用不同版本，若处于开发或离线覆写模式，须整组同步替换四套二进制。
-4. 若新版本变更了元数据基线，保留旧 `<data_dir>` 备份并初始化新库；若基线未变，直接启动即可，启动会自动校验并原子刷新 `<data_dir>/bin`。
+4. 启动服务。网关会校验元数据基线并自动刷新 `<data_dir>/bin`。若校验失败，停止升级并保留原有数据。
 5. 执行 3.3 节的探针与查询验收，确认正常后再清理旧备份。
 
 ### 4.3 HA 升级步骤
@@ -267,7 +258,7 @@ curl -fsS http://127.0.0.1:3100/api/traces/services \
    lazy-observe doctor --ha --config /etc/lazy-observe/config.yaml
    ```
 
-   如果新版本与现有 PostgreSQL 基线不兼容，`metadata-postgres` 会在预检阶段直接报 `FAIL`，不中断正在运行的线上副本。
+   如果 `metadata-postgres` 返回 `FAIL`，请保留现有副本并排查原因。
 
 3. 预检全部 `PASS` 后滚动更新副本：
    - Kubernetes / Helm：默认启用 `RollingUpdate` 与 `PodDisruptionBudget`，配合 `pre-stop` 钩子先发 `SIGUSR1` 让 `/readyz` 返回 `503`，等端点摘流窗口结束后再发 `SIGTERM` 优雅关闭；
@@ -278,16 +269,9 @@ curl -fsS http://127.0.0.1:3100/api/traces/services \
 
 ### 4.4 回滚步骤
 
-#### 同元数据基线回滚
-
-1. 停止当前版本（或滚动切回旧版镜像 digest 或二进制）。
-2. 若新版本未写入不兼容数据，直接启动旧版二进制即可；若怀疑存在脏数据，先按第 3 节恢复升级前备份。
-3. 重新执行 `/readyz`、`/healthz` 及信号查询校验。
-
-#### 跨元数据基线回滚
-
-- 严禁把新基线生成的元数据数据库交给旧版二进制启动。
-- 必须将升级前的数据库或数据目录备份，与升级前的精确二进制或镜像 digest 成对恢复；HA 模式下须先跑 `lazy-observe doctor --ha` 确认基线和密钥指纹一致后再恢复流量。
+1. 停止新版本，切回升级前的二进制文件或镜像摘要。
+2. 如需恢复数据，先保留升级后的新增数据，再按第 3 节恢复与旧版本配套的备份。HA 部署先用 `lazy-observe doctor --ha` 核对元数据基线和平台密钥指纹。
+3. 重新检查 `/readyz`、`/healthz` 和信号查询，再恢复流量。
 
 ## 5. 应急运维流程
 

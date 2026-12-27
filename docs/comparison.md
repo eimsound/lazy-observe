@@ -88,8 +88,8 @@ Do not choose lazy-observe right now if your team has any of these hard requirem
    - This repository ships four SDKs: Go (Fiber v3), Node.js (Express), Browser and React, and Python (Django and DRF). It has no native iOS, Android, or Flutter SDK and no dedicated Cron or heartbeat monitor.
    - Python continuous profiling is experimental and works only on Linux free-threaded CPython 3.15t or newer without the GIL because of CPython GIL sampling blind spots (see [Python SDK](sdk/python.md)). Native OTLP/gRPC (`:4317`) is disabled by default (`otlp_grpc.enabled: false`), requires explicit opt-in, and covers traces, metrics, and logs only; private signals (errors, vitals, replay, and profiles) still use HTTP.
 
-4. **GA-grade in-place database upgrades across major versions or a commercial SLA.**
-   - lazy-observe is in v0.x public preview and has not shipped its first supported GA release. SQLite and PostgreSQL each maintain a single mutable `001_baseline.sql` file, with no promise of in-place upgrade or downgrade migrations across incompatible schema changes. Upgrades may require rebuilding the metadata database (see [Operations](operations.md)), and protocol or SDK contracts may still break (see the [version compatibility matrix](version-matrix.md)).
+4. **A generally available release or a commercial SLA.**
+   - lazy-observe is currently in public preview (`v0.x`).
    - This is an MIT-licensed community open-source project with no commercial SLA or round-the-clock support contract.
 
 5. **Reusing existing non-Victoria signal stores such as Loki, Tempo, Jaeger, Mimir, or Thanos.**

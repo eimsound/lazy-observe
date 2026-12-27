@@ -88,8 +88,8 @@ lazy-observe 的目标不是超大规模多租户 SaaS 或替代 Grafana 的大�
    - 当前仓库仅提供 Go（Fiber v3）、Node.js（Express）、Browser/React、Python（Django/DRF）四端 SDK，尚未提供 iOS / Android / Flutter 原生 SDK，也未内置专门的 Cron / Heartbeat 监控能力。
    - 此外，Python 持续剖析目前为 experimental，受限于 CPython GIL 采样盲区，仅在 Linux 无 GIL 的 free-threaded CPython ≥ 3.15t 上生效（详见 [Python SDK 文档](sdk/python.md)）；原生 OTLP/gRPC（`:4317`）默认关闭（`otlp_grpc.enabled: false`）需显式开启，且仅覆盖 Traces / Metrics / Logs 三信号（Error / Vitals / Replay / Profiles 等平台私有上报仍走 HTTP）。
 
-4. **要求 GA 级跨大版本平滑数据库升级保障或商业 SLA**
-   - lazy-observe 当前处于 v0.x 公开预览期（首个 GA 版本尚未发布）：SQLite 与 PostgreSQL 各自仅维护一份可变的 `001_baseline.sql` 元数据基线，不承诺跨不兼容 schema 变更的原地升级或降级迁移（升级可能要求重建元数据数据库，见[运维手册](operations.md)），协议面与 SDK 也可能发生不兼容调整（见[版本兼容矩阵](version-matrix.md)）。
+4. **需要正式版或商业 SLA**
+   - lazy-observe 目前处于公开预览期（`v0.x`）。
    - 同时，本项目为 MIT 社区开源项目，不提供商业 SLA 或 7×24 商业支持合同。
 
 5. **必须复用非 Victoria 系的存量信号存储（如现有 Loki / Tempo / Jaeger / Mimir / Thanos）**

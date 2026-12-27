@@ -6,7 +6,7 @@ Start lazy-observe on Linux `amd64` or `arm64` by installing the prebuilt static
 
 ### Install the prebuilt Linux binary
 
-The installer downloads `lazy-observe_linux_{amd64,arm64}.tar.gz` and `checksums.txt` from GitHub Releases, verifies the SHA-256 digest, and installs `lazy-observe` to `/usr/local/bin` (set `PREFIX` to replace the default `/usr/local` prefix; the binary goes to `$PREFIX/bin`; or set `VERSION=v0.1.0` to pin a tag):
+The installer downloads the [latest release](https://github.com/eimsound/lazy-observe/releases/latest), verifies its SHA-256 digest against `checksums.txt`, and installs `lazy-observe` in `/usr/local/bin`. Set `PREFIX` to install in `$PREFIX/bin` or set `VERSION` to a specific release tag.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/eimsound/lazy-observe/main/scripts/install.sh | sh
