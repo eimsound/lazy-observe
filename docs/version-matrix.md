@@ -254,7 +254,7 @@ Replay and Profile check quotas from the narrowest key to the broadest after the
 
 ## 3. Compatibility matrix
 
-**C# preview against dev.** `LazyObserve` and `LazyObserve.AspNetCore` target net8.0. `LazyObserve.Fuju` targets net11.0 and depends on `Fuju` 0.1.0-preview.32. The planned NuGet tag for all three packages is `sdk-dotnet-v0.1.0-preview.1`. Locally packed 0.1.0-preview.1 passed the .NET journey against server v0.2.0. They use the existing project DSN and Bearer authentication, JSON at `/api/events/errors` and uncompressed OTLP/HTTP protobuf at `/v1/{logs,traces,metrics}`. ASP.NET Core emits request duration in seconds and omits active requests. Drop diagnostics are local only (`DroppedCount`). The verified release table below excludes this preview.
+**C# preview against dev.** `LazyObserve` and `LazyObserve.AspNetCore` target net10.0. `LazyObserve.Fuju` targets net11.0 and depends on `Fuju` 0.1.0-preview.32. All three packages share the tag `sdk-dotnet-v0.1.0-preview.2`. Locally packed 0.1.0-preview.2 passed the .NET journey against server v0.2.0. They use the existing project DSN and Bearer authentication, JSON at `/api/events/errors` and uncompressed OTLP/HTTP protobuf at `/v1/{logs,traces,metrics}`. ASP.NET Core emits request duration in seconds and omits active requests. Drop diagnostics are local only (`DroppedCount`). The verified release table below excludes this preview.
 
 | Server version | Go SDK | Node SDK | Browser SDK | Python SDK | Status |
 | --- | --- | --- | --- | --- | --- |
@@ -290,7 +290,7 @@ The server release workflow (`.github/workflows/release.yml`, triggered by `v*` 
 
 ### 4.2 SDK releases
 
-SDKs publish from this repository using prefixed tags: `sdk/go/vX.Y.Z` for Go (Go nested module convention), and `sdk-node-vX.Y.Z`, `sdk-browser-vX.Y.Z`, `sdk-python-vX.Y.Z`, and `sdk-dotnet-vX.Y.Z` for Node, Browser, Python, and .NET. Preview tags include the prerelease suffix, such as `sdk-dotnet-v0.1.0-preview.1`.
+SDKs publish from this repository using prefixed tags: `sdk/go/vX.Y.Z` for Go (Go nested module convention), and `sdk-node-vX.Y.Z`, `sdk-browser-vX.Y.Z`, `sdk-python-vX.Y.Z`, and `sdk-dotnet-vX.Y.Z` for Node, Browser, Python, and .NET. Preview tags include the prerelease suffix, such as `sdk-dotnet-v0.1.0-preview.2`.
 
 1. Server build, e2e tests, and the target SDK's tests must pass on the tagged commit in one CI run.
 2. Update the target SDK column or preview note in Section 3.

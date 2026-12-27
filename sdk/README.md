@@ -10,7 +10,7 @@ lazy-observe 官方客户端 SDK，包含 Go、Node、Browser、Python 和 C# �
 | Node | `sdk/node` | `@lazy-observe/node`（pnpm workspace，位于 `packages/node`） | [中文](../docs/zh/sdk/node.md) / [English](../docs/sdk/node.md) |
 | Browser | `sdk/browser` | `@lazy-observe/browser`、`@lazy-observe/react`、`@lazy-observe/bundler-plugin`（pnpm workspace，位于 `packages/`） | [中文](../docs/zh/sdk/browser.md) / [English](../docs/sdk/browser.md) |
 | Python | `sdk/python` | `lazy-observe`（导入模块 `lazy_observe`，含 Django / DRF 集成） | [中文](../docs/zh/sdk/python.md) / [English](../docs/sdk/python.md) |
-| C# | `sdk/dotnet` | `LazyObserve`、`LazyObserve.AspNetCore`（net8.0）、`LazyObserve.Fuju`（net11.0）（0.1.0-preview.1，丢弃计数仅本地可见） | [中文](../docs/zh/sdk/dotnet.md) / [English](../docs/sdk/dotnet.md) |
+| C# | `sdk/dotnet` | `LazyObserve`、`LazyObserve.AspNetCore`（net10.0）、`LazyObserve.Fuju`（net11.0）（0.1.0-preview.2，丢弃计数仅本地可见） | [中文](../docs/zh/sdk/dotnet.md) / [English](../docs/sdk/dotnet.md) |
 
 网关自身通过 `go.mod` 里的 `replace github.com/eimsound/lazy-observe/sdk/go => ./sdk/go` 引用 Go SDK 做自监控，因此 Go SDK 的改动会同时触发服务端 Go 检查。
 
@@ -18,7 +18,7 @@ lazy-observe 官方客户端 SDK，包含 Go、Node、Browser、Python 和 C# �
 
 SDK 用带前缀的 tag 从本仓库发布：Go 为 `sdk/go/vX.Y.Z`（Go 嵌套模块约定），Node、Browser、Python 分别为 `sdk-node-vX.Y.Z`、`sdk-browser-vX.Y.Z`、`sdk-python-vX.Y.Z`。
 
-C# 三个包共用 `sdk-dotnet-v0.1.0-preview.1`。发布前可用本地源，发布后可从 nuget.org 安装。参见[发布与演练](../CONTRIBUTING.md#net-preview-release)。
+C# 三个包共用 `sdk-dotnet-v0.1.0-preview.2`。可从 nuget.org 或本地源安装。参见[发布与演练](../CONTRIBUTING.md#net-preview-release)。
 
 ## 版本兼容
 

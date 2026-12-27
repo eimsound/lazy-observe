@@ -1,18 +1,18 @@
-# C# / .NET — 0.1.0-preview.1
+# C# / .NET — 0.1.0-preview.2
 
 ## nuget.org
 
-Once the preview is available on nuget.org, run the relevant commands in your project directory. Use the core package alone for manual capture, add ASP.NET Core for web apps (both net8.0), or add Fuju for net11.0 desktop apps.
+Run the relevant commands in your project directory. Use the core package alone for manual capture, add ASP.NET Core for web apps (both net10.0), or add Fuju for net11.0 desktop apps.
 
 ```bash
-dotnet add package LazyObserve --version 0.1.0-preview.1 --source https://api.nuget.org/v3/index.json
-dotnet add package LazyObserve.AspNetCore --version 0.1.0-preview.1 --source https://api.nuget.org/v3/index.json
-dotnet add package LazyObserve.Fuju --version 0.1.0-preview.1 --source https://api.nuget.org/v3/index.json
+dotnet add package LazyObserve --version 0.1.0-preview.2 --source https://api.nuget.org/v3/index.json
+dotnet add package LazyObserve.AspNetCore --version 0.1.0-preview.2 --source https://api.nuget.org/v3/index.json
+dotnet add package LazyObserve.Fuju --version 0.1.0-preview.2 --source https://api.nuget.org/v3/index.json
 ```
 
 ## Local feed example
 
-From the repository root, pack the net8.0 core and ASP.NET Core libraries into a local feed and create a sample outside the checkout. Use SDK 11.0.100 with .NET 8 targeting packs.
+From the repository root, pack the net10.0 core and ASP.NET Core libraries into a local feed and create a sample outside the checkout. Use SDK 11.0.100. NuGet restores the .NET 10 targeting and runtime packs for the tests.
 
 ```bash
 mise run sdk-dotnet
@@ -20,8 +20,8 @@ feed="$PWD/dist/dotnet/package/release"
 cd "$(mktemp -d)"
 dotnet new web -n Probe
 cd Probe
-dotnet add package LazyObserve --version 0.1.0-preview.1 --source "$feed"
-dotnet add package LazyObserve.AspNetCore --version 0.1.0-preview.1 --source "$feed"
+dotnet add package LazyObserve --version 0.1.0-preview.2 --source "$feed"
+dotnet add package LazyObserve.AspNetCore --version 0.1.0-preview.2 --source "$feed"
 read -rs -p 'Local project DSN: ' LAZY_OBSERVE_DSN
 export LAZY_OBSERVE_DSN
 ```
@@ -101,7 +101,7 @@ From the repository root, substitute your existing net11.0 desktop project path 
 mise run sdk-dotnet
 feed="$PWD/dist/dotnet/package/release"
 project=/path/to/MyApp.csproj
-dotnet add "$project" package LazyObserve.Fuju --version 0.1.0-preview.1 --no-restore
+dotnet add "$project" package LazyObserve.Fuju --version 0.1.0-preview.2 --no-restore
 dotnet restore "$project" -p:RestoreAdditionalProjectSources="$feed"
 ```
 

@@ -59,3 +59,11 @@ SDK 保护自身 DSN 和项目令牌，拒绝重定向。中间件记录方法�
 - 2026-12-27 21:47 +0800 对 v0.2.0 运行 dotnet 旅程，链路、日志、指标、HTTP 直方图和异常均回读成功。
 - 2026-12-27 21:50 +0800 `mise run --skip-tools sdk-dotnet-release-test` 通过，错误 SDK、非法标签、版本不符和本地 --publish 均被拒绝。`SDK_TAG=sdk-dotnet-v0.1.0-preview.1 mise run --skip-tools sdk-dotnet-release` 通过，三个包的文件名、清单、依赖、MIT 声明和程序集目标框架均已核对。CI 改动面测试、发版前置条件测试和快照配置检查均通过。
 - 2026-12-27 21:56 +0800 `mise run workflow-check` 与 `mise run ci-changes-test` 通过。补齐通用 SDK 标签列表后，`mise run docs-build` 双语站均无问题。
+
+## 0.1.0-preview.2 · 提高最低运行时版本
+
+.NET 8 和 9 均已于 2026-11-10 结束支持。按负责人要求，核心与 ASP.NET Core 使用当前 LTS 的 net10.0，Fuju 依赖仅提供 net11.0，适配包保留该目标。三个包共用 0.1.0-preview.2，服务端和已发布的 preview.1 均不变。
+
+- 2026-12-27 使用 SDK 11.0.100 在原有 CI 任务中运行 .NET 10 自包含和 .NET 11 框架依赖的核心与 Kestrel 测试，另跑 .NET 11 Fuju 测试。增加出包后对 lib 下实际程序集目标框架的校验，避免只验证版本或兼容性。
+- 旧包回测在 verify-dotnet.cs 发现 lib/net8.0/LazyObserve.dll，preview.2 标签验证在旧项目版本处失败。调整后 `mise run --skip-tools sdk-dotnet-release-test` 和 `SDK_TAG=sdk-dotnet-v0.1.0-preview.2 mise run --skip-tools sdk-dotnet-release` 通过，三个包目标及适配包依赖正确。
+- 本地 v0.2.0 服务端 dotnet 旅程回读成功。workflow-check、ci-changes-test、release-prerequisites-test、release-snapshot-check 和双语 docs-build 均通过。待合并后在同一提交核对主分支 CI 和 SDK 试跑，推送 SDK 标签并核验公共源。

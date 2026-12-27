@@ -440,11 +440,19 @@ esac
 run = "bash sdk/scripts/test-dotnet-release.sh"
 
 [tasks.sdk-dotnet]
-description = "Run the .NET 11 test executables and pack the core, ASP.NET Core and Fuju libraries"
+description = "Test core and ASP.NET Core on .NET 10 and 11, test Fuju on 11 and pack all three libraries"
 run = '''
 set -eu
 for name in LazyObserve LazyObserve.AspNetCore LazyObserve.Fuju; do
-  mise exec dotnet@11.0.100 -- dotnet run --project "sdk/dotnet/tests/$name.Tests/$name.Tests.csproj" \
+  test_project="sdk/dotnet/tests/$name.Tests/$name.Tests.csproj"
+  if [ "$name" != LazyObserve.Fuju ]; then
+    # The pinned SDK only includes the .NET 11 runtime.
+    echo "Testing $name on .NET 10"
+    mise exec dotnet@11.0.100 -- dotnet run --project "$test_project" \
+      -c Release -f net10.0 --self-contained --artifacts-path "$PWD/dist/dotnet"
+  fi
+  echo "Testing $name on .NET 11"
+  mise exec dotnet@11.0.100 -- dotnet run --project "$test_project" \
     -c Release -f net11.0 --artifacts-path "$PWD/dist/dotnet"
   mise exec dotnet@11.0.100 -- dotnet pack "sdk/dotnet/src/$name/$name.csproj" \
     -c Release --artifacts-path "$PWD/dist/dotnet" -p:PackageOutputPath="${LO_DOTNET_PACK_DIR:-$PWD/dist/dotnet/package/release}"
