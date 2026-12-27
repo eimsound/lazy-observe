@@ -494,25 +494,18 @@ Agent Deployment 复用网关镜像与 digest，只读挂载 `aiAgent.token.key`
 
 ### 按 digest 固定网关镜像
 
-`image.digest` 接收镜像仓库 digest，格式为 `sha256:` 加 64 位小写十六进制字符。设置后，Chart 会渲染为 `<repository>:<tag>@<digest>`；若 `image.tag` 为空，则渲染为 `<repository>@<digest>`。实际拉取的镜像字节由 digest 而非 tag 决定；若 digest 格式非法，模板渲染直接失败，不会静默回退到可变 tag：
+每个服务端 Release 都附带 `helm-values-lazy-observe-<version>.yaml`，其中的 `image.tag` 和 `image.digest` 对应同一份已签名的多架构镜像。以下命令下载最新发布版的文件，并将其作为最后一份 values 传给 Helm。
 
 ```sh
-helm upgrade --install lazy-observe deploy/helm/lazy-observe \
-  --namespace lazy-observe \
-  --set secret.existingSecret=lazy-observe \
-  --set image.tag=0.1.0 \
-  --set image.digest=sha256:...
-```
-
-尽量避免手工复制 digest。每次服务端发版都会先通过 `docker/build-push-action`（`push: false`）按架构构建本地不可变 OCI 归档，再通过 `crane push --index` 合并并推送多架构索引到 `ghcr.io/eimsound/lazy-observe`，完成 Cosign 签名以及 SLSA provenance 与 SPDX SBOM 证明后，按刚推送的多架构索引 digest 生成 `helm-values-lazy-observe-<version>.yaml` 并附到同一 GitHub Release 下：
-
-```sh
-gh release download v0.1.0 --pattern 'helm-values-lazy-observe-*.yaml'
+gh release download --repo eimsound/lazy-observe \
+  --pattern 'helm-values-lazy-observe-*.yaml' --output lazy-observe-image.yaml
 helm upgrade --install lazy-observe deploy/helm/lazy-observe \
   --namespace lazy-observe \
   -f deploy/helm/lazy-observe/values-standalone-ha-cluster.yaml \
-  -f helm-values-lazy-observe-0.1.0.yaml
+  -f lazy-observe-image.yaml
 ```
+
+如需手动设置，`image.digest` 必须为 `sha256:` 加 64 位小写十六进制字符。Chart 根据 `image.tag` 是否为空渲染 `<repository>@<digest>` 或 `<repository>:<tag>@<digest>`。digest 决定实际拉取的镜像，格式错误会导致模板渲染失败。
 
 YAML 中的 `image.tag` 务必加引号（`tag: "0.1"`）。不加引号时，YAML 解析器会把 `0.10` 当作浮点数并抹去末尾的零变成 `0.1`；尽管 Chart 会把数字型 tag 转回字符串避免渲染报错，但版本号已与预期不符。
 
@@ -585,8 +578,6 @@ blob:
 ## 预览期版本替换与备份
 
 > 单机嵌入式（All-in-One）与 HA 模式的冷/热备份、`lazy-observe doctor --ha` 恢复自检、升级回滚、密钥轮换（`admin reset-key-fingerprint`）与密码应急重置（`admin reset-password`）完整步骤见[运维手册](operations.md)。
-
-`v0.x` 属于公开预览版本。升级可能需要重建元数据数据库，协议与 SDK 在版本之间也可能出现不兼容调整。在首个受支持版本发布前，数据库基线保持可变；首个受支持版本不是 `v0.1.0`，目前也没有排期。
 
 默认单机嵌入式（All-in-One）部署的替换步骤：
 

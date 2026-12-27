@@ -6,7 +6,7 @@
 
 ### 安装预编译 Linux 二进制
 
-安装脚本会从 GitHub Releases 下载 `lazy-observe_linux_{amd64,arm64}.tar.gz` 与 `checksums.txt`，校验 SHA-256 摘要，并将 `lazy-observe` 安装到 `/usr/local/bin`（可设置 `PREFIX` 覆盖默认前缀 `/usr/local`，二进制安装到 `$PREFIX/bin`；或设置 `VERSION=v0.1.0` 指定版本）：
+安装脚本默认下载[最新发布版](https://github.com/eimsound/lazy-observe/releases/latest)，使用 `checksums.txt` 校验 SHA-256，然后将 `lazy-observe` 安装到 `/usr/local/bin`。设置 `PREFIX` 可将安装目录改为 `$PREFIX/bin`。如需固定版本，将 `VERSION` 设为对应的发布标签。
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/eimsound/lazy-observe/main/scripts/install.sh | sh

@@ -136,7 +136,7 @@ In HA mode, each replica's `<data_dir>` is an ephemeral scratch directory used t
 4. Back up the platform encryption key and deployment configuration:
 
    - Back up `security.secret_key_file` encrypted (in Kubernetes, `encryptionKey.existingSecret` or `<fullname>-encryption-key`).
-   - Save `config.yaml`, Helm values, and the deployed container image's immutable digest (such as `ghcr.io/eimsound/lazy-observe:0.1.0@sha256:...`).
+   - Save `config.yaml`, Helm values, and the deployed container image's immutable digest (such as `ghcr.io/eimsound/lazy-observe:<tag>@sha256:...`).
 
 5. Skip Redis or Valkey for consistent backups:
 

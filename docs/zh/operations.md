@@ -136,7 +136,7 @@ HA 模式下每个应用副本的 `<data_dir>` 都是临时工作目录（用于
 4. 平台密钥与部署配置备份：
 
    - 加密备份 `security.secret_key_file`（Kubernetes 中为 `encryptionKey.existingSecret` 或 `<fullname>-encryption-key` Secret）；
-   - 备份 `config.yaml`、Helm values 以及当前容器镜像的不可变 digest（例如 `ghcr.io/eimsound/lazy-observe:0.1.0@sha256:...`）。
+   - 备份 `config.yaml`、Helm values 以及当前容器镜像的不可变 digest（例如 `ghcr.io/eimsound/lazy-observe:<tag>@sha256:...`）。
 
 5. Redis / Valkey：
 

@@ -494,25 +494,18 @@ The Deployment uses the gateway image and digest and mounts `aiAgent.token.key` 
 
 ### Pinning the gateway image by digest
 
-`image.digest` accepts a registry digest formatted as `sha256:` followed by 64 lowercase hexadecimal characters. When set, the chart renders `<repository>:<tag>@<digest>`, or `<repository>@<digest>` when `image.tag` is empty. The digest selects the exact image bytes that run. A malformed digest fails template rendering rather than silently falling back to a mutable tag:
+Each server release includes a `helm-values-lazy-observe-<version>.yaml` file with the tag and digest of the signed multi-architecture image. Download it from the latest release and pass it to Helm as the last values file.
 
 ```sh
-helm upgrade --install lazy-observe deploy/helm/lazy-observe \
-  --namespace lazy-observe \
-  --set secret.existingSecret=lazy-observe \
-  --set image.tag=0.1.0 \
-  --set image.digest=sha256:...
-```
-
-Avoid copying digests by hand. Every server release builds local per-architecture immutable OCI archives with `docker/build-push-action` (`push: false`), merges and pushes the multi-architecture index to `ghcr.io/eimsound/lazy-observe` with `crane push --index`, signs it with Cosign, attaches SLSA provenance and SPDX SBOM attestations, and attaches `helm-values-lazy-observe-<version>.yaml` rendered from that pushed index digest to the GitHub Release:
-
-```sh
-gh release download v0.1.0 --pattern 'helm-values-lazy-observe-*.yaml'
+gh release download --repo eimsound/lazy-observe \
+  --pattern 'helm-values-lazy-observe-*.yaml' --output lazy-observe-image.yaml
 helm upgrade --install lazy-observe deploy/helm/lazy-observe \
   --namespace lazy-observe \
   -f deploy/helm/lazy-observe/values-standalone-ha-cluster.yaml \
-  -f helm-values-lazy-observe-0.1.0.yaml
+  -f lazy-observe-image.yaml
 ```
+
+For manual configuration, set `image.digest` to `sha256:` followed by 64 lowercase hex digits. The chart renders `<repository>@<digest>` when `image.tag` is empty and `<repository>:<tag>@<digest>` otherwise. The digest selects the image. An invalid digest fails template rendering.
 
 Always quote `image.tag` in YAML (`tag: "0.1"`). Without quotes, YAML parses `0.10` as a number and drops the trailing zero (`0.1`). The chart stringifies numeric tags so templates still render, but the rendered tag no longer matches the intended release.
 
@@ -585,8 +578,6 @@ Lowering retention makes older data eligible for storage engine or janitor delet
 ## Pre-release replacement and backup
 
 > See [Operations](operations.md) for the day-two runbook covering All-in-one and HA hot and cold backups, restore verification with `lazy-observe doctor --ha`, upgrades and rollbacks, key rotation (`admin reset-key-fingerprint`), and password recovery (`admin reset-password`).
-
-`v0.x` releases are public previews. Upgrading may require recreating the metadata database, and protocols and SDKs may change incompatibly between versions. The database baseline remains mutable until the first supported release, which is not `v0.1.0` and has no scheduled date.
 
 For a default all-in-one local deployment:
 
