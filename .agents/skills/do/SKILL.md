@@ -70,7 +70,7 @@ description: lazy-observe 的单一工作入口。改代码、改配置、发版
 
 ### release
 
-1. 打 tag 前，在 Mend Web Portal 查看待合并队列，确认 Victoria、Trivy 等手工固定点没有待合并的升级；有就先合并或明确放过。
+1. 打 tag 前用 `gh issue list --state open --search '"Dependency Dashboard" in:title' --json number,title,author,body --jq '.[] | select(.author.login=="app/renovate" and .title=="Dependency Dashboard") | {number,body}'` 读取 Renovate 看板，同时用 `gh pr list` 核对 Victoria、Trivy 等手工固定点的待合并升级。有就先合并或明确放过。看板缺失、抓取失败或状态不明时到 [Mend Web Portal](https://developer.mend.io/github/eimsound/lazy-observe) 核对运行日志，不能将空结果当作没有更新。
    版本是否落后只看这一步，`storage-bin-scan` 不查（ADR 0014）。依赖升级统一由 Renovate 提 PR（ADR 0014、`.agents/docs/plans/renovate.md`）；人工改 pin 时版本、sha 与 sha 行尾的 `# <tag>` 一起改（Trivy 没有行尾 `# <tag>`，Renovate 只改 `trivy_version`，两个 sha 由 agent 按 `.agents/docs/plans/renovate.md` 审查清单补）。
 2. 更新 `docs/version-matrix.md`（先矩阵、后发布），确认该提交的 CI 为绿；Release Notes 由 `.goreleaser.yaml` 从 `git log` 自动生成（首个正式版发布前不维护 `CHANGELOG.md`）。
 3. 打 tag 属于「必须停下来等人」的动作：由负责人确认后再打。`release.yml` 的 `storage-bin-scan` 命中只警告，
