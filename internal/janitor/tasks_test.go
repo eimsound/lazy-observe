@@ -1747,6 +1747,7 @@ func TestSourceMapsSweepKeepsTimedOutOrCancelledDeleteFenced(t *testing.T) {
 						return observedDeleteErr // the RPC may still be applied by the object store
 					},
 				}
+				start := time.Now()
 				_, cleanErr := (&SourceMaps{
 					Metadata:      store,
 					Blobs:         blobs,
@@ -1754,6 +1755,9 @@ func TestSourceMapsSweepKeepsTimedOutOrCancelledDeleteFenced(t *testing.T) {
 					Now:           func() time.Time { return now },
 				}).Clean(ctx, now.Add(-90*24*time.Hour))
 
+				if elapsed := time.Since(start); !tc.parentCancelled && (elapsed <= 0 || elapsed >= claimTTL) {
+					t.Fatalf("delete timeout after %v must fall inside claim TTL %v", elapsed, claimTTL)
+				}
 				if !errors.Is(observedDeleteErr, tc.wantDeleteErr) {
 					t.Fatalf("observedDeleteErr=%v want %v", observedDeleteErr, tc.wantDeleteErr)
 				}

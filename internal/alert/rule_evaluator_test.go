@@ -239,7 +239,12 @@ func TestNativeEvaluatorHasOneQueryOwnerAndFailsOver(t *testing.T) {
 	if deleted, err := store.DeleteAlertEngineMember(ctx, failed.memberID); err != nil || !deleted {
 		t.Fatalf("delete failed member=%v err=%v", deleted, err)
 	}
-	clockNow = clockNow.Add(2 * time.Second)
+	clockNow = clockNow.Add(time.Second - time.Millisecond)
+	survivor.evaluateCycle(ctx)
+	if got := query.calls.Load(); got != 1 {
+		t.Fatalf("evaluator queries before lease expiry=%d want=1", got)
+	}
+	clockNow = clockNow.Add(time.Millisecond)
 	survivor.evaluateCycle(ctx)
 	if got := query.calls.Load(); got != 2 {
 		t.Fatalf("evaluator queries after failover=%d want=2", got)

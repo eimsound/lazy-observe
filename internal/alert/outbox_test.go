@@ -459,7 +459,9 @@ func TestServiceExternalURLDerivesLinksAtSendTimeAndTestChannel(t *testing.T) {
 	}
 
 	defaultSvc := NewService(Config{Store: store, ExternalURL: "https://default.example.com"})
-	defer defaultSvc.Close()
+	// NewService starts a second worker on this store. Stop it before enqueueing
+	// so only the sender configured for the test webhook can claim the item.
+	defaultSvc.Close()
 	if defaultSvc.sender.ExternalURL != "https://default.example.com" {
 		t.Fatalf(
 			"default sender.ExternalURL = %q, want %q",
