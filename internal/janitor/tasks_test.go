@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/eimsound/lazy-observe/internal/blob"
@@ -1712,9 +1713,13 @@ func TestSourceMapsSweepKeepsTimedOutOrCancelledDeleteFenced(t *testing.T) {
 		{name: "parent_canceled", parentCancelled: true, wantDeleteErr: context.Canceled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			store, project, dbPath := openTestStoreWithPath(t)
+			ctx := context.Background()
+			store, project := openTestStore(t)
+			// Control the database lease separately from the Go delete deadline.
+			const claimTTL = 4 * time.Second
+			dbNow := time.Now().UTC().Truncate(time.Millisecond)
+			store.SetDatabaseClockForTest(func() time.Time { return dbNow })
+			defer store.SetDatabaseClockForTest(nil)
 			localBlobs, err := blob.NewLocal(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
@@ -1725,33 +1730,39 @@ func TestSourceMapsSweepKeepsTimedOutOrCancelledDeleteFenced(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			var observedDeleteErr error
-			blobs := &scriptedDeleteBlobStore{
-				Store: localBlobs,
-				onDelete: func(delCtx context.Context, _ string) error {
-					if tc.parentCancelled {
-						cancel()
-					}
-					<-delCtx.Done()
-					observedDeleteErr = delCtx.Err()
-					return observedDeleteErr // the RPC may still be applied by the object store
-				},
-			}
 			now := time.Now().UTC().Add(DefaultSourceMapGracePeriod + time.Hour)
-			_, cleanErr := (&SourceMaps{
-				Metadata:      store,
-				Blobs:         blobs,
-				SweepClaimTTL: 4 * time.Second,
-				Now:           func() time.Time { return now },
-			}).Clean(ctx, now.Add(-90*24*time.Hour))
+			// Only the delete budget uses Go timers. Keep filesystem timestamps in real time.
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(ctx)
+				defer cancel()
+				var observedDeleteErr error
+				blobs := &scriptedDeleteBlobStore{
+					Store: localBlobs,
+					onDelete: func(delCtx context.Context, _ string) error {
+						if tc.parentCancelled {
+							cancel()
+						}
+						<-delCtx.Done()
+						observedDeleteErr = delCtx.Err()
+						return observedDeleteErr // the RPC may still be applied by the object store
+					},
+				}
+				_, cleanErr := (&SourceMaps{
+					Metadata:      store,
+					Blobs:         blobs,
+					SweepClaimTTL: claimTTL,
+					Now:           func() time.Time { return now },
+				}).Clean(ctx, now.Add(-90*24*time.Hour))
 
-			if !errors.Is(observedDeleteErr, tc.wantDeleteErr) {
-				t.Fatalf("observedDeleteErr=%v want %v", observedDeleteErr, tc.wantDeleteErr)
-			}
-			if !tc.parentCancelled && !errors.Is(cleanErr, context.DeadlineExceeded) {
-				t.Fatalf("Clean err=%v want %v", cleanErr, context.DeadlineExceeded)
-			}
+				if !errors.Is(observedDeleteErr, tc.wantDeleteErr) {
+					t.Fatalf("observedDeleteErr=%v want %v", observedDeleteErr, tc.wantDeleteErr)
+				}
+				if !tc.parentCancelled && !errors.Is(cleanErr, context.DeadlineExceeded) {
+					t.Fatalf("Clean err=%v want %v", cleanErr, context.DeadlineExceeded)
+				}
+			})
 
+			dbNow = dbNow.Add(claimTTL - time.Millisecond)
 			// The digest must remain fenced so a concurrent upload cannot pin, write,
 			// and commit it while the timed-out or cancelled delete may still land.
 			if _, err := store.PinSourceMapUploads(
@@ -1774,22 +1785,7 @@ func TestSourceMapsSweepKeepsTimedOutOrCancelledDeleteFenced(t *testing.T) {
 
 			// Once the sweep claim TTL expires, a retried upload pins, writes, and
 			// commits the same digest cleanly, and the committed blob is preserved.
-			rawDB, err := sql.Open("sqlite", dbPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = rawDB.Close() }()
-			if _, err := rawDB.ExecContext(
-				context.Background(),
-				`UPDATE source_map_sweep_claims
-				 SET expires_at = strftime('%Y-%m-%d %H:%M:%f', 'now', '-1 minute')
-				 WHERE project_id = ? AND sha256 = ?`,
-				project.ID,
-				digest,
-			); err != nil {
-				t.Fatal(err)
-			}
-
+			dbNow = dbNow.Add(time.Millisecond)
 			pinToken, err := store.PinSourceMapUploads(context.Background(), project.ID, []string{digest}, time.Minute)
 			if err != nil {
 				t.Fatalf("pin after claim TTL expiry failed: %v", err)

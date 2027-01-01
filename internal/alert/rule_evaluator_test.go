@@ -152,6 +152,9 @@ func TestNativeEvaluatorHasOneQueryOwnerAndFailsOver(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
+	clockNow := time.Now().UTC().Truncate(time.Millisecond)
+	store.SetDatabaseClockForTest(func() time.Time { return clockNow })
+	defer store.SetDatabaseClockForTest(nil)
 	project, err := store.CreateProject(ctx, "Alpha", "alpha")
 	if err != nil {
 		t.Fatal(err)
@@ -236,7 +239,7 @@ func TestNativeEvaluatorHasOneQueryOwnerAndFailsOver(t *testing.T) {
 	if deleted, err := store.DeleteAlertEngineMember(ctx, failed.memberID); err != nil || !deleted {
 		t.Fatalf("delete failed member=%v err=%v", deleted, err)
 	}
-	time.Sleep(1100 * time.Millisecond)
+	clockNow = clockNow.Add(2 * time.Second)
 	survivor.evaluateCycle(ctx)
 	if got := query.calls.Load(); got != 2 {
 		t.Fatalf("evaluator queries after failover=%d want=2", got)
@@ -256,6 +259,9 @@ func TestNativeEvaluatorCommitsWhenEvaluationCrossesSecondBoundary(t *testing.T)
 		t.Fatal(err)
 	}
 	defer store.Close()
+	clockNow := time.Now().UTC().Truncate(time.Second).Add(600 * time.Millisecond)
+	store.SetDatabaseClockForTest(func() time.Time { return clockNow })
+	defer store.SetDatabaseClockForTest(nil)
 	project, err := store.CreateProject(ctx, "Alpha", "alpha")
 	if err != nil {
 		t.Fatal(err)
@@ -270,27 +276,27 @@ func TestNativeEvaluatorCommitsWhenEvaluationCrossesSecondBoundary(t *testing.T)
 	if _, err := store.HeartbeatAlertEngine(ctx, "evaluator-a", time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	query := &secondBoundaryRuleQuery{countingRuleQuery: countingRuleQuery{samples: []RuleSample{
-		{Fingerprint: "same", Labels: map[string]string{}, Annotations: map[string]string{}, Value: 1},
-	}}}
+	query := &secondBoundaryRuleQuery{
+		advance: func() { clockNow = clockNow.Add(450 * time.Millisecond) },
+		countingRuleQuery: countingRuleQuery{samples: []RuleSample{
+			{Fingerprint: "same", Labels: map[string]string{}, Annotations: map[string]string{}, Value: 1},
+		}}}
 	evaluator := NewRuleEvaluator(RuleEvaluatorConfig{
 		Store: store, Query: query, MemberID: "evaluator-a", MemberTTL: time.Minute, LeaseTTL: time.Second,
 	})
-	sleepUntilSubsecond(600 * time.Millisecond)
-	start := time.Now()
 	evaluator.evaluateCycle(ctx)
 	if got := query.calls.Load(); got != 1 {
 		t.Fatalf("evaluator queries=%d want=1", got)
 	}
 	states, err := store.AlertRuleStates(ctx, rule.ID)
 	if err != nil || len(states) != 1 || states[0].Status != "firing" {
-		t.Fatalf("cycle took %s within 1s lease; states=%#v err=%v", time.Since(start).Round(time.Millisecond),
-			states, err)
+		t.Fatalf("commit 450ms into 1s lease failed: states=%#v err=%v", states, err)
 	}
 }
 
-// secondBoundaryRuleQuery returns just after the next whole wall-clock second.
+// secondBoundaryRuleQuery moves the database clock from .600 to .050 of the next second.
 type secondBoundaryRuleQuery struct {
+	advance func()
 	countingRuleQuery
 }
 
@@ -300,18 +306,8 @@ func (q *secondBoundaryRuleQuery) Evaluate(
 	project *meta.ProjectInfo,
 	now time.Time,
 ) ([]RuleSample, error) {
-	sleepUntilSubsecond(50 * time.Millisecond)
+	q.advance()
 	return q.countingRuleQuery.Evaluate(ctx, rule, project, now)
-}
-
-// sleepUntilSubsecond sleeps until the wall clock next reaches the given offset within a second.
-func sleepUntilSubsecond(offset time.Duration) {
-	now := time.Now()
-	target := now.Truncate(time.Second).Add(offset)
-	if !target.After(now) {
-		target = target.Add(time.Second)
-	}
-	time.Sleep(target.Sub(now))
 }
 
 func TestNativeEvaluatorCommitsFiringAndResolvedNotifications(t *testing.T) {

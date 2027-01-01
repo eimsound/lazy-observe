@@ -12,9 +12,10 @@ process.env.no_proxy = [process.env.no_proxy, host].filter(Boolean).join(",");
 export default defineConfig({
   testDir: "./e2e",
   outputDir: "./test-results",
+  fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
-  workers: process.env.CI ? 1 : undefined,
+  workers: 2,
   reporter: process.env.CI ? "line" : "list",
   use: {
     baseURL,

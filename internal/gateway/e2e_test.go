@@ -32,6 +32,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	alertpkg "github.com/eimsound/lazy-observe/internal/alert"
+	"github.com/eimsound/lazy-observe/internal/embed"
 	"github.com/eimsound/lazy-observe/internal/embeddedpg"
 	"github.com/eimsound/lazy-observe/internal/meta"
 )
@@ -898,17 +899,71 @@ func TestStorageGatewayE2E(t *testing.T) {
 // TestSelfMonitoringDisabledE2E retains the task runner's existing selector while
 // covering both explicit modes in isolated server processes.
 func TestSelfMonitoringDisabledE2E(t *testing.T) {
-	t.Run("enabled", func(t *testing.T) { runSelfMonitoringModeE2E(t, true) })
-	t.Run("disabled", func(t *testing.T) { runSelfMonitoringModeE2E(t, false) })
+	if os.Getenv("LO_E2E_BINARY") == "" || os.Getenv("LO_E2E_STORAGE_BIN_DIR") == "" {
+		t.Skip("LO_E2E_BINARY and LO_E2E_STORAGE_BIN_DIR are required")
+	}
+	// Reserve both sets before either child can start, including both HTTP listeners.
+	for _, mode := range []string{"enabled", "disabled"} {
+		ports := reserveMonitoringPorts(t)
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			runSelfMonitoringModeE2E(t, mode == "enabled", ports)
+		})
+	}
 }
 
-func runSelfMonitoringModeE2E(t *testing.T, enabled bool) {
+type monitoringPorts struct {
+	addr    string
+	offset  int
+	release func()
+}
+
+func reserveMonitoringPorts(t *testing.T) monitoringPorts {
+	t.Helper()
+	gateway, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listeners []net.Listener
+	release := sync.OnceFunc(func() {
+		_ = gateway.Close()
+		for _, ln := range listeners {
+			_ = ln.Close()
+		}
+	})
+	t.Cleanup(release)
+	// Keep component ports below Linux's usual ephemeral range (32768+).
+	bases := []string{embed.MetricsAddr, embed.LogsAddr, embed.TracesAddr, embed.AgentAddr}
+	for attempt := 0; attempt < 600; attempt++ {
+		offset := 1000 + (os.Getpid()+attempt*37)%9000
+		for _, base := range bases {
+			addr, err := net.ResolveTCPAddr("tcp", base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			addr.Port += offset
+			ln, err := net.ListenTCP("tcp", addr)
+			if err != nil {
+				break
+			}
+			listeners = append(listeners, ln)
+		}
+		if len(listeners) == len(bases) {
+			return monitoringPorts{addr: gateway.Addr().String(), offset: offset, release: release}
+		}
+		for _, ln := range listeners {
+			_ = ln.Close()
+		}
+		listeners = nil
+	}
+	t.Fatal("no free managed-component port offset")
+	return monitoringPorts{}
+}
+
+func runSelfMonitoringModeE2E(t *testing.T, enabled bool, ports monitoringPorts) {
 	t.Helper()
 	binary := os.Getenv("LO_E2E_BINARY")
 	binDir := os.Getenv("LO_E2E_STORAGE_BIN_DIR")
-	if binary == "" || binDir == "" {
-		t.Skip("LO_E2E_BINARY and LO_E2E_STORAGE_BIN_DIR are required")
-	}
 	dataDir := t.TempDir()
 	metaPath := filepath.Join(dataDir, "meta", "lazy-observe.db")
 	store, err := meta.OpenStore(context.Background(), metaPath)
@@ -921,21 +976,26 @@ func runSelfMonitoringModeE2E(t *testing.T, enabled bool) {
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := listener.Addr().String()
-	listener.Close()
+	addr, componentOffset := ports.addr, ports.offset
 	base := "http://" + addr
 	var output lockedBuffer
-	cmd := exec.Command(binary, "server", "--listen", addr, "--storage-bin-dir", binDir, "--data-dir", dataDir)
+	cmd := exec.Command(
+		binary,
+		"server",
+		"--listen", addr,
+		"--storage-bin-dir", binDir,
+		"--data-dir", dataDir,
+		"--component-port-offset", strconv.Itoa(componentOffset),
+	)
 	cmd.Env = append(
 		os.Environ(),
 		"LO_META_DB_URL="+metaPath,
 		"LO_SELF_MONITORING_ENABLED="+strconv.FormatBool(enabled),
+		"LO_E2E_COMPONENT_PORT_OFFSET="+strconv.Itoa(componentOffset),
 	)
 	cmd.Stdout, cmd.Stderr = &output, &output
+	// The server binds its own sockets. Hand them off immediately before exec.
+	ports.release()
 	startedAt := time.Now()
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

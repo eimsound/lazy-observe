@@ -1937,78 +1937,70 @@ func TestEgressProxyPerProjectAndPerTargetCapsAndIsolation(t *testing.T) {
 }
 
 func TestEgressProxySequentialExchangesNeverHitLifetime(t *testing.T) {
-	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(100 * time.Millisecond)
-		_, _ = io.WriteString(w, "seq_http_metric 1\n")
-	}))
-	defer httpSrv.Close()
-	httpURL, _ := url.Parse(httpSrv.URL)
+	for _, scheme := range []string{"http", "https"} {
+		t.Run(strings.ToUpper(scheme), func(t *testing.T) {
+			t.Parallel()
+			metric := "seq_" + scheme + "_metric"
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				time.Sleep(100 * time.Millisecond)
+				_, _ = io.WriteString(w, metric+" 1\n")
+			}))
+			if scheme == "https" {
+				srv.StartTLS()
+			} else {
+				srv.Start()
+			}
+			defer srv.Close()
+			policy, err := outbound.ParseAllowlist([]string{srv.Listener.Addr().String()})
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(100 * time.Millisecond)
-		_, _ = io.WriteString(w, "seq_https_metric 1\n")
-	}))
-	defer tlsSrv.Close()
-	tlsURL, _ := url.Parse(tlsSrv.URL)
+			// Each series owns its proxy so CONNECT teardown cannot consume another series' target slots.
+			proxy, err := StartEgressProxy(EgressProxyConfig{
+				Policy:      policy,
+				IdleTimeout: 400 * time.Millisecond,
+				MaxLifetime: 500 * time.Millisecond,
+				Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = proxy.Shutdown(context.Background()) }()
+			settings := proxy.Settings()
+			proxyURL, err := url.Parse(settings.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			auth := basicProxyAuthHeaderForOwner(settings, 1, 7)
+			transport := srv.Client().Transport.(*http.Transport).Clone()
+			transport.Proxy = http.ProxyURL(proxyURL)
+			transport.DisableKeepAlives = true
+			transport.ProxyConnectHeader = http.Header{"Proxy-Authorization": []string{auth}}
+			client := &http.Client{Transport: transport, Timeout: 2 * time.Second}
 
-	policy, err := outbound.ParseAllowlist([]string{httpURL.Host, tlsURL.Host})
-	if err != nil {
-		t.Fatal(err)
-	}
-	proxy, err := StartEgressProxy(EgressProxyConfig{
-		Policy:      policy,
-		IdleTimeout: 400 * time.Millisecond,
-		MaxLifetime: 500 * time.Millisecond,
-		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = proxy.Shutdown(context.Background()) }()
-
-	settings := proxy.Settings()
-	proxyParsed, _ := url.Parse(settings.URL)
-	auth := basicProxyAuthHeaderForOwner(settings, 1, 7)
-
-	// 6 sequential exchanges * 100ms = ~600ms > MaxLifetime (500ms); with one
-	// connection per scrape (DisableKeepAlives: true) none may hit MaxLifetime.
-	httpClient := &http.Client{
-		Transport: &http.Transport{Proxy: http.ProxyURL(proxyParsed), DisableKeepAlives: true},
-		Timeout:   2 * time.Second,
-	}
-	for i := 0; i < 6; i++ {
-		req, _ := http.NewRequest(http.MethodGet, httpSrv.URL+"/metrics", nil)
-		req.Header.Set("Proxy-Authorization", auth)
-		resp, doErr := httpClient.Do(req)
-		if doErr != nil {
-			t.Fatalf("HTTP exchange %d err=%v", i, doErr)
-		}
-		body, readErr := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if readErr != nil || resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "seq_http_metric") {
-			t.Fatalf("HTTP exchange %d status=%d readErr=%v body=%q", i, resp.StatusCode, readErr, string(body))
-		}
-	}
-
-	tlsClient := &http.Client{
-		Transport: &http.Transport{
-			Proxy:              http.ProxyURL(proxyParsed),
-			DisableKeepAlives:  true,
-			ProxyConnectHeader: http.Header{"Proxy-Authorization": []string{auth}},
-			TLSClientConfig:    &tls.Config{InsecureSkipVerify: true},
-		},
-		Timeout: 2 * time.Second,
-	}
-	for i := 0; i < 6; i++ {
-		resp, doErr := tlsClient.Get(tlsSrv.URL + "/metrics")
-		if doErr != nil {
-			t.Fatalf("HTTPS exchange %d err=%v", i, doErr)
-		}
-		body, readErr := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if readErr != nil || resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "seq_https_metric") {
-			t.Fatalf("HTTPS exchange %d status=%d readErr=%v body=%q", i, resp.StatusCode, readErr, string(body))
-		}
+			// Six sequential 100ms exchanges outlive the 500ms limit in aggregate.
+			// Each scrape must finish on a fresh connection.
+			for i := range 6 {
+				req, err := http.NewRequest(http.MethodGet, srv.URL+"/metrics", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if scheme == "http" {
+					req.Header.Set("Proxy-Authorization", auth)
+				}
+				resp, err := client.Do(req)
+				if err != nil {
+					t.Fatalf("exchange %d err=%v", i, err)
+				}
+				body, readErr := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if readErr != nil || resp.StatusCode != http.StatusOK || !strings.Contains(string(body), metric) {
+					t.Fatalf("exchange %d status=%d readErr=%v body=%q", i, resp.StatusCode, readErr, string(body))
+				}
+				waitForProxyIdle(t, proxy, 2*time.Second)
+			}
+		})
 	}
 }
 

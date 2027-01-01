@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/eimsound/lazy-observe/internal/blob"
 	"github.com/eimsound/lazy-observe/internal/management"
@@ -465,9 +466,15 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 		strings.NewReader(`{"username":"admin","password":"`+bootstrapPassword+`"}`),
 	)
 	loginReq.Header.Set("Content-Type", "application/json")
-	loginResp, err := app.Test(loginReq)
-	if err != nil || loginResp.StatusCode != http.StatusOK {
-		t.Fatalf("flagged admin login status=%d err=%v", loginResp.StatusCode, err)
+	// This matrix checks authorization, not latency. Keep a bounded failure
+	// deadline with room for scheduler stalls on busy runners.
+	requestConfig := fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true}
+	loginResp, err := app.Test(loginReq, requestConfig)
+	if err != nil {
+		t.Fatalf("flagged admin login: %v", err)
+	}
+	if loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("flagged admin login status=%d", loginResp.StatusCode)
 	}
 	var flaggedCookie, flaggedCSRFCookie *http.Cookie
 	for _, c := range loginResp.Cookies() {
@@ -483,7 +490,7 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 		t.Fatal("flagged admin login did not set session and csrf cookies")
 	}
 
-	doReq := func(method, target string, customize func(*http.Request)) (int, string, string) {
+	doReq := func(t *testing.T, method, target string, customize func(*http.Request)) (int, string, string) {
 		t.Helper()
 		var body io.Reader
 		if isMutatingMethod(method) {
@@ -496,7 +503,7 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 		if customize != nil {
 			customize(req)
 		}
-		resp, err := app.Test(req)
+		resp, err := app.Test(req, requestConfig)
 		if err != nil {
 			t.Fatalf("%s %s failed: %v", method, target, err)
 		}
@@ -579,9 +586,9 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 		// Skip logout for the shared flagged/admin session mutation or use a dedicated disposable session.
 		t.Run(reg.method+" "+reg.path, func(t *testing.T) {
 			// 1. Anonymous request
-			status, code, body := doReq(method, target, nil)
+			status, code, body := doReq(t, method, target, nil)
 			if policy.auth == authPublic {
-				agentStatus, agentCode, _ := doReq(method, target, withBearer(agentToken, ""))
+				agentStatus, agentCode, _ := doReq(t, method, target, withBearer(agentToken, ""))
 				if agentStatus != status || agentCode != code {
 					t.Errorf(
 						"public route with agent token: got %d %q, anonymous %d %q",
@@ -598,15 +605,15 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 			}
 			assertDenied(t, "anonymous", status, code, body, http.StatusUnauthorized, "")
 
-			status, code, body = doReq(method, target, withBearer(agentToken, "default"))
+			status, code, body = doReq(t, method, target, withBearer(agentToken, "default"))
 			switch policy.auth {
 			case authAgentToken:
 				assertPassedPolicy(t, "agent token", status, code, body)
 				for _, token := range []string{projectToken, uploadToken, adminToken, viewerToken, adminScopedToken} {
-					status, code, body = doReq(method, target, withBearer(token, "default"))
+					status, code, body = doReq(t, method, target, withBearer(token, "default"))
 					assertDenied(t, "non-agent token", status, code, body, http.StatusForbidden, "agent_token_required")
 				}
-				status, code, body = doReq(method, target, withSession(adminCookie, true, "default"))
+				status, code, body = doReq(t, method, target, withSession(adminCookie, true, "default"))
 				assertDenied(t, "admin cookie", status, code, body, http.StatusUnauthorized, "")
 				return
 			case authSessionOnly,
@@ -621,7 +628,7 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 			}
 
 			// 2. Project API token (lo_...)
-			status, code, body = doReq(method, target, withBearer(projectToken, "default"))
+			status, code, body = doReq(t, method, target, withBearer(projectToken, "default"))
 			switch policy.auth {
 			case authProjectToken:
 				assertPassedPolicy(t, "project token", status, code, body)
@@ -646,7 +653,7 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 			}
 
 			// 3. Source Map upload token (los_...)
-			status, code, body = doReq(method, target, withBearer(uploadToken, "default"))
+			status, code, body = doReq(t, method, target, withBearer(uploadToken, "default"))
 			switch policy.auth {
 			case authUploadToken:
 				assertPassedPolicy(t, "upload token", status, code, body)
@@ -678,7 +685,7 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 				if ut.scoped && method == fiber.MethodDelete && reg.path == "/api/projects/:id" {
 					tokenTarget = samplePathForRoute(reg.path, disposableScopedAdminProject.ID, 0, unassignedID)
 				}
-				status, code, body = doReq(method, tokenTarget, withBearer(ut.token, "default"))
+				status, code, body = doReq(t, method, tokenTarget, withBearer(ut.token, "default"))
 				switch policy.auth {
 				case authProjectToken:
 					assertDenied(t, "user token "+ut.label, status, code, body, http.StatusUnauthorized, "")
@@ -752,12 +759,12 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 			}
 
 			if policy.auth == authUserTokenOnly || policy.auth == authMetricsScrapeToken {
-				status, code, body = doReq(method, target, withSession(adminCookie, true, "default"))
+				status, code, body = doReq(t, method, target, withSession(adminCookie, true, "default"))
 				assertDenied(t, "session on non-session route", status, code, body, http.StatusUnauthorized, "")
 			}
 
 			if policy.auth == authMetricsScrapeToken && scrapeToken != "" {
-				status, _, body = doReq(method, target, withBearer(scrapeToken, ""))
+				status, _, body = doReq(t, method, target, withBearer(scrapeToken, ""))
 				if status != http.StatusOK {
 					t.Errorf("valid scrape bearer token: status=%d want=200 body=%s", status, body)
 				}
@@ -770,6 +777,7 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 				}
 				if policy.csrf && isMutatingMethod(method) {
 					status, code, body = doReq(
+						t,
 						method,
 						sessionTarget,
 						withSession(freshSession("admin"), false, "default"),
@@ -786,6 +794,7 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 					{"admin", meta.RoleAdmin},
 				} {
 					status, code, body = doReq(
+						t,
 						method,
 						sessionTarget,
 						withSession(freshSession(sess.label), true, "default"),
@@ -819,7 +828,7 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 						tok := metadataSession(t, store, flaggedID, gw.now(), gw.now().Add(sessionTTL))
 						cookie = &http.Cookie{Name: "lo_session", Value: tok}
 					}
-					status, code, body = doReq(method, target, func(req *http.Request) {
+					status, code, body = doReq(t, method, target, func(req *http.Request) {
 						req.AddCookie(cookie)
 						req.AddCookie(flaggedCSRFCookie)
 						req.Header.Set(csrfHeaderName, flaggedCSRFCookie.Value)
@@ -840,7 +849,7 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 					}
 				}
 				if policy.auth == authUser || policy.auth == authUserTokenOnly {
-					status, code, body = doReq(method, target, withBearer(flaggedToken, "default"))
+					status, code, body = doReq(t, method, target, withBearer(flaggedToken, "default"))
 					if policy.allowWhenMustChange {
 						assertPassedPolicy(t, "must_change token allowed", status, code, body)
 					} else {
@@ -860,12 +869,13 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 			// 7. Project context fail-closed boundary (unknown project -> 404, out-of-scope admin token -> 403)
 			if policy.projectScope {
 				status, code, body = doReq(
+					t,
 					method,
 					target,
 					withBearer(adminToken, "does-not-exist-"+strconv.Itoa(project.ID)),
 				)
 				assertDenied(t, "unknown project", status, code, body, http.StatusNotFound, "project_not_found")
-				status, code, body = doReq(method, target, withBearer(adminOutOfScopeToken, "default"))
+				status, code, body = doReq(t, method, target, withBearer(adminOutOfScopeToken, "default"))
 				assertDenied(
 					t,
 					"out-of-scope admin token",
@@ -878,10 +888,10 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 			}
 			if policy.projectIDParam {
 				missingTarget := samplePathForRoute(reg.path, routeProjectID, 99999999, unassignedID)
-				status, code, body = doReq(method, missingTarget, withBearer(adminToken, ""))
+				status, code, body = doReq(t, method, missingTarget, withBearer(adminToken, ""))
 				assertDenied(t, "unknown project by id", status, code, body, http.StatusNotFound, "project_not_found")
 				outOfScopeTarget := samplePathForRoute(reg.path, project.ID, 0, unassignedID)
-				status, code, body = doReq(method, outOfScopeTarget, withBearer(adminOutOfScopeToken, ""))
+				status, code, body = doReq(t, method, outOfScopeTarget, withBearer(adminOutOfScopeToken, ""))
 				assertDenied(
 					t,
 					"out-of-scope admin token by id",
@@ -896,7 +906,7 @@ func runFullRoutePermissionMatrix(t *testing.T, metricsCfg MetricsEndpointConfig
 	}
 
 	t.Run("GET /metrics browser navigation", func(t *testing.T) {
-		status, _, body := doReq(http.MethodGet, "/metrics", func(req *http.Request) {
+		status, _, body := doReq(t, http.MethodGet, "/metrics", func(req *http.Request) {
 			req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
 			req.Header.Set("Sec-Fetch-Dest", "document")
 			req.Header.Set("Sec-Fetch-Mode", "navigate")

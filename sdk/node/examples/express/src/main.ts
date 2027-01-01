@@ -1,12 +1,19 @@
 import express from "express";
 import { init } from "@lazy-observe/node";
 
+const rawProfilingIntervalMs = Number(process.env.LO_PROFILING_INTERVAL_MS);
+const profilingInterval =
+  Number.isSafeInteger(rawProfilingIntervalMs) && rawProfilingIntervalMs > 0
+    ? rawProfilingIntervalMs
+    : undefined;
+
 const lo = init({
   dsn: process.env.LO_DSN ?? "http://127.0.0.1:3100/p/default@development-token",
   serviceName: process.env.LO_SERVICE_NAME ?? "node-express-example",
   exportIntervalMs: 500,
   runtimeMetricsIntervalMs: 250,
   profiling: process.env.LO_PROFILING !== "false",
+  ...(profilingInterval !== undefined ? { profilingInterval } : {}),
   captureLLMContent: process.env.LO_CAPTURE_LLM_CONTENT === "true",
 });
 const app = express();
