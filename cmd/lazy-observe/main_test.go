@@ -18,6 +18,13 @@ import (
 	"github.com/eimsound/lazy-observe/internal/scrape"
 )
 
+func TestMain(m *testing.M) {
+	// Keep real Argon2id encoding/verification while avoiding 64 MiB per dummy test user.
+	// Production parameters (m=65536,t=1,p=4) remain enforced in internal/meta tests.
+	meta.EnableFastPasswordsForTest()
+	os.Exit(m.Run())
+}
+
 func TestInitialScrapeConfigMustSucceedBeforeStorageStarts(t *testing.T) {
 	ctx := context.Background()
 	store, err := meta.OpenStore(ctx, filepath.Join(t.TempDir(), "meta.db"))

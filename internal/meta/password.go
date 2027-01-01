@@ -10,10 +10,37 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"testing"
 	"time"
 
 	"golang.org/x/crypto/argon2"
 )
+
+type argonHashParams struct {
+	memory     uint32
+	iterations uint32
+	threads    uint8
+}
+
+var fastTestPasswords atomic.Bool
+
+// EnableFastPasswordsForTest opts a test binary into cheaper fixture hashes.
+// Call once in TestMain, before starting any tests. Existing hashes always
+// verify with their encoded parameters.
+func EnableFastPasswordsForTest() {
+	if !testing.Testing() {
+		panic("fast passwords require a go test binary")
+	}
+	fastTestPasswords.Store(true)
+}
+
+func currentArgonParams() argonHashParams {
+	if testing.Testing() && fastTestPasswords.Load() {
+		return argonHashParams{memory: 64, iterations: 1, threads: 1}
+	}
+	return argonHashParams{memory: argonMemory, iterations: argonTime, threads: argonThreads}
+}
 
 const (
 	argonTime                  = uint32(1)
@@ -107,13 +134,22 @@ func hashPasswordWithRelease(password string, release func()) (string, error) {
 		release()
 		return "", fmt.Errorf("generate password salt: %w", err)
 	}
-	key := runArgon2IDKey(release, []byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	params := currentArgonParams()
+	key := runArgon2IDKey(
+		release,
+		[]byte(password),
+		salt,
+		params.iterations,
+		params.memory,
+		params.threads,
+		argonKeyLen,
+	)
 	b64 := base64.RawStdEncoding
 	return fmt.Sprintf(
 		"$argon2id$v=19$m=%d,t=%d,p=%d$%s$%s",
-		argonMemory,
-		argonTime,
-		argonThreads,
+		params.memory,
+		params.iterations,
+		params.threads,
 		b64.EncodeToString(salt),
 		b64.EncodeToString(key),
 	), nil
@@ -186,13 +222,14 @@ func argon2DummyContext(ctx context.Context, password string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	params := currentArgonParams()
 	return runArgon2IDKey(
 		release,
 		[]byte(password),
 		[]byte("lazy-observe-dummy"),
-		argonTime,
-		argonMemory,
-		argonThreads,
+		params.iterations,
+		params.memory,
+		params.threads,
 		argonKeyLen,
 	), nil
 }

@@ -15,6 +15,8 @@ LO_DSN='http://127.0.0.1:3100/p/default@lo_xxx' \
 示例默认监听 `127.0.0.1:3320`，支持的环境变量如下：
 
 - `PORT`：监听端口，默认 `3320`。
+- `LO_SERVICE_NAME` 指定遥测服务名，默认值为 `lazy-observe-fiber-example`。
+- `LO_PROFILING_INTERVAL` 设置采集周期的基准间隔，使用 Go 时长格式，例如 `10s`。未设置、无效或非正值时使用 SDK 默认值 `60s`。
 - `LO_PROFILING`：是否启用持续性能剖析，默认 `true`，设为 `false` 可关闭。
 - `LO_LLM_URL`：`/llm` 路由请求的上游地址，默认 `http://127.0.0.1:3330`。
 - `LO_CAPTURE_LLM_CONTENT`：是否开启 `CaptureLLMContent`（记录 prompt 与 completion 内容属性），默认 `false`。

@@ -22,12 +22,14 @@ func main() {
 
 	dsn := envOrDefault("LO_DSN", "http://127.0.0.1:3100/p/default@replace-me")
 	profiling := envBool("LO_PROFILING", true)
+	profilingInterval := envDuration("LO_PROFILING_INTERVAL", 0)
 	captureLLMContent := envBool("LO_CAPTURE_LLM_CONTENT", false)
 	lo := lazyobserve.Init(lazyobserve.Config{
 		DSN:               dsn,
-		ServiceName:       "lazy-observe-fiber-example",
+		ServiceName:       envOrDefault("LO_SERVICE_NAME", "lazy-observe-fiber-example"),
 		ExportInterval:    time.Second,
 		Profiling:         &profiling,
+		ProfilingInterval: profilingInterval,
 		CaptureLLMContent: captureLLMContent,
 	})
 	if err := lo.Err(); err != nil {
@@ -77,6 +79,18 @@ func envBool(name string, fallback bool) bool {
 	}
 	parsed, err := strconv.ParseBool(value)
 	if err != nil {
+		return fallback
+	}
+	return parsed
+}
+
+func envDuration(name string, fallback time.Duration) time.Duration {
+	value := strings.TrimSpace(os.Getenv(name))
+	if value == "" {
+		return fallback
+	}
+	parsed, err := time.ParseDuration(value)
+	if err != nil || parsed <= 0 {
 		return fallback
 	}
 	return parsed

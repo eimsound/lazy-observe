@@ -86,23 +86,23 @@ test("告警链接：长多字节中文规则名（91 字符 / 273 字节）完�
   await expect(page).toHaveURL(/\/alerts$/);
 });
 
-test("告警链接：JSON 字面量样式的规则名在深链、刷新和页内筛选导航后均原样保留", async ({ page }) => {
-  await page.addInitScript(() => {
-    window.localStorage.setItem("lo-language", "zh");
-    window.localStorage.setItem("lo-mock-session", JSON.stringify({ username: "member", role: "user" }));
-    if (!window.localStorage.getItem("lo-project")) {
-      window.localStorage.setItem("lo-project", "production");
-    }
-  });
+const ruleNames = [
+  { name: "500", reloadBeforeStatus: true },
+  { name: "true", reloadBeforeStatus: true },
+  { name: "1e3", reloadBeforeStatus: false },
+  { name: '"quoted"', reloadBeforeStatus: false },
+];
 
-  const cases = [
-    { name: "500", reloadBeforeStatus: true },
-    { name: "true", reloadBeforeStatus: true },
-    { name: "1e3", reloadBeforeStatus: false },
-    { name: '"quoted"', reloadBeforeStatus: false },
-  ];
+for (const { name, reloadBeforeStatus } of ruleNames) {
+  test(`告警链接：规则名 ${name} 在深链、刷新和页内筛选导航后均原样保留`, async ({ page }) => {
+    await page.addInitScript(() => {
+      window.localStorage.setItem("lo-language", "zh");
+      window.localStorage.setItem("lo-mock-session", JSON.stringify({ username: "member", role: "user" }));
+      if (!window.localStorage.getItem("lo-project")) {
+        window.localStorage.setItem("lo-project", "production");
+      }
+    });
 
-  for (const { name, reloadBeforeStatus } of cases) {
     await page.goto(`/alerts?project=staging&rule=${encodeURIComponent(name)}`);
 
     const chip = page.getByText(`规则：${name}`, { exact: true });
@@ -132,11 +132,11 @@ test("告警链接：JSON 字面量样式的规则名在深链、刷新和页内
     await expect(page.locator("tbody tr")).toHaveCount(0);
     await expect.poll(() => new URL(page.url()).searchParams.get("status")).toBe("firing");
     await expect.poll(() => new URL(page.url()).searchParams.get("rule")).toBe(name);
-  }
 
-  // Clearing the rule filter recovers the unfiltered firing events.
-  await page.getByRole("button", { name: "清除筛选" }).first().click();
-  await expect(page.locator("tbody tr").first()).toBeVisible();
-  await expect.poll(() => new URL(page.url()).searchParams.get("rule")).toBeNull();
-  await expect.poll(() => new URL(page.url()).searchParams.get("status")).toBe("firing");
-});
+    // Clearing the rule filter recovers the unfiltered firing events.
+    await page.getByRole("button", { name: "清除筛选" }).first().click();
+    await expect(page.locator("tbody tr").first()).toBeVisible();
+    await expect.poll(() => new URL(page.url()).searchParams.get("rule")).toBeNull();
+    await expect.poll(() => new URL(page.url()).searchParams.get("status")).toBe("firing");
+  });
+}

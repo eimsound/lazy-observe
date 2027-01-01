@@ -1666,7 +1666,12 @@ func TestAcceptedErrorPinsItsSourceMapRevision(t *testing.T) {
 		storage.ServeHTTP(w, r)
 	}))
 	t.Cleanup(upstream.Close)
-	gw := newMetadataTestGateway(store, Config{Tokens: store, Store: store, Logs: upstream.URL, Blobs: blobs})
+	// The attempted channel and unavailable flag gate recovery, independent of retry timing.
+	gw := metadataGatewayWithInboxTiming(
+		store,
+		Config{Tokens: store, Store: store, Logs: upstream.URL, Blobs: blobs},
+		20*time.Millisecond,
+	)
 	t.Cleanup(func() { _ = gw.Shutdown() })
 
 	mapData, err := os.ReadFile(filepath.Join("..", "symbolicate", "testdata", "app.min.js.map"))
@@ -1761,7 +1766,12 @@ func TestAcceptedErrorDoesNotAdoptALaterSourceMap(t *testing.T) {
 		storage.ServeHTTP(w, r)
 	}))
 	t.Cleanup(upstream.Close)
-	gw := newMetadataTestGateway(store, Config{Tokens: store, Store: store, Logs: upstream.URL, Blobs: blobs})
+	// The attempted channel and unavailable flag gate recovery, independent of retry timing.
+	gw := metadataGatewayWithInboxTiming(
+		store,
+		Config{Tokens: store, Store: store, Logs: upstream.URL, Blobs: blobs},
+		20*time.Millisecond,
+	)
 	t.Cleanup(func() { _ = gw.Shutdown() })
 
 	postErrorsTest(t, gw.App(), token, []any{map[string]any{

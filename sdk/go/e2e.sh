@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-SDK_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+SDK_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/lazy-observe-go-sdk-e2e.XXXXXX")
 EXAMPLE_PID=
 LLM_PID=
@@ -106,7 +106,12 @@ wait_http "$LLM_URL/healthz" || {
 	cat "$WORK/fake-llm.log" >&2
 	exit 1
 }
-env PORT="$EXAMPLE_PORT" LO_LLM_URL="$LLM_URL" LO_DSN="$PLATFORM_URL/p/default@$TOKEN" "$WORK/fiber-example" >"$WORK/example.log" 2>&1 &
+PROFILE_START=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+DISABLED_SERVICE="lazy-observe-fiber-disabled-$$"
+env LO_SERVICE_NAME=lazy-observe-fiber-example LO_PROFILING=true PORT="$EXAMPLE_PORT" LO_LLM_URL="$LLM_URL" \
+	LO_DSN="$PLATFORM_URL/p/default@$TOKEN" \
+	LO_PROFILING_INTERVAL=10s \
+	"$WORK/fiber-example" >"$WORK/example.log" 2>&1 &
 EXAMPLE_PID=$!
 wait_http "$EXAMPLE_URL/" || {
 	cat "$WORK/example.log" >&2
@@ -141,24 +146,24 @@ LLM_STREAM_TRACE=33333333333333333333333333333333
 curl -fsS -H "traceparent: 00-$LLM_STREAM_TRACE-3333333333333333-01" "$EXAMPLE_URL/llm?stream=1" >/dev/null
 
 wait "$CPU_LOAD_PID"
-printf 'waiting for at least 70 seconds of continuous profiling...\n'
-sleep 70
+printf 'polling for continuous profiling cycle (LO_PROFILING_INTERVAL=10s)...\n'
 
 profile_ok=0
-i=0
-while [ "$i" -lt 30 ]; do
-	curl -fsS -G "$PLATFORM_URL/api/profiles" -b "$WORK/session.cookie" -H "X-LO-Project: default" \
-		--data-urlencode 'service=lazy-observe-fiber-example' -o "$WORK/profiles.json" || true
-	if jq -e '[.profiles[].type] | index("cpu") != null and index("heap") != null and index("goroutine") != null' "$WORK/profiles.json" >/dev/null 2>&1; then
+deadline=$(($(date +%s) + 60))
+while [ "$(date +%s)" -lt "$deadline" ]; do
+	if curl -fsS --max-time 5 -G "$PLATFORM_URL/api/profiles" -b "$WORK/session.cookie" -H "X-LO-Project: default" \
+		--data-urlencode 'service=lazy-observe-fiber-example' --data-urlencode "start=$PROFILE_START" -o "$WORK/profiles.json" &&
+		jq -e '
+		[.profiles[] | select(.service == "lazy-observe-fiber-example") | .type] |
+		index("cpu") != null and index("heap") != null and index("goroutine") != null' "$WORK/profiles.json" >/dev/null 2>&1; then
 		profile_ok=1
 		break
 	fi
-	i=$((i + 1))
 	sleep 1
 done
 test "$profile_ok" = 1 || {
 	printf 'cpu+heap+goroutine profile assertion failed\n' >&2
-	cat "$WORK/profiles.json" >&2
+	[ ! -f "$WORK/profiles.json" ] || cat "$WORK/profiles.json" >&2
 	exit 1
 }
 
@@ -172,15 +177,16 @@ curl -fsS "$PLATFORM_URL/api/profiles/$PROFILE_ID/raw" -b "$WORK/session.cookie"
 go tool pprof -top "$WORK/profile.pb.gz" >"$WORK/pprof-top.txt"
 grep -q 'main.cpuWork' "$WORK/pprof-top.txt"
 
-PROFILE_COUNT=$(jq '[.profiles[] | select(.service == "lazy-observe-fiber-example")] | length' "$WORK/profiles.json")
-
 kill -TERM "$EXAMPLE_PID"
 wait "$EXAMPLE_PID"
 EXAMPLE_PID=
 END=$(($(date +%s) + 5))
 
 printf 'starting profiling-disabled example for reverse assertion...\n'
-env PORT="$EXAMPLE_PORT" LO_LLM_URL="$LLM_URL" LO_DSN="$PLATFORM_URL/p/default@$TOKEN" LO_PROFILING=false LO_CAPTURE_LLM_CONTENT=true "$WORK/fiber-example" >"$WORK/example-disabled.log" 2>&1 &
+env PORT="$EXAMPLE_PORT" LO_LLM_URL="$LLM_URL" \
+	LO_DSN="$PLATFORM_URL/p/default@$TOKEN" LO_PROFILING=false LO_SERVICE_NAME="$DISABLED_SERVICE" \
+	LO_PROFILING_INTERVAL=10s LO_CAPTURE_LLM_CONTENT=true \
+	"$WORK/fiber-example" >"$WORK/example-disabled.log" 2>&1 &
 EXAMPLE_PID=$!
 wait_http "$EXAMPLE_URL/" || {
 	cat "$WORK/example-disabled.log" >&2
@@ -188,13 +194,17 @@ wait_http "$EXAMPLE_URL/" || {
 }
 LLM_CONTENT_TRACE=44444444444444444444444444444444
 curl -fsS -H "traceparent: 00-$LLM_CONTENT_TRACE-4444444444444444-01" "$EXAMPLE_URL/llm" >/dev/null
+# Keep the disabled process alive for a full 10s CPU window plus startup jitter.
 sleep 12
 kill -TERM "$EXAMPLE_PID"
 wait "$EXAMPLE_PID"
 EXAMPLE_PID=
-curl -fsS -G "$PLATFORM_URL/api/profiles" -b "$WORK/session.cookie" -H "X-LO-Project: default" \
-	--data-urlencode 'service=lazy-observe-fiber-example' -o "$WORK/profiles-disabled.json"
-test "$(jq '[.profiles[] | select(.service == "lazy-observe-fiber-example")] | length' "$WORK/profiles-disabled.json")" = "$PROFILE_COUNT"
+curl -fsS --max-time 10 -G "$PLATFORM_URL/api/profiles" -b "$WORK/session.cookie" -H "X-LO-Project: default" \
+	--data-urlencode "service=$DISABLED_SERVICE" -o "$WORK/profiles-disabled.json"
+jq -e '.profiles == []' "$WORK/profiles-disabled.json" >/dev/null || {
+	printf 'profiling-disabled service unexpectedly uploaded profiles or returned an invalid response\n' >&2
+	exit 1
+}
 
 metric_ok=0
 metric_contract_ok=0
@@ -278,8 +288,9 @@ while [ "$i" -lt 60 ]; do
 		(vals("gen_ai.prompt") | length == 0) and (vals("gen_ai.completion") | length == 0)' "$WORK/llm-stream-trace.json" >/dev/null 2>&1; then llm_stream_ok=1; fi
 
 	curl -sS "$PLATFORM_URL/api/traces/$LLM_CONTENT_TRACE" -b "$WORK/session.cookie" -H "X-LO-Project: default" -o "$WORK/llm-content-trace.json" || true
-	if jq -e '
+	if jq -e --arg service "$DISABLED_SERVICE" '
 		def vals($key): [.data[0].spans[]? | select(.operationName == "chat openai") | .tags[]? | select(.key == $key) | .value];
+		any(.data[0].processes[]?; .serviceName == $service) and
 		(vals("gen_ai.system")[0] == "openai") and
 		(vals("gen_ai.provider.name")[0] == "openai") and
 		((vals("gen_ai.usage.input_tokens")[0] | tostring) == "23") and

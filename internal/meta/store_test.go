@@ -13,6 +13,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"golang.org/x/crypto/argon2"
 	_ "modernc.org/sqlite"
 )
 
@@ -37,8 +38,18 @@ func TestArgon2IDPassword(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(hash, "$argon2id$") || !VerifyPassword(hash, "correct horse battery staple") {
+	if !strings.HasPrefix(hash, "$argon2id$v=19$m=65536,t=1,p=4$") ||
+		!VerifyPassword(hash, "correct horse battery staple") {
 		t.Fatalf("valid password did not verify: %q", hash)
+	}
+	_, _, _, salt, key, ok := parseArgon2Hash(hash)
+	if !ok || len(salt) != 16 || len(key) != 32 {
+		t.Fatal("unexpected Argon2id salt or key length")
+	}
+	dummy, err := argon2DummyContext(t.Context(), "missing")
+	if err != nil ||
+		!bytes.Equal(dummy, argon2.IDKey([]byte("missing"), []byte("lazy-observe-dummy"), 1, 65536, 4, 32)) {
+		t.Fatalf("dummy verification must use production Argon2id parameters: %v", err)
 	}
 	if VerifyPassword(hash, "wrong") || VerifyPassword("malformed", "wrong") {
 		t.Fatal("invalid password/hash verified")

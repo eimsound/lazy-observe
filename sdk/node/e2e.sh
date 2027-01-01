@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-SDK_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+SDK_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/lazy-observe-node-e2e.XXXXXX")
 EXAMPLE_PID=
 DISABLED_PID=
@@ -116,7 +116,12 @@ wait_http "$LLM_URL/healthz" || {
 	cat "$WORK/fake-llm.log" >&2
 	exit 1
 }
-env PORT="$EXAMPLE_PORT" LO_LLM_URL="$LLM_URL" LO_DSN="$PLATFORM_URL/p/default@$TOKEN" node "$SDK_DIR/examples/express/dist/main.js" >"$WORK/example.log" 2>&1 &
+PROFILE_START=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+DISABLED_SERVICE="node-express-disabled-$$"
+env LO_SERVICE_NAME=node-express-example LO_PROFILING=true PORT="$EXAMPLE_PORT" LO_LLM_URL="$LLM_URL" \
+	LO_DSN="$PLATFORM_URL/p/default@$TOKEN" \
+	LO_PROFILING_INTERVAL_MS=10000 \
+	node "$SDK_DIR/examples/express/dist/main.js" >"$WORK/example.log" 2>&1 &
 EXAMPLE_PID=$!
 wait_http "$EXAMPLE_URL/" || {
 	cat "$WORK/example.log" >&2
@@ -132,10 +137,26 @@ test "$STATUS" = 500
 LLM_STREAM_TRACE=55555555555555555555555555555555
 curl -fsS -H "traceparent: 00-$LLM_STREAM_TRACE-5555555555555555-01" "$EXAMPLE_URL/llm?stream=1" >/dev/null
 
-printf 'keeping example alive for two profiling cycles (at least 70s)...\n'
-sleep 72
-
-curl -fsS -b "$WORK/cookies" -H "X-LO-Project: default" -G "$PLATFORM_URL/api/profiles" --data-urlencode 'service=node-express-example' -o "$WORK/profiles.json"
+printf 'polling for two profiling cycles (LO_PROFILING_INTERVAL_MS=10000)...\n'
+profile_ok=0
+deadline=$(($(date +%s) + 60))
+while [ "$(date +%s)" -lt "$deadline" ]; do
+	if curl -fsS --max-time 5 -b "$WORK/cookies" -H "X-LO-Project: default" -G "$PLATFORM_URL/api/profiles" \
+		--data-urlencode 'service=node-express-example' --data-urlencode "start=$PROFILE_START" -o "$WORK/profiles.json" &&
+		jq -e '
+		[.profiles[] | select(.service == "node-express-example" and .start != null)] |
+		group_by(.start) | map(select(any(.[]; .type == "cpu") and any(.[]; .type == "heap"))) |
+		length >= 2' "$WORK/profiles.json" >/dev/null 2>&1; then
+		profile_ok=1
+		break
+	fi
+	sleep 1
+done
+test "$profile_ok" = 1 || {
+	printf 'node two-cycle CPU+heap profile assertion failed\n' >&2
+	[ ! -f "$WORK/profiles.json" ] || cat "$WORK/profiles.json" >&2
+	exit 1
+}
 CPU_ID=$(jq -r '.profiles | map(select(.service == "node-express-example" and .type == "cpu")) | first | .id // empty' "$WORK/profiles.json")
 HEAP_ID=$(jq -r '.profiles | map(select(.service == "node-express-example" and .type == "heap")) | first | .id // empty' "$WORK/profiles.json")
 test -n "$CPU_ID" || {
@@ -168,7 +189,9 @@ EXAMPLE_PID=
 END=$(($(date +%s) + 5))
 
 printf 'starting profiling-disabled example for the negative assertion...\n'
-env LO_DSN="$PLATFORM_URL/p/default@$TOKEN" LO_LLM_URL="$LLM_URL" LO_CAPTURE_LLM_CONTENT=true LO_PROFILING=false LO_SERVICE_NAME=node-express-disabled PORT="$DISABLED_PORT" \
+env \
+	LO_DSN="$PLATFORM_URL/p/default@$TOKEN" LO_LLM_URL="$LLM_URL" LO_CAPTURE_LLM_CONTENT=true LO_PROFILING=false \
+	LO_PROFILING_INTERVAL_MS=10000 LO_SERVICE_NAME="$DISABLED_SERVICE" PORT="$DISABLED_PORT" \
 	node "$SDK_DIR/examples/express/dist/main.js" >"$WORK/disabled.log" 2>&1 &
 DISABLED_PID=$!
 wait_http "$DISABLED_URL/" || {
@@ -177,16 +200,19 @@ wait_http "$DISABLED_URL/" || {
 }
 LLM_CONTENT_TRACE=66666666666666666666666666666666
 curl -fsS -H "traceparent: 00-$LLM_CONTENT_TRACE-6666666666666666-01" "$DISABLED_URL/llm" >/dev/null
+# Keep the disabled process alive for a full 10s CPU window plus startup jitter.
 sleep 12
-curl -fsS -b "$WORK/cookies" -H "X-LO-Project: default" -G "$PLATFORM_URL/api/profiles" --data-urlencode 'service=node-express-disabled' -o "$WORK/disabled-profiles.json"
-jq -e '.profiles | length == 0' "$WORK/disabled-profiles.json" >/dev/null || {
+kill -TERM "$DISABLED_PID"
+wait "$DISABLED_PID"
+DISABLED_PID=
+
+curl -fsS --max-time 10 -b "$WORK/cookies" -H "X-LO-Project: default" -G "$PLATFORM_URL/api/profiles" \
+	--data-urlencode "service=$DISABLED_SERVICE" -o "$WORK/disabled-profiles.json"
+jq -e '.profiles == []' "$WORK/disabled-profiles.json" >/dev/null || {
 	printf 'profiling:false negative assertion failed\n' >&2
 	cat "$WORK/disabled-profiles.json" >&2
 	exit 1
 }
-kill -TERM "$DISABLED_PID"
-wait "$DISABLED_PID"
-DISABLED_PID=
 
 metric_ok=0
 log_ok=0
@@ -221,8 +247,9 @@ while [ "$i" -lt 80 ]; do
 		(vals("gen_ai.prompt") | length == 0) and (vals("gen_ai.completion") | length == 0)' "$WORK/llm-stream-trace.json" >/dev/null 2>&1; then llm_stream_ok=1; fi
 
 	curl -sS "$PLATFORM_URL/api/traces/$LLM_CONTENT_TRACE" -b "$WORK/cookies" -H "X-LO-Project: default" -o "$WORK/llm-content-trace.json" || true
-	if jq -e '
+	if jq -e --arg service "$DISABLED_SERVICE" '
 		def vals($key): [.data[0].spans[]? | select(.operationName == "chat openai") | .tags[]? | select(.key == $key) | .value];
+		any(.data[0].processes[]?; .serviceName == $service) and
 		(vals("gen_ai.system")[0] == "openai") and
 		(vals("gen_ai.provider.name")[0] == "openai") and
 		((vals("gen_ai.usage.input_tokens")[0] | tostring) == "23") and
@@ -270,7 +297,7 @@ printf 'PASS metrics: HTTP request histogram queried through gateway\n'
 printf 'PASS logs: request log contains correlated trace_id\n'
 printf 'PASS traces: server trace keeps browser trace ID and remote parent span ID\n'
 printf 'PASS issues: Express error event generated an Issue\n'
-printf 'PASS profiles: node service exposes CPU and heap records through the public profile contract\n'
+printf 'PASS profiles: two distinct collection windows each contain CPU and heap records\n'
 printf 'PASS flamegraph: CPU tree contains profileExampleWork\n'
 printf 'PASS raw profile: go tool pprof parsed downloaded CPU profile\n'
 printf 'PASS profiling:false: disabled service uploaded no profiles\n'

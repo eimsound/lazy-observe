@@ -10,6 +10,9 @@ LO_DSN=http://127.0.0.1:3100/p/default@TOKEN mise exec -- pnpm --filter lazy-obs
 
 The server listens on `127.0.0.1:3420` by default. Set `PORT` to override the port.
 
+Set `LO_SERVICE_NAME` to override the default service name `node-express-example`.
+Profiling runs every 60 seconds by default. Set `LO_PROFILING_INTERVAL_MS` to a positive integer in milliseconds (for example, `10000`) to change the interval, or set `LO_PROFILING=false` to disable profiling.
+
 ```sh
 curl http://127.0.0.1:3420/
 curl http://127.0.0.1:3420/error

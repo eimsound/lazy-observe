@@ -233,6 +233,10 @@ func wireMetadataCapabilities(cfg *Config) {
 }
 
 func newMetadataTestGateway(store *meta.Store, cfg Config) *Gateway {
+	return metadataGatewayWithInboxTiming(store, cfg, 0)
+}
+
+func metadataGatewayWithInboxTiming(store *meta.Store, cfg Config, retry time.Duration) *Gateway {
 	if cfg.ProjectAIConfigs == nil {
 		cfg.ProjectAIConfigs = store
 	}
@@ -251,8 +255,9 @@ func newMetadataTestGateway(store *meta.Store, cfg Config) *Gateway {
 			store,
 			errortrack.NewVictoriaLogsWriter(gw.storage, gw.client),
 			errortrack.InboxOptions{
-				Now: gw.now, Symbolicator: symbolicate.New(cfg.Blobs, 128), OnChange: gw.HandleIssueChange,
-				OnEvents: gw.HandleErrorEvents,
+				Now: gw.now, RetryInitial: retry, PollInterval: retry,
+				Symbolicator: symbolicate.New(cfg.Blobs, 128),
+				OnChange:     gw.HandleIssueChange, OnEvents: gw.HandleErrorEvents,
 			},
 		)
 		if err != nil {
