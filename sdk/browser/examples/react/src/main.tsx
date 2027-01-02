@@ -40,7 +40,10 @@ function App() {
       );
       const body = await response.json() as { trace_id?: string };
       traceId = body.trace_id ?? "";
-      eventId = client.captureException(createCheckoutFailure(response.status)) ?? "";
+      // Keep two call sites so production minifiers do not fold this helper into an
+      // anonymous IIFE and drop its original identifier from the source map.
+      const failure = response.ok ? createCheckoutFailure(500) : createCheckoutFailure(response.status);
+      eventId = client.captureException(failure) ?? "";
     });
     await client.flush();
     setJourneyResult(`Event: ${eventId}\nTrace: ${traceId}`);
