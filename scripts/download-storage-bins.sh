@@ -16,14 +16,14 @@ platform="$goos-$goarch"
 
 case "$platform" in
   linux-amd64)
-    metrics_sha=e79ed8a7f4c83d5ec11f14e701120ed79d6724a8d613b82c3bcc1505edb0c311 # v1.158.0
-    vmutils_sha=1da7a2f0011b1ef80dce5b5fd58e5b1d9f864088802785ba63b7d92f950b5334 # v1.158.0
+    metrics_sha=0c618112363f0e9e98969f344e3d8f478a523a8e040eb87c386d9d722806127f # v1.159.0
+    vmutils_sha=e1a46285b8336b9f626a4e4291c8dc51d690f69e2dc7405bc6c14ec052c8715b # v1.159.0
     logs_sha=f4f6b09eb65ce29570ab80db615c324192069be4eeed80f5db5077bd9ac4273c # v1.57.0
     traces_sha=789e006d076f3c8b99de7bb1d0277024a7db776db0294d1c27fcc5422d98c4bc # v0.13.0
     ;;
   linux-arm64)
-    metrics_sha=e3ae7b253a1b949e3e37c8eec70b97e7d767e9a09974a83b28e2ec72381729aa # v1.158.0
-    vmutils_sha=f7f397cc13a1e7da64acf979ee78efd446d87ecc9a3988451317c3481c590b72 # v1.158.0
+    metrics_sha=84399116f791ab473fb3d9cf0185e8d6cd6f0d2a6cac4f4a251a4613fa04c67d # v1.159.0
+    vmutils_sha=314c108d5858f5c8e1d5c3fa21cfb2fb77594374926ad0a9c646b921cdf26b16 # v1.159.0
     logs_sha=896d1f0a13f9c40563e947548b113b842cc9d50e1280478cf85404ff7a02fb9b # v1.57.0
     traces_sha=210bc863666865ba9a4ff0a19901318042da0c474d248fec69ca71c07b1e5f7a # v0.13.0
     ;;
@@ -33,7 +33,7 @@ case "$platform" in
     ;;
 esac
 
-metrics_version=v1.158.0
+metrics_version=v1.159.0
 logs_version=v1.57.0
 traces_version=v0.13.0
 metrics_asset="victoria-metrics-$platform-$metrics_version.tar.gz"
