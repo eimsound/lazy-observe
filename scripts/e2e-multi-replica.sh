@@ -12,7 +12,7 @@ BIN_DIR=${LO_E2E_STORAGE_BIN_DIR:-"$ROOT/.cache/storage-bin"}
 # static binary and CA bundle (same entrypoint and ports as the Alpine default).
 # They are pulled from quay.io, VictoriaMetrics' second official registry, whose
 # -cluster digests are identical to Docker Hub's.
-VMSTORAGE_IMAGE=${LO_E2E_VMSTORAGE_IMAGE:-quay.io/victoriametrics/vmstorage:v1.158.0-cluster-scratch@sha256:780c98d09721695bdc7c4fcb7c3602b1ef8114f0804f772fe1cab87d1a9fd92b}
+VMSTORAGE_IMAGE=${LO_E2E_VMSTORAGE_IMAGE:-quay.io/victoriametrics/vmstorage:v1.159.0-cluster-scratch@sha256:fef7363870a95f0a8a6b01a32500a24ca87397be896a9583b120b0cdb086abcb}
 VMINSERT_IMAGE=${LO_E2E_VMINSERT_IMAGE:-quay.io/victoriametrics/vminsert:v1.159.0-cluster-scratch@sha256:8e8b9b65ab1ab808e33db393f7eb4ea00406bac35f23a967a55b93bdbe684d10}
 VMSELECT_IMAGE=${LO_E2E_VMSELECT_IMAGE:-quay.io/victoriametrics/vmselect:v1.158.0-cluster-scratch@sha256:802a594e09b02f4d87120516782fd036d1cf896bcbe8bbe770eedbebe4350d63}
 # SeaweedFS is Apache-2.0 and provides a real S3-compatible API without adding
