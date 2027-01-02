@@ -22,7 +22,7 @@ license:
 - `@codemirror/commands` 6.11.2
 - `@codemirror/language` 6.13.1
 - `@codemirror/state` 6.7.6
-- `@codemirror/view` 6.44.3
+- `@codemirror/view` 6.44.5
 - `@lezer/highlight` 1.2.5
 
 Their license texts are distributed in the corresponding npm packages.
@@ -60,7 +60,7 @@ through lazy-observe's project-scoped gateway routes.
 | `@codemirror/language` | 6.13.1 | MIT |
 | `@codemirror/state` | 6.7.6 | MIT |
 | `@codemirror/streamparser` | 6.0.0 | MIT |
-| `@codemirror/view` | 6.44.3 | MIT |
+| `@codemirror/view` | 6.44.5 | MIT |
 | `@floating-ui/core` | 1.8.0 | MIT |
 | `@floating-ui/dom` | 1.8.0 | MIT |
 | `@floating-ui/react-dom` | 2.1.9 | MIT |
@@ -70,50 +70,50 @@ through lazy-observe's project-scoped gateway routes.
 | `@lezer/lr` | 1.4.12 | MIT |
 | `@marijn/find-cluster-break` | 1.0.4 | MIT |
 | `@prometheus-io/lezer-promql` | 0.317.0 | Apache-2.0 |
-| `@radix-ui/react-arrow` | 1.1.21 | MIT |
-| `@radix-ui/react-collection` | 1.2.4 | MIT |
+| `@radix-ui/react-arrow` | 1.1.22 | MIT |
+| `@radix-ui/react-collection` | 1.2.5 | MIT |
 | `@radix-ui/react-compose-refs` | 1.1.7 | MIT |
 | `@radix-ui/react-context` | 1.3.2 | MIT |
-| `@radix-ui/react-dialog` | 1.3.6 | MIT |
+| `@radix-ui/react-dialog` | 1.3.7 | MIT |
 | `@radix-ui/react-direction` | 1.2.2 | MIT |
-| `@radix-ui/react-dismissable-layer` | 1.2.5 | MIT |
-| `@radix-ui/react-dropdown-menu` | 2.3.1 | MIT |
-| `@radix-ui/react-focus-guards` | 1.2.2 | MIT |
-| `@radix-ui/react-focus-scope` | 1.3.5 | MIT |
-| `@radix-ui/react-id` | 1.1.7 | MIT |
-| `@radix-ui/react-label` | 2.1.21 | MIT |
-| `@radix-ui/react-menu` | 2.3.1 | MIT |
-| `@radix-ui/react-popover` | 1.4.1 | MIT |
-| `@radix-ui/react-popper` | 1.5.1 | MIT |
-| `@radix-ui/react-portal` | 1.3.1 | MIT |
-| `@radix-ui/react-presence` | 1.1.15 | MIT |
-| `@radix-ui/react-primitive` | 2.2.4 | MIT |
-| `@radix-ui/react-roving-focus` | 1.2.6 | MIT |
-| `@radix-ui/react-select` | 2.5.1 | MIT |
-| `@radix-ui/react-separator` | 1.2.4 | MIT |
-| `@radix-ui/react-slot` | 1.5.4 | MIT |
-| `@radix-ui/react-switch` | 1.4.6 | MIT |
-| `@radix-ui/react-tabs` | 1.2.6 | MIT |
-| `@radix-ui/react-tooltip` | 1.5.1 | MIT |
-| `@radix-ui/react-use-callback-ref` | 1.1.7 | MIT |
-| `@radix-ui/react-use-controllable-state` | 1.3.4 | MIT |
-| `@radix-ui/react-use-effect-event` | 0.0.7 | MIT |
+| `@radix-ui/react-dismissable-layer` | 1.3.0 | MIT |
+| `@radix-ui/react-dropdown-menu` | 2.3.2 | MIT |
+| `@radix-ui/react-focus-guards` | 1.2.3 | MIT |
+| `@radix-ui/react-focus-scope` | 1.4.0 | MIT |
+| `@radix-ui/react-id` | 1.1.8 | MIT |
+| `@radix-ui/react-label` | 2.1.22 | MIT |
+| `@radix-ui/react-menu` | 2.3.2 | MIT |
+| `@radix-ui/react-popover` | 1.5.0 | MIT |
+| `@radix-ui/react-popper` | 1.5.2 | MIT |
+| `@radix-ui/react-portal` | 1.3.2 | MIT |
+| `@radix-ui/react-presence` | 1.1.16 | MIT |
+| `@radix-ui/react-primitive` | 2.2.5 | MIT |
+| `@radix-ui/react-roving-focus` | 1.3.0 | MIT |
+| `@radix-ui/react-select` | 2.5.2 | MIT |
+| `@radix-ui/react-separator` | 1.2.5 | MIT |
+| `@radix-ui/react-slot` | 1.5.5 | MIT |
+| `@radix-ui/react-switch` | 1.4.7 | MIT |
+| `@radix-ui/react-tabs` | 1.2.7 | MIT |
+| `@radix-ui/react-tooltip` | 1.5.2 | MIT |
+| `@radix-ui/react-use-callback-ref` | 1.1.8 | MIT |
+| `@radix-ui/react-use-controllable-state` | 1.3.5 | MIT |
+| `@radix-ui/react-use-effect-event` | 0.0.8 | MIT |
 | `@radix-ui/react-use-is-hydrated` | 0.1.5 | MIT |
-| `@radix-ui/react-use-layout-effect` | 1.1.6 | MIT |
-| `@radix-ui/react-use-size` | 1.1.8 | MIT |
-| `@radix-ui/react-visually-hidden` | 1.2.17 | MIT |
-| `@radix-ui/utils` | 0.0.6 | MIT |
-| `@rrweb/types` | 2.4.0 | MIT |
-| `@rrweb/utils` | 2.4.0 | MIT |
-| `@tanstack/history` | 1.162.5 | MIT |
-| `@tanstack/query-core` | 5.108.8 | MIT |
-| `@tanstack/react-query` | 5.108.8 | MIT |
-| `@tanstack/react-router` | 1.171.0 | MIT |
-| `@tanstack/react-store` | 0.11.2 | MIT |
-| `@tanstack/react-table` | 9.3.1 | MIT |
-| `@tanstack/router-core` | 1.172.0 | MIT |
-| `@tanstack/store` | 0.11.2 | MIT |
-| `@tanstack/table-core` | 9.3.1 | MIT |
+| `@radix-ui/react-use-layout-effect` | 1.1.7 | MIT |
+| `@radix-ui/react-use-size` | 1.1.9 | MIT |
+| `@radix-ui/react-visually-hidden` | 1.2.18 | MIT |
+| `@radix-ui/utils` | 0.0.7 | MIT |
+| `@rrweb/types` | 2.4.2 | MIT |
+| `@rrweb/utils` | 2.4.2 | MIT |
+| `@tanstack/history` | 1.162.6 | MIT |
+| `@tanstack/query-core` | 5.108.10 | MIT |
+| `@tanstack/react-query` | 5.108.10 | MIT |
+| `@tanstack/react-router` | 1.172.1 | MIT |
+| `@tanstack/react-store` | 0.11.2, 0.11.4 | MIT |
+| `@tanstack/react-table` | 9.3.8 | MIT |
+| `@tanstack/router-core` | 1.173.1 | MIT |
+| `@tanstack/store` | 0.11.2, 0.11.3 | MIT |
+| `@tanstack/table-core` | 9.3.8 | MIT |
 | `@types/css-font-loading-module` | 0.0.7 | MIT |
 | `@xstate/fsm` | 1.6.5 | MIT |
 | `base64-arraybuffer` | 1.0.2 | MIT |
@@ -125,27 +125,27 @@ through lazy-observe's project-scoped gateway routes.
 | `detect-node-es` | 1.1.0 | MIT |
 | `get-nonce` | 1.0.1 | MIT |
 | `html-parse-stringify` | 4.0.1 | MIT |
-| `i18next` | 27.2.15 | MIT |
+| `i18next` | 27.2.17 | MIT |
 | `i18next-browser-languagedetector` | 8.3.2 | MIT |
 | `isbot` | 5.2.3 | Unlicense |
-| `lucide-react` | 1.94.0 | ISC |
+| `lucide-react` | 1.96.0 | ISC |
 | `mitt` | 3.0.1 | MIT |
 | `nanoid` | 3.3.20 | MIT |
 | `picocolors` | 1.1.1 | ISC |
-| `postcss` | 8.5.32 | MIT |
+| `postcss` | 8.5.35 | MIT |
 | `react` | 19.3.1 | MIT |
 | `react-dom` | 19.3.1 | MIT |
-| `react-i18next` | 18.0.3 | MIT |
+| `react-i18next` | 18.0.5 | MIT |
 | `react-remove-scroll` | 2.7.2 | MIT |
 | `react-remove-scroll-bar` | 2.3.8 | MIT |
 | `react-style-singleton` | 2.2.3 | MIT |
-| `rrdom` | 2.4.0 | MIT |
-| `rrweb` | 2.4.0 | MIT |
-| `rrweb-snapshot` | 2.4.0 | MIT |
+| `rrdom` | 2.4.2 | MIT |
+| `rrweb` | 2.4.2 | MIT |
+| `rrweb-snapshot` | 2.4.2 | MIT |
 | `scheduler` | 0.28.0 | MIT |
-| `seroval` | 1.8.0 | MIT |
+| `seroval` | 1.9.9 | MIT |
 | `seroval-plugins` | 1.8.0 | MIT |
-| `source-map-js` | 1.2.2 | BSD-3-Clause |
+| `source-map-js` | 1.3.0 | BSD-3-Clause |
 | `style-mod` | 4.1.4 | MIT |
 | `tailwind-merge` | 3.7.3 | MIT |
 | `tslib` | 2.9.1 | 0BSD |
